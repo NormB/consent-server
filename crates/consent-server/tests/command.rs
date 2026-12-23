@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! The program as an operator runs it.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+/// Runs `check-rules` on a file of its own with this text.
+fn check(name: &str, text: &str) -> Output {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&file, text).expect("the file is written");
+    Command::new(env!("CARGO_BIN_EXE_consent-server"))
+        .arg("check-rules")
+        .arg(file)
+        .output()
+        .expect("the program runs")
+}
+
+#[test]
+fn good_rules_are_described_and_weak_ones_named() {
+    let output = check(
+        "good.toml",
+        "version = 3\n[purpose.record]\nabout = 'participant'\n\
+         [purpose.keep]\nabout = 'person'\nrefuse_same_number = true\n\
+         [purpose.share]\nabout = 'person'\nlevel = 0\nallow_weak = true\n\
+         [purpose.train]\nabout = 'person'\n",
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "rules, version 3\n\
+         keep: about the person, level 2, all parties, ask before each act, not by the \
+         calling number\n\
+         record: about the participant, level 0, all parties, ask again within 60 s\n\
+         share: about the person, level 0, all parties, ask before each act\n\
+         train: about the person, level 2, all parties, ask before each act\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "warning: share: whoever says a person's name can agree for them\n"
+    );
+}
+
+#[test]
+fn refused_rules_have_exit_status_1_and_print_no_rule() {
+    let output = check("refused.toml", "version = 1\n[purpose.share]\nabout = 'person'\nlevel = 3");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("share: only the levels 0 and 2 are available"), "{error}");
+}

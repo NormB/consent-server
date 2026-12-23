@@ -1,0 +1,36 @@
+base_url = "https://consent-server.com"
+title = "consent-server"
+description = "Asks before a conversation is recorded, used, shared or kept: who agreed, to what, until when, and how surely it was them. In design."
+default_language = "en"
+compile_sass = true
+build_search_index = true
+generate_feeds = false
+
+[search]
+include_title = true
+include_description = true
+include_path = true
+include_content = true
+index_format = "elasticlunr_javascript"
+
+[markdown]
+smart_punctuation = false
+
+[link_checker]
+internal_level = "error"
+
+[extra]
+repo = "https://github.com/NormB/consent-server"
+sponsors_url = "https://github.com/sponsors/NormB"
+author = "Norm Brandinger"
+linkedin_url = "https://www.linkedin.com/in/nbrandinger"
+# Where the first button leads: nothing can be installed yet, so to what it does.
+start_link = "@/docs/how-it-works.md"
+# The groups of the documentation's sidebar and index, in the order shown: the
+# name a page gives as `[extra] group`, then the heading.
+docs_groups = [
+  ["start", "Start here"],
+  ["concepts", "Concepts"],
+  ["reference", "Reference"],
+  ["project", "Project"],
+]

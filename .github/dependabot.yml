@@ -1,0 +1,26 @@
+# Dependabot proposes new versions once a week, each group in one pull
+# request. The tools pinned in scripts/tools.sh are not covered: it does not
+# read that file. It does not rebase its pull requests by itself: each rebase
+# runs CI again; `@dependabot rebase` on a pull request asks for one.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    rebase-strategy: "disabled"
+    groups:
+      cargo:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: deps
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    rebase-strategy: "disabled"
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci

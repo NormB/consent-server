@@ -1,0 +1,30 @@
+# cargo-deny's rules for the workspace:
+#   cargo deny check
+# A crate under a licence that is not listed here fails the check until
+# someone reads that licence and adds it with a reason.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = [
+  # The project's own licences, and those of most crates it uses.
+  "MIT",
+  "Apache-2.0",
+  # Permissive, notice-only; the Unicode data in unicode-ident.
+  "Unicode-3.0",
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = []

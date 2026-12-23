@@ -1,0 +1,546 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! The decision, rule by rule. docs/spec.md names these tests.
+
+use std::collections::BTreeMap;
+
+use consent::{
+    About, Answer, Attestation, Channel, Code, Contact, Conversation, ConversationId, Decision,
+    Detail, Evidence, Level, Parties, Party, PartyKind, PersonId, Purpose, PurposeRule, Question,
+    Recipient, Record, Rules, Scope, Subject, Time, may_i,
+};
+
+const NOW: u64 = 1_800_000_000;
+const DAY: u64 = 86_400;
+
+const HIS: Contact = Contact::Personal { unchanged_s: 400 * DAY, confirmed_ago_s: 30 * DAY };
+/// John's phone was shown the request, and sent back its word and the code of
+/// the call.
+const CONFIRMED: Evidence = by_text(HIS, true, true);
+/// The call came from the number on John's file, signed with A.
+const FROM_HIS_NUMBER: Evidence =
+    Evidence::SignedNumber { attestation: Attestation::Full, checks_passed: true, contact: HIS };
+
+const fn by_text(contact: Contact, code_from_call: bool, reached_contact: bool) -> Evidence {
+    Evidence::Confirmation {
+        channel: Channel::TextMessage,
+        contact,
+        code_from_call,
+        reached_contact,
+        same_number: false,
+    }
+}
+
+fn purpose(name: &str) -> Purpose {
+    name.parse().expect("a good purpose")
+}
+
+fn john() -> PersonId {
+    PersonId::new("per_john")
+}
+
+fn this_call() -> ConversationId {
+    ConversationId::new("call-1")
+}
+
+/// `record` is about the line, `share` about the person.
+fn rules_with(change: impl Fn(&mut PurposeRule)) -> Rules {
+    let mut record = PurposeRule::new(About::Participant);
+    let mut share = PurposeRule::new(About::Person);
+    change(&mut record);
+    change(&mut share);
+    share.allow_weak = true;
+    let purposes = BTreeMap::from([(purpose("record"), record), (purpose("share"), share)]);
+    Rules::new(7, purposes).expect("good rules")
+}
+
+fn rules() -> Rules {
+    rules_with(|_| ())
+}
+
+fn call(parties: Vec<Party>) -> Conversation {
+    Conversation::new(this_call(), Time::from_unix(NOW - 60), parties)
+}
+
+fn somebody() -> Party {
+    Party::new(PartyKind::Human, Time::from_unix(NOW - 60))
+}
+
+/// Somebody who is taken for John because of `evidence`.
+fn as_john(evidence: Evidence) -> Party {
+    somebody().taken_for(john(), vec![evidence])
+}
+
+fn given() -> Answer {
+    Answer::Given {
+        detail: Detail::Full,
+        from: Time::from_unix(NOW - 30),
+        until: Time::from_unix(NOW + 365 * DAY),
+    }
+}
+
+/// An answer on one line of this call.
+fn line(number: u64, party: usize, name: &str, answer: Answer) -> Record {
+    let subject = Subject::Participant { conversation: this_call(), party };
+    Record::new(number, subject, purpose(name), answer)
+}
+
+/// An answer of John for all his calls since last year.
+fn of_john(number: u64, name: &str, answer: Answer, evidence: Evidence) -> Record {
+    let scope = Scope::Since(Time::from_unix(NOW - 365 * DAY));
+    let mut record =
+        Record::new(number, Subject::Person { person: john(), scope }, purpose(name), answer);
+    record.evidence = vec![evidence];
+    record
+}
+
+fn ask(rules: &Rules, name: &str, call: &Conversation, records: &[Record]) -> Decision {
+    may_i(rules, &Question::new(&purpose(name), call), records, Time::from_unix(NOW))
+}
+
+/// The reasons, the main one first.
+fn codes(decision: &Decision) -> Vec<Code> {
+    match decision {
+        Decision::Yes(_) => Vec::new(),
+        Decision::No(no) => no.reasons.iter().map(|reason| reason.code).collect(),
+    }
+}
+
+fn too_low(has: Level) -> Vec<Code> {
+    vec![Code::LevelTooLow { has, needs: Level::ContactConfirmed }]
+}
+
+#[test]
+fn an_empty_store_says_no_to_everything() {
+    let call = call(vec![as_john(CONFIRMED)]);
+    assert_eq!(codes(&ask(&rules(), "record", &call, &[])), [Code::NoRecord]);
+    assert_eq!(codes(&ask(&rules(), "share", &call, &[])), [Code::NoRecord]);
+    let none = Rules::new(1, BTreeMap::new()).expect("good rules");
+    let yes = line(1, 0, "record", given());
+    assert_eq!(codes(&ask(&none, "record", &call, &[yes])), [Code::PurposeNotConfigured]);
+}
+
+#[test]
+fn everybody_has_to_be_known_and_one_has_to_be_a_person() {
+    let yes = line(1, 0, "record", given());
+    let machine = Party::new(PartyKind::Machine, Time::from_unix(NOW - 60));
+    let unknown = Party::new(PartyKind::Unknown, Time::from_unix(NOW - 60));
+    for parties in [vec![], vec![machine.clone()], vec![somebody(), unknown]] {
+        let answer = ask(&rules(), "record", &call(parties), std::slice::from_ref(&yes));
+        assert_eq!(codes(&answer), [Code::PartiesNotKnown]);
+    }
+    // A program needs no consent.
+    assert!(ask(&rules(), "record", &call(vec![somebody(), machine]), &[yes]).is_yes());
+}
+
+// Jane says "I am John" and agrees to everything.
+
+#[test]
+fn jane_can_agree_for_the_line_she_is_on() {
+    let jane = call(vec![as_john(Evidence::Claim)]);
+    let answer = ask(&rules(), "record", &jane, &[line(1, 0, "record", given())]);
+    let Decision::Yes(yes) = answer else { panic!("{answer:?}") };
+    assert_eq!((yes.rules, yes.max_age_s), (7, 60));
+    assert_eq!((yes.basis[0].party, yes.basis[0].record), (0, 1));
+    assert_eq!((yes.basis[0].level, yes.basis[0].method), (Level::Claimed, "claim"));
+}
+
+#[test]
+fn a_yes_of_the_line_is_no_yes_of_the_person() {
+    let jane = call(vec![as_john(Evidence::Claim)]);
+    let mut yes = line(1, 0, "share", given());
+    yes.evidence = vec![CONFIRMED];
+    assert_eq!(codes(&ask(&rules(), "share", &jane, &[yes])), [Code::NoRecord]);
+    let nobody = call(vec![somebody()]);
+    assert_eq!(codes(&ask(&rules(), "share", &nobody, &[])), [Code::NoPerson]);
+}
+
+#[test]
+fn jane_cannot_agree_for_john_without_his_phone() {
+    let jane = call(vec![as_john(Evidence::Claim)]);
+    for (evidence, level) in [
+        (Evidence::Claim, Level::Claimed),
+        (FROM_HIS_NUMBER, Level::NumberAttested),
+        // A number that she gave during the call.
+        (by_text(Contact::NotOnFile, true, true), Level::Claimed),
+        // The telephone of the household that both live in.
+        (by_text(Contact::Shared, true, true), Level::Claimed),
+        // John agreed by habit, without the code of her call.
+        (by_text(HIS, false, true), Level::Claimed),
+        // She sent the code herself, with his number as a false sender.
+        (by_text(HIS, true, false), Level::Claimed),
+    ] {
+        let yes = for_this_call(of_john(1, "share", given(), evidence));
+        assert_eq!(codes(&ask(&rules(), "share", &jane, &[yes])), too_low(level), "{evidence:?}");
+    }
+}
+
+/// The same answer, for this call alone.
+fn for_this_call(mut record: Record) -> Record {
+    record.subject = Subject::Person { person: john(), scope: Scope::One(this_call()) };
+    record
+}
+
+#[test]
+fn a_confirmation_counts_for_what_was_shown_and_for_nothing_else() {
+    // Nothing but the confirmation speaks for John being in the call.
+    let mut john = call(vec![as_john(Evidence::Claim)]);
+    let mut yes = for_this_call(of_john(1, "share", given(), CONFIRMED));
+    let (acme, other) = (Recipient::new("acme"), Recipient::new("other"));
+    yes.recipient = Some(acme.clone());
+    let records = [yes];
+    let ask = |purpose_name, call: &Conversation, recipient| {
+        let purpose = purpose(purpose_name);
+        let mut question = Question::new(&purpose, call);
+        question.recipient = recipient;
+        codes(&may_i(&rules(), &question, &records, Time::from_unix(NOW)))
+    };
+    assert_eq!(ask("share", &john, Some(&acme)), []);
+    assert_eq!(ask("share", &john, Some(&other)), [Code::NotCovered]);
+    assert_eq!(ask("record", &john, None), [Code::NoRecord]);
+    john.id = ConversationId::new("call-2");
+    assert_eq!(ask("share", &john, Some(&acme)), [Code::NotCovered]);
+}
+
+#[test]
+fn jane_cannot_use_the_yes_that_john_gave_earlier() {
+    let johns_own = of_john(1, "share", given(), CONFIRMED);
+    for evidence in [Evidence::Claim, FROM_HIS_NUMBER] {
+        let jane = call(vec![as_john(evidence)]);
+        let answer = ask(&rules(), "share", &jane, std::slice::from_ref(&johns_own));
+        assert_eq!(codes(&answer), [Code::NotLinked]);
+    }
+    let john = call(vec![as_john(CONFIRMED)]);
+    let answer = ask(&rules(), "share", &john, &[johns_own]);
+    let Decision::Yes(yes) = answer else { panic!("{answer:?}") };
+    assert_eq!(
+        (yes.basis[0].level, yes.basis[0].method),
+        (Level::ContactConfirmed, "text-message")
+    );
+}
+
+#[test]
+fn a_standing_yes_to_record_counts_only_for_a_line_that_is_surely_theirs() {
+    let standing = of_john(1, "record", given(), CONFIRMED);
+    for (evidence, expected) in [
+        (Evidence::Claim, vec![Code::NoRecord]),
+        (FROM_HIS_NUMBER, vec![Code::NoRecord]),
+        (CONFIRMED, vec![]),
+        (Evidence::StaffLogin, vec![]),
+    ] {
+        let call = call(vec![as_john(evidence)]);
+        let answer = ask(&rules(), "record", &call, std::slice::from_ref(&standing));
+        assert_eq!(codes(&answer), expected, "{evidence:?}");
+    }
+}
+
+#[test]
+fn an_unlinked_standing_yes_does_not_hide_one_for_this_call() {
+    let jane_or_john = call(vec![as_john(Evidence::Claim)]);
+    let confirmed = for_this_call(of_john(1, "share", given(), CONFIRMED));
+    let standing = of_john(2, "share", given(), CONFIRMED);
+    assert!(ask(&rules(), "share", &jane_or_john, &[confirmed, standing]).is_yes());
+}
+
+#[test]
+fn a_rule_can_refuse_the_number_that_is_calling() {
+    let same_number = Evidence::Confirmation {
+        channel: Channel::TextMessage,
+        contact: HIS,
+        code_from_call: true,
+        reached_contact: true,
+        same_number: true,
+    };
+    let call = call(vec![as_john(Evidence::Claim)]);
+    let yes = for_this_call(of_john(1, "share", given(), same_number));
+    let answer = ask(&rules(), "share", &call, std::slice::from_ref(&yes));
+    let Decision::Yes(good) = answer else { panic!("{answer:?}") };
+    assert_eq!(good.basis[0].method, "same-number");
+    let strict = rules_with(|rule| rule.refuse_same_number = true);
+    assert_eq!(codes(&ask(&strict, "share", &call, &[yes])), too_low(Level::Claimed));
+}
+
+#[test]
+fn a_rule_with_a_lower_level_lets_jane_through() {
+    // It needs `allow_weak`, and `Rules::weak` names the purpose.
+    let weak = rules_with(|rule| rule.level = Level::Claimed);
+    let jane = call(vec![as_john(Evidence::Claim)]);
+    let yes = of_john(1, "share", given(), Evidence::Claim);
+    assert!(ask(&weak, "share", &jane, &[yes]).is_yes());
+    assert_eq!(weak.weak().map(Purpose::as_str).collect::<Vec<_>>(), ["share"]);
+}
+
+#[test]
+fn a_higher_level_in_the_rules_holds_for_old_records_too() {
+    let john = call(vec![as_john(FROM_HIS_NUMBER)]);
+    let yes = for_this_call(of_john(1, "share", given(), FROM_HIS_NUMBER));
+    let before = rules_with(|rule| rule.level = Level::Claimed);
+    assert!(ask(&before, "share", &john, std::slice::from_ref(&yes)).is_yes());
+    assert_eq!(codes(&ask(&rules(), "share", &john, &[yes])), too_low(Level::NumberAttested));
+}
+
+// Stopping is cheap.
+
+#[test]
+fn a_stop_needs_no_level_and_a_new_yes_ends_it() {
+    let john = call(vec![as_john(CONFIRMED)]);
+    let yes = of_john(1, "share", given(), CONFIRMED);
+    let again = of_john(3, "share", given(), CONFIRMED);
+    for (answer, code) in [(Answer::Refused, Code::Refused), (Answer::Withdrawn, Code::Withdrawn)] {
+        let of_person = of_john(2, "share", answer, Evidence::Claim);
+        // Whoever is on the line says it, under whatever name.
+        let of_line = line(2, 0, "share", answer);
+        for stop in [of_person, of_line] {
+            let mut records = vec![yes.clone(), stop];
+            assert_eq!(codes(&ask(&rules(), "share", &john, &records)), [code]);
+            records.push(again.clone());
+            assert!(ask(&rules(), "share", &john, &records).is_yes());
+            // The order in the list does not matter.
+            records.reverse();
+            assert!(ask(&rules(), "share", &john, &records).is_yes());
+        }
+    }
+}
+
+#[test]
+fn a_dispute_stops_until_it_is_closed_even_after_a_new_yes() {
+    let john = call(vec![as_john(CONFIRMED)]);
+    let mut first = of_john(1, "share", given(), CONFIRMED);
+    first.disputed = true;
+    let second = of_john(2, "share", given(), CONFIRMED);
+    let mut records = [first, second];
+    assert_eq!(codes(&ask(&rules(), "share", &john, &records)), [Code::Disputed]);
+    records[0].disputed = false;
+    assert!(ask(&rules(), "share", &john, &records).is_yes());
+}
+
+#[test]
+fn a_no_reaches_further_than_a_yes() {
+    let john = call(vec![as_john(CONFIRMED)]);
+    let (acme, other) = (Recipient::new("acme"), Recipient::new("other"));
+    let share = purpose("share");
+    let ask = |records: &[Record], recipient| {
+        let mut question = Question::new(&share, &john);
+        question.recipient = recipient;
+        codes(&may_i(&rules(), &question, records, Time::from_unix(NOW)))
+    };
+    let mut to_acme = of_john(1, "share", given(), CONFIRMED);
+    to_acme.recipient = Some(acme.clone());
+    let to_nobody_named = of_john(2, "share", given(), CONFIRMED);
+    let yeses = [to_acme.clone(), to_nobody_named.clone()];
+    assert_eq!(ask(&yeses, Some(&acme)), []);
+    assert_eq!(ask(&yeses, None), []);
+    // A yes for one recipient, or for none, is no yes for another.
+    assert_eq!(ask(&yeses, Some(&other)), [Code::NotCovered]);
+
+    let mut no_acme = of_john(3, "share", Answer::Withdrawn, Evidence::Claim);
+    no_acme.recipient = Some(acme.clone());
+    let records = [to_acme.clone(), to_nobody_named, no_acme];
+    assert_eq!(ask(&records, Some(&acme)), [Code::Withdrawn]);
+    // Nobody said to whom, so it could be acme.
+    assert_eq!(ask(&records, None), [Code::Withdrawn]);
+    let no_to_all = of_john(4, "share", Answer::Withdrawn, Evidence::Claim);
+    assert_eq!(ask(&[to_acme, no_to_all], Some(&acme)), [Code::Withdrawn]);
+}
+
+// What a yes covers.
+
+#[test]
+fn a_yes_of_a_line_is_for_its_own_conversation() {
+    let mut other_call = call(vec![somebody()]);
+    other_call.id = ConversationId::new("call-2");
+    let yes = line(1, 0, "record", given());
+    assert_eq!(codes(&ask(&rules(), "record", &other_call, &[yes])), [Code::NoRecord]);
+}
+
+#[test]
+fn a_yes_of_a_person_covers_its_conversations_only() {
+    let john = call(vec![as_john(CONFIRMED)]);
+    let began = john.began.unix();
+    for (scope, expected) in [
+        (Scope::Since(Time::from_unix(began)), vec![]),
+        (Scope::Since(Time::from_unix(began + 1)), vec![Code::NotCovered]),
+        (Scope::One(this_call()), vec![]),
+        (Scope::One(ConversationId::new("call-2")), vec![Code::NotCovered]),
+    ] {
+        let mut yes = of_john(1, "share", given(), CONFIRMED);
+        yes.subject = Subject::Person { person: self::john(), scope: scope.clone() };
+        assert_eq!(codes(&ask(&rules(), "share", &john, &[yes])), expected, "{scope:?}");
+    }
+}
+
+#[test]
+fn a_yes_to_a_summary_is_no_yes_to_all_and_takes_its_place() {
+    let john = call(vec![as_john(CONFIRMED)]);
+    let share = purpose("share");
+    let summary = Answer::Given {
+        detail: Detail::Summary,
+        from: Time::from_unix(NOW - 30),
+        until: Time::from_unix(NOW + DAY),
+    };
+    let to_all = of_john(1, "share", given(), CONFIRMED);
+    let mut to_summary = of_john(2, "share", summary, CONFIRMED);
+    to_summary.replaces = Some(1);
+    let records = [to_all, to_summary];
+    let mut question = Question::new(&share, &john);
+    let now = Time::from_unix(NOW);
+    assert_eq!(codes(&may_i(&rules(), &question, &records, now)), [Code::NotCovered]);
+    question.detail = Detail::Summary;
+    assert!(may_i(&rules(), &question, &records, now).is_yes());
+}
+
+#[test]
+fn a_yes_holds_from_its_beginning_until_just_before_its_end() {
+    let call = call(vec![somebody()]);
+    for (from, until, expected) in [
+        (NOW, NOW + 1, vec![]),
+        (NOW + 1, NOW + 2, vec![Code::NotYetValid]),
+        (NOW - 1, NOW, vec![Code::Expired]),
+    ] {
+        let answer = Answer::Given {
+            detail: Detail::Full,
+            from: Time::from_unix(from),
+            until: Time::from_unix(until),
+        };
+        let yes = line(1, 0, "record", answer);
+        assert_eq!(codes(&ask(&rules(), "record", &call, &[yes])), expected, "{from} {until}");
+    }
+}
+
+#[test]
+fn an_answer_does_not_outlive_the_yes_it_rests_on() {
+    let call = call(vec![somebody()]);
+    for (left, expected) in [(10, 10), (60, 60), (61, 60)] {
+        let answer = Answer::Given {
+            detail: Detail::Full,
+            from: Time::from_unix(NOW),
+            until: Time::from_unix(NOW + left),
+        };
+        let decision = ask(&rules(), "record", &call, &[line(1, 0, "record", answer)]);
+        let Decision::Yes(yes) = decision else { panic!("{decision:?}") };
+        assert_eq!(yes.max_age_s, expected);
+    }
+}
+
+#[test]
+fn an_answer_says_from_when_on_everybody_had_agreed() {
+    let from = |seconds| Answer::Given {
+        detail: Detail::Full,
+        from: Time::from_unix(seconds),
+        until: Time::from_unix(NOW + DAY),
+    };
+    let since = |second_joined, first_yes, second_yes| {
+        let mut second = somebody();
+        second.joined = Time::from_unix(second_joined);
+        let call = call(vec![somebody(), second]);
+        let records =
+            [line(1, 0, "record", from(first_yes)), line(2, 1, "record", from(second_yes))];
+        let decision = ask(&rules(), "record", &call, &records);
+        let Decision::Yes(yes) = decision else { panic!("{decision:?}") };
+        yes.agreed_since.unix()
+    };
+    assert_eq!(since(NOW - 60, NOW - 50, NOW - 40), NOW - 40);
+    assert_eq!(since(NOW - 60, NOW - 30, NOW - 40), NOW - 30);
+    // A yes from before the call covers nothing before it, or before joining.
+    assert_eq!(since(NOW - 60, NOW - 90, NOW - 90), NOW - 60);
+    assert_eq!(since(NOW - 20, NOW - 50, NOW - 90), NOW - 20);
+}
+
+// Several people.
+
+#[test]
+fn everybody_has_to_agree() {
+    let two = call(vec![somebody(), somebody()]);
+    let first = line(1, 0, "record", given());
+    let second = line(2, 1, "record", given());
+    let one_yes = ask(&rules(), "record", &two, std::slice::from_ref(&first));
+    let Decision::No(no) = &one_yes else { panic!("{one_yes:?}") };
+    assert_eq!((no.reasons.len(), no.reasons[0].party), (1, Some(1)));
+    let mut records = vec![first, second];
+    assert!(ask(&rules(), "record", &two, &records).is_yes());
+    // A third joins.
+    let three = call(vec![somebody(), somebody(), somebody()]);
+    assert_eq!(codes(&ask(&rules(), "record", &three, &records)), [Code::NoRecord]);
+    records.push(line(3, 2, "record", Answer::Refused));
+    assert_eq!(codes(&ask(&rules(), "record", &three, &records)), [Code::Refused]);
+}
+
+#[test]
+fn where_one_is_enough_a_no_of_another_still_counts() {
+    let one = rules_with(|rule| rule.parties = Parties::One);
+    let two = call(vec![somebody(), somebody()]);
+    let yes = line(1, 0, "record", given());
+    assert!(ask(&one, "record", &two, std::slice::from_ref(&yes)).is_yes());
+    assert_eq!(codes(&ask(&one, "record", &two, &[])), [Code::NoRecord, Code::NoRecord]);
+    let no = line(2, 1, "record", Answer::Refused);
+    assert_eq!(codes(&ask(&one, "record", &two, &[yes, no])), [Code::Refused]);
+}
+
+#[test]
+fn the_reasons_are_in_the_order_of_the_checks() {
+    let ended = Answer::Given {
+        detail: Detail::Full,
+        from: Time::from_unix(NOW - 2),
+        until: Time::from_unix(NOW - 1),
+    };
+    let all = call(vec![as_john(Evidence::Claim), somebody()]);
+    let records = [
+        for_this_call(of_john(1, "share", ended, Evidence::Claim)),
+        line(2, 1, "share", Answer::Refused),
+    ];
+    let answer = ask(&rules(), "share", &all, &records);
+    let mut expected = vec![Code::Refused, Code::Expired];
+    expected.extend(too_low(Level::Claimed));
+    assert_eq!(codes(&answer), expected);
+}
+
+// Children.
+
+#[test]
+fn a_stated_child_is_a_no_for_every_purpose() {
+    let one = rules_with(|rule| rule.parties = Parties::One);
+    let mut child = as_john(CONFIRMED);
+    child.stated_child = true;
+    let records = [
+        line(1, 0, "record", given()),
+        of_john(2, "share", given(), CONFIRMED),
+        line(3, 1, "record", given()),
+    ];
+    let alone = call(vec![child.clone()]);
+    for purpose in ["record", "share"] {
+        assert_eq!(codes(&ask(&rules(), purpose, &alone, &records)), [Code::StatedChild]);
+    }
+    // Not even where the yes of the other one is enough.
+    let with_another = call(vec![child, somebody()]);
+    assert_eq!(codes(&ask(&one, "record", &with_another, &records)), [Code::StatedChild]);
+}
+
+/// Every combination of the things that a yes needs: only the one in which
+/// nothing is missing gives a yes, and every no has a reason.
+#[test]
+fn one_missing_thing_is_a_no() {
+    let mut yeses = 0;
+    for missing in 0..1_u32 << 8 {
+        let bad = |bit: u32| missing & 1 << bit != 0;
+        let mut party = as_john(if bad(0) { Evidence::Claim } else { CONFIRMED });
+        party.stated_child = bad(1);
+        let evidence = if bad(2) { FROM_HIS_NUMBER } else { CONFIRMED };
+        let answer = Answer::Given {
+            detail: if bad(3) { Detail::Summary } else { Detail::Full },
+            from: Time::from_unix(NOW),
+            until: Time::from_unix(if bad(4) { NOW } else { NOW + DAY }),
+        };
+        let mut record = of_john(1, if bad(5) { "record" } else { "share" }, answer, evidence);
+        record.disputed = bad(6);
+        let mut records = vec![record];
+        if bad(7) {
+            records.push(of_john(2, "share", Answer::Withdrawn, Evidence::Claim));
+        }
+        let expected = missing == 0;
+        let decision = ask(&rules(), "share", &call(vec![party]), &records);
+        assert_eq!(decision.is_yes(), expected, "{missing:#b}: {decision:?}");
+        assert_eq!(codes(&decision).is_empty(), expected);
+        yeses += u32::from(decision.is_yes());
+    }
+    assert_eq!(yeses, 1);
+}

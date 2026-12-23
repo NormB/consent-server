@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-FileCopyrightText: The consent-server contributors
+"""Tests of website.py: how a document becomes a page, and that the check of
+a built site finds each thing it is there to find."""
+
+import datetime
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import website  # noqa: E402
+
+TODAY = datetime.date(2027, 1, 1)
+
+
+class Pages(unittest.TestCase):
+    def test_links(self):
+        for directory, target, expected in [
+            ("docs", "spec.md", "@/docs/spec.md"),
+            ("docs", "design.md#2-model", "@/docs/design.md#2-model"),
+            ("docs", "#sources", "#sources"),
+            ("docs", "https://example.com/a.md", "https://example.com/a.md"),
+            ("docs", "../crates/", website.REPO + "/tree/main/crates"),
+            ("docs", "../SECURITY.md#what-counts", website.REPO + "/blob/main/SECURITY.md#what-counts"),
+            ("", "docs/spec.md", "@/docs/spec.md"),
+            ("", "crates/consent/README.md", website.REPO + "/blob/main/crates/consent/README.md"),
+        ]:
+            with self.subTest(target=target):
+                self.assertEqual(website.page_link(target, directory), expected)
+
+    def test_page_drops_the_title_and_leaves_code_alone(self):
+        text = "# Title\n\nSee [d](design.md) and [r][r].\n\n```text\n[d](design.md)\n```\n\n[r]: spec.md\n"
+        body = website.page("docs/design.md", text).partition("\n+++\n")[2]
+        self.assertEqual(body, "\nSee [d](@/docs/design.md) and [r][r].\n\n```text\n[d](design.md)\n```\n\n[r]: @/docs/spec.md\n")
+
+
+class Tree(unittest.TestCase):
+    """A repository with the documents and one page of its own."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = pathlib.Path(directory.name)
+        self.content = self.root / "website/content/docs"
+        self.content.mkdir(parents=True)
+        (self.root / "docs").mkdir()
+        for name in website.PAGES:
+            (self.root / name).write_text("# Title\n")
+        self.add_page("one", 1, "start")
+        self.write("website/config.toml", 'description = "d"\n[extra]\ndocs_groups = [["start", "S"], ["reference", "R"], ["project", "P"]]\n')
+        self.write("website/data/crates.toml", '[[crates]]\nname = "consent"\nversion = "1.0.0"\ntext = "t"\n')
+
+    def write(self, name, text):
+        (self.root / name).parent.mkdir(exist_ok=True)
+        (self.root / name).write_text(text)
+
+    def add_page(self, name, weight, group):
+        self.write(f"website/content/docs/{name}.md", f'+++\ntitle = "T {name}"\ndescription = "D"\nweight = {weight}\n[extra]\ngroup = "{group}"\n+++\n')
+
+    def test_the_documents_stand_beside_the_other_pages(self):
+        website.write_pages(self.root)
+        self.assertEqual({p.name for p in self.content.iterdir()}, {"one.md", "spec.md", "design.md", "changelog.md"})
+
+    def test_a_document_too_many_or_too_few_stops_the_build(self):
+        (self.root / "docs/other.md").write_text("# Title\n")
+        with self.assertRaisesRegex(ValueError, "other.md"):
+            website.write_pages(self.root)
+        (self.root / "docs/other.md").unlink()
+        (self.root / "docs/spec.md").unlink()
+        with self.assertRaisesRegex(ValueError, "spec.md"):
+            website.write_pages(self.root)
+
+    def test_llms_txt_lists_every_page_in_its_group(self):
+        website.write_pages(self.root)
+        text = website.llms_txt(self.root)
+        places = [text.index(part) for part in ["consent 1.0.0", "## S", "/docs/one/)", "## R", f"({website.SITE}/specification/)", "## P", "/docs/changelog/)"]]
+        self.assertEqual(places, sorted(places))
+
+    def test_a_page_that_the_sidebar_would_lose_is_refused(self):
+        for weight, group, expected in [(2, "nowhere", "no group"), (1, "start", "same weight"), (99, "start", "mix the groups")]:
+            with self.subTest(expected=expected):
+                website.write_pages(self.root)
+                self.add_page("two", weight, group)
+                with self.assertRaisesRegex(ValueError, expected):
+                    website.documentation(self.root)
+
+
+class Crates(unittest.TestCase):
+    def problems(self, **crate):
+        return list(website.unpublished([{"name": "consent"} | crate], lambda name, version: (name, version) == ("consent", "0.1.0")))
+
+    def test_only_a_published_version_may_be_named(self):
+        self.assertEqual(self.problems(state="released", version="0.1.0"), [])
+        self.assertEqual(self.problems(state="released", version="0.2.0"), ["consent 0.2.0 is not on crates.io"])
+
+    def test_a_version_goes_with_the_state(self):
+        self.assertEqual(self.problems(state="building"), [])
+        self.assertEqual(len(self.problems(state="building", version="0.1.0")), 1)
+        self.assertEqual(len(self.problems(state="released")), 1)
+
+
+class Check(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.out = pathlib.Path(directory.name)
+        for name in website.REQUIRED:
+            path = self.out / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("x")
+        self.write("docs/index.html", "")
+        self.write("index.html", '<a href="/404.html#here">x</a>')
+        self.write("404.html", '<p id="here">x</p>')
+        (self.out / ".well-known/security.txt").write_text("Expires: 2027-12-01T00:00:00Z\n")
+
+    def write(self, name, body, head=""):
+        page = f'<title>t</title><meta name="description" content="d">{head}<h1>h</h1>{body}'
+        (self.out / name).write_text(page)
+
+    def problems(self, today=TODAY):
+        return list(website.check(self.out, today, {"consent-client": "0.1.0-alpha.1"}))
+
+    def test_a_good_site_has_no_problem(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_each_problem_is_found(self):
+        for body, expected in [
+            ("<script>x()</script>", "a script in the page"),
+            ("<script src='https://example.com/a.js'></script>", "another site"),
+            ("<script src='/nowhere.js'></script>", "leads nowhere"),
+            ("<style>p{}</style>", "style"),
+            ('<p style="color:red">x</p>', "attribute style"),
+            ('<p onclick="x()">x</p>', "attribute onclick"),
+            ('<img src="https://example.com/a.png">', "another site"),
+            ('<a href="/nowhere/">x</a>', "leads nowhere"),
+            ('<a href="404.html#gone">x</a>', "names no heading"),
+            ("<h1>second</h1>", "one h1"),
+            ("<p>A tamper-proof log</p>", "tamper-proof"),
+            ("<p>It is <b>Secure</b>.</p>", "Secure"),
+        ]:
+            with self.subTest(body=body):
+                self.write("index.html", body)
+                problems = self.problems()
+                self.assertTrue(any(expected in p for p in problems), problems)
+
+    def test_what_the_network_would_take_for_an_address_is_marked(self):
+        self.write("index.html", "<code>cargo install consent-client" + "@0.1.0-alpha.1</code>")
+        self.assertTrue(any("email_off" in p for p in self.problems()))
+        self.write("index.html", "<!--email_off--><code>consent-client" + "@0.1.0-alpha.1</code><!--/email_off-->")
+        self.assertEqual(self.problems(), [])
+
+    def test_a_script_of_the_site_is_fine(self):
+        self.write("index.html", '<script src="/elasticlunr.min.js"></script>')
+        self.assertEqual(self.problems(), [])
+
+    def test_only_the_published_version_is_named(self):
+        for text in ["consent-client {}", "consent-client-v{}", "crates/consent-client/{}", "consent-client = &quot;={}&quot;", 'consent-client = {{ version = "={}"']:
+            with self.subTest(text=text):
+                self.write("docs/index.html", text.format("0.1.0-alpha.1"))
+                self.assertEqual(self.problems(), [])
+                self.write("docs/index.html", text.format("0.1.0-alpha.2"))
+                self.assertEqual(len(self.problems()), 1)
+
+    def test_style_sheet_from_another_site(self):
+        self.write("index.html", "", '<link rel="stylesheet" href="https://example.com/a.css">')
+        self.assertTrue(any("another site" in p for p in self.problems()))
+
+    def test_the_title_of_a_drawing_is_not_the_title_of_the_page(self):
+        self.write("index.html", "<svg><title>a drawing</title></svg>")
+        self.assertEqual(self.problems(), [])
+
+    def test_links_to_other_sites_and_the_security_page_are_fine(self):
+        self.write("index.html", '<a href="https://example.com/x">the security page</a>')
+        self.assertEqual(self.problems(), [])
+
+    def test_missing_and_hidden_files(self):
+        (self.out / "robots.txt").unlink()
+        (self.out / ".env").write_text("x")
+        self.assertEqual(self.problems(), ["robots.txt is missing", ".env is a hidden file"])
+
+    def test_security_txt_is_renewed_in_time(self):
+        self.assertEqual(self.problems(datetime.date(2027, 11, 1)), [])
+        self.assertEqual(len(self.problems(datetime.date(2027, 11, 2))), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

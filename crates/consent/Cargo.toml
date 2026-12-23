@@ -1,0 +1,19 @@
+[package]
+name = "consent"
+description = "The model and the decision of consent-server: who agreed, to what, until when, how surely it was them, and the answer to \"may I?\"."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["consent", "privacy", "vcon", "telephony"]
+categories = ["authentication"]
+# Only what a build and the crates.io page need. Each pattern starts with /
+# so it matches at the crate root only.
+include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+[lints]
+workspace = true

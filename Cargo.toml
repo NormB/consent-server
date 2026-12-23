@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/consent", "crates/consent-client", "crates/consent-server"]
+
+[workspace.package]
+# Nothing is published. The first release is the one that sets a version.
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NormB/consent-server"
+homepage = "https://consent-server.com"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+unexpected_cfgs = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+exhaustive_enums = "deny"
+exhaustive_structs = "deny"
+allow_attributes_without_reason = "deny"

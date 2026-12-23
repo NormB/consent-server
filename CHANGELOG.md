@@ -1,0 +1,26 @@
+# Changelog
+
+Changes that somebody who uses the project would notice. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions will
+follow [Semantic Versioning](https://semver.org/). Each crate has its own
+versions. An entry says what changed, then the effect, what to do, the limits and
+where to read more. Nothing has been released.
+
+## [Unreleased]
+
+### Added
+
+- **`consent`: the question "may I?" and its answer.**
+  - Effect: `may_i` says yes only if everybody who has to agree has agreed, at the level that the rules ask for.
+  - Limit: The caller gives it the records and says what was checked. It stores nothing and checks no signature.
+  - Docs: [consent](crates/consent/README.md)
+- **`consent-client`: how long a yes may be used.**
+  - Effect: `HeldYes` counts from when the question was sent, so a yes ends in time after a withdrawal.
+  - Limit: Nothing sends the question yet.
+  - Docs: [consent-client](crates/consent-client/README.md)
+- **`consent-server`: `check-rules` reads a file of rules.**
+  - Effect: It says what each purpose asks for, and refuses what cannot work.
+  - Limit: This is no server yet: it opens no port and stores nothing.
+  - Docs: [The file of rules](crates/consent-server/README.md#the-file-of-rules)
+
+[Unreleased]: https://github.com/NormB/consent-server/commits/main

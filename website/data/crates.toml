@@ -1,0 +1,26 @@
+# What the front page says about each crate, in this order. To change a crate,
+# change its `state`, and its `version` when one is published:
+#
+#   planned     nothing exists yet
+#   building    code exists, nothing is on crates.io
+#   released    `version` is on crates.io
+#
+# The website workflow fails while a `version` here is not on crates.io.
+
+[[crates]]
+name = "consent"
+what = "Library"
+state = "building"
+text = "The model and the decision: who agreed, to what, until when, how surely it was them, and the answer with its reasons."
+
+[[crates]]
+name = "consent-client"
+what = "Client"
+state = "building"
+text = "How long a yes may be used, counted from when the question was sent. The part that sends the question does not exist yet."
+
+[[crates]]
+name = "consent-server"
+what = "Server"
+state = "building"
+text = "One command that checks a file of rules. The server itself does not exist yet: it opens no port and stores nothing."

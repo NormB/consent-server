@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{# SPDX-License-Identifier: MIT OR Apache-2.0 #}
+{# SPDX-FileCopyrightText: The consent-server contributors #}
+{% block title %}{{ config.title }}: {{ section.title }}{% endblock title %}
+{% block og_title %}{{ config.title }}: {{ section.title }}{% endblock og_title %}
+{% block content %}
+{% set x = section.extra %}
+{# What each crate is today; website/data/crates.toml explains the states. #}
+{% set today = load_data(path="data/crates.toml") %}
+{% set labels = {"planned": "Not started", "building": "Being built", "released": "Released"} %}
+{# What a yes does not mean, before anything else. The label is text, so that the
+   warning does not rest on color. #}
+<aside class="legal-notice" role="note" aria-labelledby="legal-notice-title">
+  <p class="legal-label">Important</p>
+  <h2 id="legal-notice-title">{{ x.notice_title }}</h2>
+  <p>{{ x.notice | markdown(inline=true) | safe }}</p>
+</aside>
+
+<section class="hero">
+  <img class="hero-mark" src="{{ get_url(path='favicon.svg') }}" alt="" width="88" height="88">
+  <p class="eyebrow">{{ x.eyebrow }}</p>
+  <h1>{{ section.title }}</h1>
+  <p class="lead">{{ x.lead }}</p>
+  <p class="cta">
+    <a class="button button-primary" href="{{ get_url(path=config.extra.start_link) }}">How it works <span aria-hidden="true">&rarr;</span></a>
+    <a class="button" href="{{ get_url(path='@/docs/design.md') }}">Read the design</a>
+    <a class="button" href="{{ config.extra.repo | safe }}">View on GitHub</a>
+  </p>
+  <p class="state-line"><strong>{{ x.state_title }}</strong> {{ x.state | markdown(inline=true) | safe }}</p>
+  {# The README's badges, as text: the pages' policy loads no picture from
+     another site. #}
+  <ul class="badges" aria-label="Project checks">
+    <li><a href="{{ config.extra.repo | safe }}/actions/workflows/ci.yml">CI</a></li>
+    <li><a href="https://scorecard.dev/viewer/?uri=github.com/NormB/consent-server">OpenSSF Scorecard</a></li>
+  </ul>
+</section>
+
+<section class="home-section" id="how-it-works" aria-labelledby="how-it-works-title">
+  <h2 id="how-it-works-title">One question, before anything is done</h2>
+  <p class="section-lead">{{ x.question_intro }}</p>
+  <div class="panels">
+    <div class="panel">
+      <h3>Yes only if all of this holds</h3>
+      <ul>{% for t in x.yes_if %}<li>{{ t | markdown(inline=true) | safe }}</li>{% endfor %}</ul>
+    </div>
+    <figure class="drawing panel">
+      <svg viewBox="0 0 400 230" role="img" aria-labelledby="drawing-title">
+        <title id="drawing-title">A program asks consent-server: may I record this call? The answer is yes for 60 seconds, or no with the reasons.</title>
+        <rect x="8" y="80" width="112" height="66" rx="8"/>
+        <text x="64" y="108">Program</text>
+        <text x="64" y="128" class="small">wants to record</text>
+        <rect x="270" y="80" width="122" height="66" rx="8" class="server"/>
+        <text x="331" y="118" class="on">consent-server</text>
+        <path d="M64 80V40H331V74M326 66l5 8 5-8"/>
+        <text x="197" y="30">May I record this call?</text>
+        <path class="yes" d="M270 105H128M136 100l-8 5 8 5"/>
+        <text x="197" y="95">yes, for 60 s</text>
+        <path stroke-dasharray="5 4" d="M331 146v44H64v-38"/><path d="M59 160l5-8 5 8"/>
+        <text x="197" y="212">no, and why</text>
+      </svg>
+      <figcaption>After 60 seconds the yes is over, and the program has to ask again. No answer is a no.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="home-section" id="john-and-jane" aria-labelledby="john-and-jane-title">
+  <h2 id="john-and-jane-title">{{ x.jane_title }}</h2>
+  <p class="section-lead">{{ x.jane_intro }}</p>
+  <table tabindex="0">
+    <thead><tr><th>Level</th><th>What is checked</th><th>Is Jane stopped?</th><th>State</th></tr></thead>
+    <tbody>
+    {% for l in x.levels %}
+      <tr><td><strong>{{ l.name }}</strong></td><td>{{ l.check }}</td><td>{{ l.jane | markdown(inline=true) | safe }}</td><td>{{ l.state }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p>{{ x.jane_outro | markdown(inline=true) | safe }}</p>
+</section>
+
+<section class="home-section" id="features" aria-labelledby="features-title">
+  <h2 id="features-title">What it is designed to do</h2>
+  <p class="section-lead">The first code decides, and knows how long a yes may be used. The rest of this list is a plan.</p>
+  <ul class="feature-grid">
+  {% for f in x.features %}
+    <li class="feature">
+      <span class="feature-icon">{{ <icon name={f.icon} /> }}</span>
+      <h3>{{ f.title }}</h3>
+      <p>{{ f.body }}</p>
+      <a href="{{ get_url(path=f.link) }}">{{ f.link_text }}</a>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+
+<section class="home-section" id="family" aria-labelledby="family-title">
+  <h2 id="family-title">With three other projects, or alone</h2>
+  <p class="section-lead">{{ x.family_intro }}</p>
+  <table tabindex="0">
+    <thead><tr><th>Project</th><th>Its question</th><th>Together with consent-server, as planned</th></tr></thead>
+    <tbody>
+    {% for f in x.family %}
+      <tr><td><strong>{{ f.name | markdown(inline=true) | safe }}</strong></td><td>{{ f.question }}</td><td>{{ f.together }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p><a href="{{ get_url(path='@/docs/other-projects.md') }}">With the other projects</a> says who would send what, and who would ask.</p>
+</section>
+
+<section class="home-section" id="state" aria-labelledby="state-title">
+  <h2 id="state-title">Where the project is</h2>
+  <p class="section-lead">Three crates follow one <a href="{{ get_url(path='@/docs/spec.md') }}">specification</a>, which can still change. None is published.</p>
+  <ul class="feature-grid">
+    {% for c in today.crates %}
+    <li class="feature {{ c.state }}">
+      <h3>{{ c.what }} <code>{{ c.name }}</code></h3>
+      <p class="tag">{{ labels[c.state] }}{% if c.version is defined %} {{ c.version }}{% endif %}</p>
+      <p>{{ c.text }}</p>
+      {% if c.version is defined %}<a href="https://crates.io/crates/{{ c.name }}/{{ c.version }}">{{ c.name }} on crates.io</a>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+{# The page's markdown: what comes next, what it will not do. #}
+<section class="intro home-section">
+{{ <prose html={section.content} /> }}
+</section>
+
+<section class="home-section closing" aria-labelledby="closing-title">
+  <h2 id="closing-title">Find the flaw now</h2>
+  <p>Nothing is fixed yet. If you see a way in which somebody could agree for another person, or in which a no would not hold, say so.</p>
+  <p class="cta">
+    <a class="button button-primary" href="{{ get_url(path='@/docs/design.md') }}">Read the design <span aria-hidden="true">&rarr;</span></a>
+    <a class="button" href="{{ config.extra.repo | safe }}/issues">Open an issue</a>
+  </p>
+</section>
+{% endblock content %}

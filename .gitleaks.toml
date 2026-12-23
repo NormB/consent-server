@@ -1,0 +1,4 @@
+# The search for secrets (scripts/check-repo.sh): gitleaks' own rules, with no
+# exception.
+[extend]
+useDefault = true
