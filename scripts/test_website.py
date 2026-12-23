@@ -51,6 +51,7 @@ class Tree(unittest.TestCase):
             (self.root / name).write_text("# Title\n")
         self.add_page("one", 1, "start")
         self.write("website/config.toml", 'description = "d"\n[extra]\ndocs_groups = [["start", "S"], ["reference", "R"], ["project", "P"]]\n')
+        self.write("website/data/standards.toml", 'checked = 2026-12-23\ngroup = []\nentry = []\n')
         self.write("website/data/crates.toml", '[[crates]]\nname = "consent"\nversion = "1.0.0"\ntext = "t"\n')
 
     def write(self, name, text):
@@ -62,7 +63,7 @@ class Tree(unittest.TestCase):
 
     def test_the_documents_stand_beside_the_other_pages(self):
         website.write_pages(self.root)
-        self.assertEqual({p.name for p in self.content.iterdir()}, {"one.md", "spec.md", "design.md", "changelog.md"})
+        self.assertEqual({p.name for p in self.content.iterdir()}, {"one.md", "spec.md", "design.md", "changelog.md", "standards.md"})
 
     def test_a_document_too_many_or_too_few_stops_the_build(self):
         (self.root / "docs/other.md").write_text("# Title\n")

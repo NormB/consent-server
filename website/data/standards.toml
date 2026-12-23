@@ -1,0 +1,483 @@
+# The documents that this project uses or watches. scripts/standards.py makes the page
+# "Standards and drafts" and the table in README.md from this file, and once a week
+# compares the entries of the IETF with the datatracker and the RFC Editor.
+#
+#   label    "Individual draft", "Working group draft", "EXPIRED", "RFC", "Standard",
+#            "Guideline" or "Community group report"
+#   name     for a draft, the name without the revision
+#   date     of this revision, as the datatracker or the publisher gives it
+#   note     what else a reader has to know, optional
+#   used     what consent-server takes from it, or "reading only."
+
+# The day on which somebody last compared every entry with its source.
+checked = 2026-12-23
+
+[[group]]
+id = "consent"
+title = "IETF drafts on consent and conversations"
+
+[[group]]
+id = "related"
+title = "IETF drafts on signed numbers and logs"
+
+[[group]]
+id = "rfc"
+title = "RFCs"
+
+[[group]]
+id = "other"
+title = "Other standards and guides"
+
+# -- Consent and conversations --
+
+[[entry]]
+group = "consent"
+label = "Individual draft"
+name = "draft-howe-vcon-lawful-basis"
+revision = "03"
+date = "2026-12-01"
+title = "vCon Lawful Basis"
+authors = ["Thomas McCarthy-Howe"]
+says = "Defines an attachment that says on which legal basis a conversation is processed, for which purposes, until when, and with what evidence."
+used = "The planned form of a consent inside a vCon, with the server named as external system. Our records have a format of their own."
+
+[[entry]]
+group = "consent"
+label = "EXPIRED"
+name = "draft-howe-vcon-consent"
+revision = "00"
+date = "2025-07-21"
+title = "Voice Conversation (vCon) Consent Attachment"
+authors = ["Thomas McCarthy-Howe", "S. Lasker"]
+note = "Was an individual draft."
+says = "Defines an attachment for consent: which parties agreed, to which purposes, until when, and with what evidence."
+used = "ideas only. It is not followed. It let a program rely on an old answer for days; here a yes lives for 60 seconds, and at most 15 minutes."
+
+[[entry]]
+group = "consent"
+label = "EXPIRED"
+name = "draft-vcon-consent"
+revision = "00"
+date = "2025-07-07"
+title = "Voice Conversation (vCon) Consent Attachment"
+authors = ["Thomas McCarthy-Howe", "S. Lasker"]
+note = "Was an individual draft."
+says = "The same proposal, two weeks earlier and under another name."
+used = "reading only."
+
+[[entry]]
+group = "consent"
+label = "Individual draft"
+name = "draft-howe-vcon-lifecycle"
+revision = "02"
+date = "2026-11-01"
+title = "vCon Lifecycle Management using SCITT"
+authors = ["Thomas McCarthy-Howe", "S. Lasker", "Diana James"]
+says = "Proposes to record the events in the life of a vCon, such as a consent given or taken back, in a log that can only grow, so that everybody who has a copy can be told."
+used = "The chain of duties after a withdrawal. We differ on purpose: only hashes of a list go to a log, never an entry for each conversation."
+
+[[entry]]
+group = "consent"
+label = "Working group draft"
+name = "draft-ietf-vcon-privacy-primer"
+revision = "02"
+date = "2026-11-01"
+title = "Privacy Primer for vCon Developers"
+authors = ["Diana James", "Thomas McCarthy-Howe"]
+says = "Explains privacy to people who build with recorded conversations: principles, roles, the rights of people, and kinds of consent."
+used = "Background for the design. It defines no format."
+
+[[entry]]
+group = "consent"
+label = "Working group draft"
+name = "draft-ietf-vcon-vcon-core"
+revision = "05"
+date = "2026-10-31"
+title = "The JSON format for vCon - Conversation Data Container"
+authors = ["Daniel G Petrie"]
+says = "Defines the file for one conversation: parties, recordings, analysis and attachments."
+used = "What a conversation is. Its warning that a login or a telephone is often not enough to show who somebody is stands behind our levels."
+
+[[entry]]
+group = "consent"
+label = "Working group draft"
+name = "draft-ietf-vcon-overview"
+revision = "02"
+date = "2026-10-01"
+title = "The vCon - Conversation Data Container - Overview"
+authors = ["Thomas McCarthy-Howe"]
+says = "Describes what a vCon is for and how it is used, with consent among the things to keep track of."
+used = "Words and background."
+
+[[entry]]
+group = "consent"
+label = "EXPIRED"
+name = "draft-howe-vcon-sip-signaling"
+revision = "00"
+date = "2026-04-04"
+title = "vCon Extension for SIP Signaling and STIR/SHAKEN Data"
+authors = ["Thomas McCarthy-Howe"]
+note = "Was an individual draft."
+says = "Defines how the messages that set up a call, and the signature on its number, are kept in a vCon."
+used = "reading only. It shows where evidence about a number could come from after a call."
+
+[[entry]]
+group = "consent"
+label = "Working group draft"
+name = "draft-ietf-vcon-cc-extension"
+revision = "02"
+date = "2026-07-01"
+title = "The JSON vCon - Contact Center Extension"
+authors = ["Daniel G Petrie", "Jonathan Rosenberg"]
+says = "Adds to a vCon what contact centers need, such as the roles of the parties. It does not speak of consent."
+used = "reading only."
+
+[[entry]]
+group = "consent"
+label = "Individual draft"
+name = "draft-rosenberg-vcon-redaction"
+revision = "00"
+date = "2026-09-29"
+title = "Use Cases and Requirements for Redaction in VCON"
+authors = ["Jonathan Rosenberg"]
+says = "Collects cases in which sensitive parts have to be taken out of a stored conversation, and what that asks of the format."
+used = "reading only. A yes to a summary, and not to the whole, needs something like it."
+
+[[entry]]
+group = "consent"
+label = "EXPIRED"
+name = "draft-howe-vcon-agent-session"
+revision = "00"
+date = "2026-05-20"
+title = "vCon Agent Session"
+authors = ["Thomas McCarthy-Howe"]
+note = "Was an individual draft."
+says = "Defines how the session of an AI agent is kept in a vCon, and asks for a documented lawful basis for its recording, its analysis and passing it on."
+used = "reading only."
+
+[[entry]]
+group = "consent"
+label = "Individual draft"
+name = "draft-zeng-osap-consent-receipts"
+revision = "00"
+date = "2026-11-21"
+title = "Consent Receipt Binding for Task-Scoped Authorization"
+authors = ["Zeng Zhiyong"]
+says = "Defines a signed receipt for a person's yes or no to one described action of a software agent. It is not about calls."
+used = "reading only. A receipt for the person is planned after the first versions."
+
+[[entry]]
+group = "consent"
+label = "EXPIRED"
+name = "draft-wu-sipping-media-recording"
+revision = "00"
+date = "2006-06-12"
+title = "Using SIP Event Package and CONSENT Request for Media Recording"
+authors = ["Xiaotao Wu", "Venkatesh Krishnaswamy"]
+note = "Was an individual draft, of 2006."
+says = "Proposed that telephones ask all parties of a call for consent before a recording, and tell them when it begins."
+used = "reading only. It asked our question twenty years ago."
+
+[[entry]]
+group = "consent"
+label = "EXPIRED"
+name = "draft-camarillo-sip-consent-method"
+revision = "00"
+date = "2006-03-01"
+title = "The Session Initiation Protocol (SIP) CONSENT Method"
+authors = ["Gonzalo Camarillo"]
+note = "Was an individual draft, of 2006."
+says = "Proposed the request with which a relay asks somebody for permission to pass messages on to them. The draft on recording above builds on it."
+used = "reading only."
+
+# -- Signed numbers and logs --
+
+[[entry]]
+group = "related"
+label = "Working group draft"
+name = "draft-ietf-stir-8588bis"
+revision = "04"
+date = "2026-12-17"
+title = "Personal Assertion Token (PASSporT) Extension for Signature-based Handling of Asserted information using toKENs (SHAKEN)"
+authors = ["Chris Wendt", "Mary Barnes"]
+says = "Is meant to take the place of RFC 8588."
+used = "Watched for level 1, the check of signed numbers in version 0.2."
+
+[[entry]]
+group = "related"
+label = "Individual draft"
+name = "draft-peterson-stir-pq-agility"
+revision = "00"
+date = "2026-12-10"
+title = "Post-Quantum Readiness and Cryptographic Agility for PASSporT"
+authors = ["Jon Peterson", "Chris Wendt"]
+says = "Describes how the signatures on calling numbers could move to post-quantum algorithms."
+used = "reading only. Today these signatures are classical, and we cannot change that."
+
+[[entry]]
+group = "related"
+label = "Working group draft"
+name = "draft-ietf-scitt-scrapi"
+revision = "11"
+date = "2026-06-26"
+title = "Supply Chain Integrity, Transparency, and Trust (SCITT) Reference APIs"
+authors = ["Henk Birkholz", "Jon Geater", "Antoine Delignat-Lavaud"]
+note = "Approved, and with the RFC Editor for publication."
+says = "Defines how a program registers a signed statement in a log and gets a receipt."
+used = "The planned way of a checkpoint into a log, through scitt-server."
+
+# -- RFCs --
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 8224"
+standing = "Proposed Standard"
+date = "2018-02"
+title = "Authenticated Identity Management in the Session Initiation Protocol (SIP)"
+authors = ["J. Peterson", "C. Jennings", "E. Rescorla", "C. Wendt"]
+updated_by = ["RFC 8946"]
+says = "Defines the header that carries a signature on the caller's number, and how to check it."
+used = "The checks of level 1, in version 0.2."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 8225"
+standing = "Proposed Standard"
+date = "2018-02"
+title = "PASSporT: Personal Assertion Token"
+authors = ["C. Wendt", "J. Peterson"]
+says = "Defines the signed token in that header."
+used = "The checks of level 1, in version 0.2."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 8226"
+standing = "Proposed Standard"
+date = "2018-02"
+title = "Secure Telephone Identity Credentials: Certificates"
+authors = ["J. Peterson", "S. Turner"]
+updated_by = ["RFC 9118"]
+says = "Defines the certificates that say who may sign for a telephone number."
+used = "The checks of level 1, in version 0.2."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 8588"
+standing = "Proposed Standard"
+date = "2019-05"
+title = "Personal Assertion Token (PaSSporT) Extension for Signature-based Handling of Asserted information using toKENs (SHAKEN)"
+authors = ["C. Wendt", "M. Barnes"]
+says = "Adds how sure the telephone company is of the number: A, B or C."
+used = "Only A can give level 1. Its section 10 is why a carrier may not pass the signature on."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 8816"
+standing = "Informational"
+date = "2021-02"
+title = "Secure Telephone Identity Revisited (STIR) Out-of-Band Architecture and Use Cases"
+authors = ["E. Rescorla", "J. Peterson"]
+says = "Describes a way for such a signature beside the call, for telephone lines that lose it."
+used = "reading only."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 9795"
+standing = "Proposed Standard"
+date = "2025-07"
+title = "Personal Assertion Token (PASSporT) Extension for Rich Call Data"
+authors = ["C. Wendt", "J. Peterson"]
+says = "Adds a name and other data about the caller to the signed token."
+used = "A name in a token is a claim of the signer. It gives no level."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 9970"
+standing = "Proposed Standard"
+date = "2026-06"
+title = "Connected Identity for Secure Telephone Identity Revisited (STIR)"
+authors = ["J. Peterson", "C. Wendt"]
+says = "Defines how the called side can show who it is, too."
+used = "reading only. It could help when the operator calls a person."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 5360"
+standing = "Proposed Standard"
+date = "2008-10"
+title = "A Framework for Consent-Based Communications in the Session Initiation Protocol (SIP)"
+authors = ["J. Rosenberg", "G. Camarillo", "D. Willis"]
+updated_by = ["RFC 8217"]
+says = "Defines how a relay asks for permission before it sends calls or messages to somebody. It is about being contacted, not about being recorded."
+used = "reading only. RFC 4453 has its requirements, and RFC 5361 the format of the permission."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 7866"
+standing = "Proposed Standard"
+date = "2016-06"
+title = "Session Recording Protocol"
+authors = ["L. Portman", "H. Lum", "C. Eckel", "A. Johnston", "A. Hutton"]
+updated_by = ["RFC 9806"]
+says = "Defines how a call is sent to a recorder, how telephones are told that it is recorded, and how they can say that they do not want it."
+used = "reading only. Such a wish could become a no in a later version."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 9943"
+standing = "Proposed Standard"
+date = "2026-06"
+title = "An Architecture for Trustworthy and Transparent Digital Supply Chains"
+authors = ["H. Birkholz", "A. Delignat-Lavaud", "C. Fournet", "Y. Deshpande", "S. Lasker"]
+says = "Describes logs of signed statements that can only grow: SCITT."
+used = "The planned way to show later that the list of consents was not changed. Its section 8 warns of personal data in such a log."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 9942"
+standing = "Proposed Standard"
+date = "2026-06"
+title = "CBOR Object Signing and Encryption (COSE) Receipts"
+authors = ["O. Steele", "H. Birkholz", "A. Delignat-Lavaud", "C. Fournet"]
+says = "Defines the receipt that such a log gives."
+used = "Through scitt-server, as planned."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 9964"
+standing = "Proposed Standard"
+date = "2026-05"
+title = "ML-DSA for JSON Object Signing and Encryption (JOSE) and CBOR Object Signing and Encryption (COSE)"
+authors = ["M. Prorock", "O. Steele"]
+says = "Defines how post-quantum signatures with ML-DSA are written in these formats."
+used = "The planned signatures of the server."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 8785"
+standing = "Informational"
+date = "2020-06"
+title = "JSON Canonicalization Scheme (JCS)"
+authors = ["A. Rundgren", "B. Jordan", "S. Erdtman"]
+says = "Defines one way to write JSON, so that the same content always has the same hash."
+used = "The planned entries of the journal."
+
+# -- Others --
+
+[[entry]]
+group = "other"
+label = "Standard"
+name = "ISO/IEC TS 27560:2023"
+standing = "Technical specification"
+date = "2023"
+title = "Privacy technologies — Consent record information structure"
+authors = ["ISO/IEC"]
+url = "https://www.iso.org/standard/80392.html"
+note = "It has to be bought, and we did not read it. ISO's site did not answer our check, so the title is that in the guide below."
+says = "Says what a record of a consent, and a receipt for it, should hold."
+used = "Our record can be mapped to it with the guide below. We claim no conformance."
+
+[[entry]]
+group = "other"
+label = "Community group report"
+name = "Guide to ISO/IEC TS 27560 with DPV"
+date = "2026-02-15"
+title = "Consent Records and Receipts as per ISO/IEC TS 27560:2023 using DPV"
+authors = ["Harshvardhan J. Pandit", "Georg P Krog", "Jan Lindquist"]
+url = "https://w3c-cg.github.io/dpv/guides/consent-27560.html"
+note = "Of a W3C community group. It is not a W3C standard."
+says = "Shows how to write such records and receipts with the vocabulary below."
+used = "The way from our record to that structure."
+
+[[entry]]
+group = "other"
+label = "Community group report"
+name = "DPV 2.3"
+date = "2026-02-25"
+title = "Data Privacy Vocabulary (DPV) version 2.3"
+authors = ["Data Privacy Vocabularies and Controls Community Group"]
+url = "https://w3c-cg.github.io/dpv/2.3/dpv/"
+note = "Of a W3C community group. It is not a W3C standard."
+says = "Gives fixed names for purposes, legal bases, and the states of a consent."
+used = "The names of the states: given, refused, withdrawn, expired."
+
+[[entry]]
+group = "other"
+label = "Guideline"
+name = "NIST SP 800-63A-4"
+date = "2025-07"
+title = "Digital Identity Guidelines: Identity Proofing and Enrollment"
+authors = ["NIST"]
+url = "https://pages.nist.gov/800-63-4/sp800-63a.html"
+says = "Defines levels for how well the identity of a person was checked."
+used = "For the difference: our levels are not these, and a telephone number reaches none of them."
+
+[[entry]]
+group = "other"
+label = "Guideline"
+name = "NIST SP 800-63B-4"
+date = "2025-07"
+title = "Digital Identity Guidelines: Authentication and Authenticator Management"
+authors = ["NIST"]
+url = "https://pages.nist.gov/800-63-4/sp800-63b.html"
+says = "Says how somebody can show that it is them again, and what is not good enough."
+used = "Level 2: the code that crosses from the call to the contact, its length and life, no email and no comparison of voices."
+
+[[entry]]
+group = "other"
+label = "Standard"
+name = "FIPS 203"
+date = "2024-08-13"
+title = "Module-Lattice-Based Key-Encapsulation Mechanism Standard"
+authors = ["NIST"]
+url = "https://csrc.nist.gov/pubs/fips/203/final"
+says = "Defines ML-KEM, with which two sides agree on a key, meant to resist quantum computers."
+used = "The planned default for all connections."
+
+[[entry]]
+group = "other"
+label = "Standard"
+name = "FIPS 204"
+date = "2024-08-13"
+title = "Module-Lattice-Based Digital Signature Standard"
+authors = ["NIST"]
+url = "https://csrc.nist.gov/pubs/fips/204/final"
+says = "Defines ML-DSA, a signature meant to resist quantum computers."
+used = "The planned signatures of the server."
+
+[[entry]]
+group = "other"
+label = "Standard"
+name = "ATIS-1000074.v003"
+standing = "Joint standard of ATIS and the SIP Forum"
+date = "2022-08-16"
+title = "Signature-based Handling of Asserted information using toKENs (SHAKEN)"
+authors = ["ATIS", "SIP Forum"]
+url = "https://cstga.ca/wp-content/uploads/2025/11/ATIS-1000074.v003-SHAKEN.pdf"
+says = "Says how telephone companies in North America sign and check calling numbers, and what A, B and C mean."
+used = "The checks of level 1, in version 0.2."
+
+[[entry]]
+group = "other"
+label = "Guideline"
+name = "ATIS-1000084.v004"
+standing = "Technical report"
+date = "2026-07-07"
+title = "Technical Report on Operational and Management Considerations for SHAKEN STI Certification Authorities and Policy Administrators"
+authors = ["ATIS"]
+url = "https://access.atis.org/higherlogic/ws/public/download/86574/ATIS-1000084.v004.pdf"
+says = "Describes who keeps the list of the certificate authorities for these signatures, and that everybody can read it."
+used = "Where the list for level 1 comes from, in version 0.2."

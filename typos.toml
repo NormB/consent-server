@@ -22,5 +22,7 @@ extend-ignore-re = [
 levle = "levle"
 
 [default.extend-words]
+# CBOR Object Signing and Encryption, RFC 9052.
+cose = "cose"
 # The file name of an in-toto attestation.
 intoto = "intoto"

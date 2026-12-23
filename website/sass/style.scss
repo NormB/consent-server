@@ -221,6 +221,13 @@ pre:focus-visible, table:focus-visible { outline-offset: 0; }
 .tag::before { content: ""; flex: none; width: 0.85rem; height: 0.85rem; border: 2px solid var(--accent); border-radius: 50%; }
 .building .tag::before { background: conic-gradient(var(--accent) 25%, transparent 0); }
 .released .tag::before { background: var(--accent); }
+// The status of a standard or draft. The words say it; the look only adds to it.
+.status { display: inline-block; padding: 0.1rem 0.6rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); color: var(--fg); font-size: 0.82rem; font-weight: 700; white-space: nowrap; }
+.status-expired { background: var(--warn-label); border-color: var(--warn-label); color: var(--warn-bg); letter-spacing: 0.06em; }
+.status-rfc, .status-standard { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.sources { list-style: none; margin: 1.5rem 0; padding: 0; }
+.sources li { padding: 0.55rem 0; border-bottom: 1px solid var(--line); }
+.source-name { display: block; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
 // The closing call to action.
 .closing { text-align: center; padding: 2.5rem 1.5rem; background: radial-gradient(ellipse 80% 90% at 50% 100%, var(--wash) 0%, transparent 70%), var(--panel); border: 1px solid var(--line); border-radius: 16px; }
 .closing > h2 { margin: 0 0 0.5rem; }
@@ -312,6 +319,13 @@ pre:focus-visible, table:focus-visible { outline-offset: 0; }
   .home-section { margin-top: 3.5rem; }
   // Columns stay wide enough to read; the table scrolls.
   th, td { min-width: 9rem; }
+  // The two tables of the front page: each row is a card, so that no answer is
+  // out of sight at the side.
+  .stack, .stack tbody, .stack tr, .stack td { display: block; }
+  .stack thead { display: none; }
+  .stack tr { padding: 0.8rem 0; border-bottom: 1px solid var(--line); }
+  .stack td { padding: 0.15rem 0; border: 0; }
+  .stack td[data-label]::before { content: attr(data-label); display: block; margin-top: 0.4rem; color: var(--muted); font-size: 0.82rem; font-weight: 600; }
   .pager { grid-template-columns: minmax(0, 1fr); }
   .pager-next { grid-column: 1; }
 }

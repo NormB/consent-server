@@ -1,0 +1,31 @@
+name: Standards and drafts
+
+# Compares website/data/standards.toml with the datatracker of the IETF and with
+# the RFC Editor: once a week, by hand, and when a change touches the list. It
+# fails with each difference, so that the page cannot go stale unseen. It is no
+# required check: a new revision of a draft must not stop a change.
+on:
+  schedule:
+    - cron: '29 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths: ['website/data/standards.toml', 'scripts/standards.py', '.github/workflows/standards.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standards-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    name: standards and drafts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare with the sources
+        run: python3 -I scripts/standards.py remote

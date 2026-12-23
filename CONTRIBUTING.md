@@ -91,6 +91,11 @@ python3 -I scripts/website.py build
 zola --root website serve
 ```
 
+The page of standards and drafts, and the table in README.md, are made from
+`website/data/standards.toml`. After a change there, run `python3 -I scripts/standards.py write`. The
+workflow "Standards and drafts" fails once a week if a draft or an RFC has changed at its
+source: read what is new, then change the entry, and `checked` if all entries were compared.
+
 The site has no inline script or style, and loads nothing from another site.
 
 The pages say what is true today. Nothing is released, so they have no command to

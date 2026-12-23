@@ -75,6 +75,39 @@ No dates are promised.
 - [Changelog](CHANGELOG.md)
 - The same as a site: [consent-server.com](https://consent-server.com/)
 
+## Standards and drafts
+
+Resources, and no endorsement. A draft is work in progress and no standard, and an expired one
+has no standing at all. This project is not affiliated with the IETF or the authors.
+[Standards and drafts](https://consent-server.com/docs/standards/) says what each one says
+and what is used here, with the RFCs and the other standards.
+
+<!-- Made from website/data/standards.toml by scripts/standards.py write. -->
+
+Compared with the sources on 23 December 2026.
+
+| Status | Document | Date |
+|---|---|---|
+| Individual draft | [vCon Lawful Basis](https://datatracker.ietf.org/doc/draft-howe-vcon-lawful-basis/03/), `draft-howe-vcon-lawful-basis-03` | 1 December 2026 |
+| **EXPIRED** | [Voice Conversation (vCon) Consent Attachment](https://datatracker.ietf.org/doc/draft-howe-vcon-consent/00/), `draft-howe-vcon-consent-00` | 21 July 2025 |
+| **EXPIRED** | [Voice Conversation (vCon) Consent Attachment](https://datatracker.ietf.org/doc/draft-vcon-consent/00/), `draft-vcon-consent-00` | 7 July 2025 |
+| Individual draft | [vCon Lifecycle Management using SCITT](https://datatracker.ietf.org/doc/draft-howe-vcon-lifecycle/02/), `draft-howe-vcon-lifecycle-02` | 1 November 2026 |
+| Working group draft | [Privacy Primer for vCon Developers](https://datatracker.ietf.org/doc/draft-ietf-vcon-privacy-primer/02/), `draft-ietf-vcon-privacy-primer-02` | 1 November 2026 |
+| Working group draft | [The JSON format for vCon - Conversation Data Container](https://datatracker.ietf.org/doc/draft-ietf-vcon-vcon-core/05/), `draft-ietf-vcon-vcon-core-05` | 31 October 2026 |
+| Working group draft | [The vCon - Conversation Data Container - Overview](https://datatracker.ietf.org/doc/draft-ietf-vcon-overview/02/), `draft-ietf-vcon-overview-02` | 1 October 2026 |
+| **EXPIRED** | [vCon Extension for SIP Signaling and STIR/SHAKEN Data](https://datatracker.ietf.org/doc/draft-howe-vcon-sip-signaling/00/), `draft-howe-vcon-sip-signaling-00` | 4 April 2026 |
+| Working group draft | [The JSON vCon - Contact Center Extension](https://datatracker.ietf.org/doc/draft-ietf-vcon-cc-extension/02/), `draft-ietf-vcon-cc-extension-02` | 1 July 2026 |
+| Individual draft | [Use Cases and Requirements for Redaction in VCON](https://datatracker.ietf.org/doc/draft-rosenberg-vcon-redaction/00/), `draft-rosenberg-vcon-redaction-00` | 29 September 2026 |
+| **EXPIRED** | [vCon Agent Session](https://datatracker.ietf.org/doc/draft-howe-vcon-agent-session/00/), `draft-howe-vcon-agent-session-00` | 20 May 2026 |
+| Individual draft | [Consent Receipt Binding for Task-Scoped Authorization](https://datatracker.ietf.org/doc/draft-zeng-osap-consent-receipts/00/), `draft-zeng-osap-consent-receipts-00` | 21 November 2026 |
+| **EXPIRED** | [Using SIP Event Package and CONSENT Request for Media Recording](https://datatracker.ietf.org/doc/draft-wu-sipping-media-recording/00/), `draft-wu-sipping-media-recording-00` | 12 June 2006 |
+| **EXPIRED** | [The Session Initiation Protocol (SIP) CONSENT Method](https://datatracker.ietf.org/doc/draft-camarillo-sip-consent-method/00/), `draft-camarillo-sip-consent-method-00` | 1 March 2006 |
+| Working group draft | [Personal Assertion Token (PASSporT) Extension for Signature-based Handling of Asserted information using toKENs (SHAKEN)](https://datatracker.ietf.org/doc/draft-ietf-stir-8588bis/04/), `draft-ietf-stir-8588bis-04` | 17 December 2026 |
+| Individual draft | [Post-Quantum Readiness and Cryptographic Agility for PASSporT](https://datatracker.ietf.org/doc/draft-peterson-stir-pq-agility/00/), `draft-peterson-stir-pq-agility-00` | 10 December 2026 |
+| Working group draft | [Supply Chain Integrity, Transparency, and Trust (SCITT) Reference APIs](https://datatracker.ietf.org/doc/draft-ietf-scitt-scrapi/11/), `draft-ietf-scitt-scrapi-11` | 26 June 2026 |
+
+<!-- End of the table. -->
+
 ## Building
 
 The toolchain is pinned in `rust-toolchain.toml`.

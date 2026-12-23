@@ -10,6 +10,9 @@ where to read more. Nothing has been released.
 
 ### Added
 
+- **Website: a page lists the standards and drafts, each with its status.**
+  - Effect: It says who wrote a document, whether it has expired, and what is used here. A weekly check reports what changed.
+  - Docs: [Standards and drafts](https://consent-server.com/docs/standards/)
 - **`consent`: the question "may I?" and its answer.**
   - Effect: `may_i` says yes only if everybody who has to agree has agreed, at the level that the rules ask for.
   - Limit: The caller gives it the records and says what was checked. It stores nothing and checks no signature.
