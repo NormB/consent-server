@@ -1,8 +1,9 @@
 # Releasing a crate
 
-This page says how a release will be made: who does what, and how anyone can check
-the result. **Nothing has been released.** The crates have the version 0.0.0 and are
-marked `publish = false`, so the workflow refuses a tag by mistake.
+This page says how a release is made: who does what, and how anyone can check the
+result. **Version 0.0.1 of each crate is uploaded by hand**, because crates.io asks for
+that (below). It holds the name and the first code. Every later version is published by
+the workflow and by nothing else.
 
 Each crate has its own version and its own tag, `<crate>-v<version>`, for
 example `consent-v0.1.0`. A signed tag on a commit of `main` starts
@@ -80,9 +81,8 @@ the crate publishes the first version by hand:
 
 ## Each release
 
-1. In a pull request: set the version in the crate's `Cargo.toml` (for the first
-   release also remove `publish.workspace = true`), update
-   `Cargo.lock`, and move the entries of `[Unreleased]` in CHANGELOG.md that
+1. In a pull request: set the version in the crate's `Cargo.toml` and in those that
+   depend on it, update `Cargo.lock`, and move the entries of `[Unreleased]` in CHANGELOG.md that
    concern the crate under a heading of the form
    `## [consent 0.1.0] - 2027-01-31`. No text stands before the first entry: what
    users must know first is the first entry. Read it once more as a user would.

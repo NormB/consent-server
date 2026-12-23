@@ -1,8 +1,7 @@
 name: Commands of the docs
 
 # Builds the programs of this tree, runs the commands of the documentation and
-# compares what they print with the pages. Nothing is released yet, so no
-# published program is tried.
+# compares what they print with the pages. No published program is tried.
 on:
   pull_request:
     paths: ['crates/**', 'Cargo.*', 'scripts/try_it.py', '.github/workflows/docs.yml']

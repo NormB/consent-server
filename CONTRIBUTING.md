@@ -98,8 +98,8 @@ source: read what is new, then change the entry, and `checked` if all entries we
 
 The site has no inline script or style, and loads nothing from another site.
 
-The pages say what is true today. Nothing is released, so they have no command to
-install anything. The commands in `crates/consent-server/README.md` are run by
+The pages say what is true today. There is no server yet, so they have no command to
+install one. The commands in `crates/consent-server/README.md` are run by
 `scripts/try_it.py` with the program built from the tree, and what they print is
 compared; the workflow "Commands of the docs" does it for each change.
 

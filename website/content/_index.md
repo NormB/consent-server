@@ -5,8 +5,8 @@ template = "index.html"
 [extra]
 eyebrow = "Open source · Written in Rust · In design"
 lead = "consent-server will answer one question for the programs that handle your calls. It says yes only if everybody who has to agree has agreed, it was checked well enough who they are, and nobody has taken it back. If it does not know, the answer is no."
-state_title = "In design. There is no server yet, and nothing to install."
-state = "The [design](@/docs/design.md), the [rules](@/docs/spec.md) and the first code are public. [Status](@/docs/status.md) says what is built."
+state_title = "In design. There is no server yet."
+state = "Version 0.0.1 of the crates holds the names and the first code. The [design](@/docs/design.md), the [rules](@/docs/spec.md) and the first code are public. [Status](@/docs/status.md) says what is built."
 
 # The notice above the headline.
 notice_title = "A yes does not make a recording lawful"

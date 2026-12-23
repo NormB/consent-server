@@ -43,7 +43,7 @@ REPO = "https://github.com/NormB/consent-server"
 PAGES = {
     "docs/spec.md": ("specification", "Specification", "The exact rules for version 1, each with a number. Built rules name their test.", "reference", 45),
     "docs/design.md": ("design", "Design", "How the server is meant to work, what it defends against and what it cannot do.", "project", 53),
-    "CHANGELOG.md": ("docs/changelog", "Changelog", "What changed. Nothing is released yet.", "project", 55),
+    "CHANGELOG.md": ("docs/changelog", "Changelog", "What changed, for each version of each crate.", "project", 55),
 }
 
 # The page that is made from data.

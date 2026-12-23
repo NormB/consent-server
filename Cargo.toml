@@ -3,9 +3,7 @@ resolver = "3"
 members = ["crates/consent", "crates/consent-client", "crates/consent-server"]
 
 [workspace.package]
-# Nothing is published. The first release is the one that sets a version.
-version = "0.0.0"
-publish = false
+version = "0.0.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/NormB/consent-server"

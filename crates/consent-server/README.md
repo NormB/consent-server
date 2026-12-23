@@ -2,9 +2,10 @@
 
 Will answer "may I?" before a conversation is recorded, used, shared or kept.
 
-**State: in design.** This is no server yet: it opens no port, stores nothing and
-answers no question. The program has one command, which reads the operator's file of
-rules, says what each purpose asks for, and refuses what cannot work.
+**State: in design.** Version 0.0.1 holds the name and the first code. It is no server
+yet: it opens no port, stores nothing and answers no question. The program has one
+command, which reads the operator's file of rules, says what each purpose asks for,
+and refuses what cannot work.
 
 ## The file of rules
 
