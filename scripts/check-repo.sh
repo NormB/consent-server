@@ -46,6 +46,8 @@ check "tests of the runner of the pages' commands" python3 -I scripts/test_try_i
 check "tests of the release script" python3 -I scripts/test_release.py --quiet
 check "tests of the changelog check" python3 -I scripts/test_changelog.py --quiet
 check "form of the changelog" python3 -I scripts/check_changelog.py
+check "tests of the list of standards" python3 -I scripts/test_standards.py --quiet
+check "the list of standards and README.md" python3 -I scripts/standards.py check
 check "tests of the check of the specification" python3 -I scripts/test_spec.py --quiet
 check "numbers and tests of the specification" python3 -I scripts/check_spec.py
 # The history of the commit that is checked out, and no other branch: what

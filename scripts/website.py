@@ -2,8 +2,9 @@
 # SPDX-FileCopyrightText: The consent-server contributors
 """Builds the website and checks what would be published.
 
-  website.py build [OUT]    writes a page for each document in docs/ and for
-                         CHANGELOG.md, builds website/ with Zola into OUT
+  website.py build [OUT]    writes a page for each document in docs/, for
+                         CHANGELOG.md and for website/data/standards.toml,
+                         builds website/ with Zola into OUT
                          (default: website/public), adds llms.txt and checks
                          the result
   website.py check OUT      only the check
@@ -30,6 +31,7 @@ import urllib.parse
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import release  # noqa: E402
+import standards  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SITE = "https://consent-server.com"
@@ -42,6 +44,12 @@ PAGES = {
     "docs/spec.md": ("specification", "Specification", "The exact rules for version 1, each with a number. Built rules name their test.", "reference", 45),
     "docs/design.md": ("design", "Design", "How the server is meant to work, what it defends against and what it cannot do.", "project", 53),
     "CHANGELOG.md": ("docs/changelog", "Changelog", "What changed. Nothing is released yet.", "project", 55),
+}
+
+# The page that is made from data.
+STANDARDS = "website/data/standards.toml"
+PAGES_OF_DATA = {
+    STANDARDS: ("docs/standards", "Standards and drafts", "The documents that this project uses or only reads, each with its status.", "reference", 46),
 }
 
 # Claims the front page must not make (docs/design.md, section 9).
@@ -86,7 +94,6 @@ def file_name(source):
 def page(source, text):
     """The page of the document `source`: its text without the title, which the
     template shows, and with its links rewritten."""
-    address, title, description, group, weight = PAGES[source]
     heading, _, body = text.partition("\n")
     if not heading.startswith("# "):
         raise ValueError(f"{source} does not begin with a title")
@@ -94,7 +101,12 @@ def page(source, text):
     # Code blocks hold no links; the odd parts of the split are the blocks.
     parts = re.split(r"(^```.*?^```$)", body, flags=re.M | re.S)
     parts[::2] = [LINK.sub(lambda m: m[1] + page_link(m[2], directory), part) for part in parts[::2]]
-    front = "\n".join([
+    return f"{front_matter(source, PAGES[source])}\n{''.join(parts)}"
+
+
+def front_matter(source, page_of):
+    address, title, description, group, weight = page_of
+    return "\n".join([
         "+++",
         f"title = {json.dumps(title)}",
         f"description = {json.dumps(description)}",
@@ -105,7 +117,6 @@ def page(source, text):
         f"source = {json.dumps(source)}",
         "+++",
     ])
-    return f"{front}\n{''.join(parts)}"
 
 
 def write_pages(root):
@@ -117,6 +128,9 @@ def write_pages(root):
             raise ValueError(f"{source} is missing: remove it from PAGES in scripts/website.py if that is meant")
         text = (root / source).read_text(encoding="utf-8")
         (root / "website/content/docs" / file_name(source)).write_text(page(source, text), encoding="utf-8")
+    data = tomllib.loads((root / STANDARDS).read_text(encoding="utf-8"))
+    text = f"{front_matter(STANDARDS, PAGES_OF_DATA[STANDARDS])}\n\n{standards.page(data)}"
+    (root / "website/content/docs/standards.md").write_text(text, encoding="utf-8")
 
 
 def read_front(path):

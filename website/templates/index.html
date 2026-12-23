@@ -66,11 +66,11 @@
 <section class="home-section" id="john-and-jane" aria-labelledby="john-and-jane-title">
   <h2 id="john-and-jane-title">{{ x.jane_title }}</h2>
   <p class="section-lead">{{ x.jane_intro }}</p>
-  <table tabindex="0">
+  <table class="stack" tabindex="0">
     <thead><tr><th>Level</th><th>What is checked</th><th>Is Jane stopped?</th><th>State</th></tr></thead>
     <tbody>
     {% for l in x.levels %}
-      <tr><td><strong>{{ l.name }}</strong></td><td>{{ l.check }}</td><td>{{ l.jane | markdown(inline=true) | safe }}</td><td>{{ l.state }}</td></tr>
+      <tr><td><strong>{{ l.name }}</strong></td><td data-label="What is checked">{{ l.check }}</td><td data-label="Is Jane stopped?">{{ l.jane | markdown(inline=true) | safe }}</td><td data-label="State">{{ l.state }}</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -95,15 +95,28 @@
 <section class="home-section" id="family" aria-labelledby="family-title">
   <h2 id="family-title">With three other projects, or alone</h2>
   <p class="section-lead">{{ x.family_intro }}</p>
-  <table tabindex="0">
+  <table class="stack" tabindex="0">
     <thead><tr><th>Project</th><th>Its question</th><th>Together with consent-server, as planned</th></tr></thead>
     <tbody>
     {% for f in x.family %}
-      <tr><td><strong>{{ f.name | markdown(inline=true) | safe }}</strong></td><td>{{ f.question }}</td><td>{{ f.together }}</td></tr>
+      <tr><td><strong>{{ f.name | markdown(inline=true) | safe }}</strong></td><td data-label="Its question">{{ f.question }}</td><td data-label="Together, as planned">{{ f.together }}</td></tr>
     {% endfor %}
     </tbody>
   </table>
   <p><a href="{{ get_url(path='@/docs/other-projects.md') }}">With the other projects</a> says who would send what, and who would ask.</p>
+</section>
+
+{# The drafts of the IETF, from the same file as the page about them. #}
+{% set sources = load_data(path="data/standards.toml") %}
+<section class="home-section" id="standards" aria-labelledby="standards-title">
+  <h2 id="standards-title">Standards and drafts</h2>
+  <p class="section-lead">{{ x.standards_intro }}</p>
+  <ul class="sources">
+  {% for e in sources.entry %}{% if e.group == "consent" %}
+    <li><span class="status status-{{ e.label | lower | replace(from=' ', to='-') }}">{{ e.label }}</span> <a href="https://datatracker.ietf.org/doc/{{ e.name }}/{{ e.revision }}/">{{ e.title }}</a> <span class="source-name">{{ e.name }}-{{ e.revision }}</span></li>
+  {% endif %}{% endfor %}
+  </ul>
+  <p><a href="{{ get_url(path='@/docs/standards.md') }}">Standards and drafts</a> says what each one says and what is used here, with the RFCs and the other standards.</p>
 </section>
 
 <section class="home-section" id="state" aria-labelledby="state-title">

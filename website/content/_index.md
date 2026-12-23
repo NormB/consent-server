@@ -25,6 +25,7 @@ yes_if = [
 jane_title = "“I am John”, says Jane"
 jane_intro = "Jane calls, says that she is John, and agrees to everything. So two things are kept apart: the line, and the person John. Jane can agree that the line she is on is recorded. For anything that is John's, John's own contact has to confirm it."
 jane_outro = "The operator sets the level for each use. The defaults are 0 for recording and 2 for sharing, training and keeping. A voice that sounds like John never counts, because voices can be cloned. No level sees a John who is forced. [John and Jane](@/docs/john-and-jane.md) goes through each case."
+standards_intro = "Others have written about consent and recorded conversations. These are drafts of the IETF: work in progress, and no standards. An expired one has no standing at all. Listing them is no endorsement, and this project is not affiliated with the IETF or the authors."
 family_intro = "Each project works without the others and answers a question of its own. None of the three asks consent-server anything yet."
 
 [[extra.levels]]
