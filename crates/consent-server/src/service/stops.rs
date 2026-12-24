@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! Withdrawals, disputes, and who relied on a record.
+
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Outcome, Service, lock, name, party, purpose, recipient};
+use crate::clock::{day, day_from_text, to_text};
+use crate::crypto::{base64url, random_name};
+use crate::error::Refusal;
+use crate::model::{About, Act, AnswerWord, Proof};
+use crate::store::{Session, Store, handles_of};
+
+/// How many wrong references a caller can send in a minute.
+const WRONG_PER_MINUTE: u32 = 10;
+/// The most entries of the journal in one answer.
+const MAX_ENTRIES: u64 = 1000;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Withdraw {
+    /// Somebody on a line.
+    session: Option<String>,
+    party: Option<usize>,
+    /// Or somebody with a reference and the day of the call.
+    reference: Option<String>,
+    call_date: Option<String>,
+    /// Only this use. Without it all of them.
+    purpose: Option<String>,
+    recipient: Option<String>,
+    /// The recordings of the conversation are to be deleted too. Only with a reference.
+    #[serde(default)]
+    delete: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Dispute {
+    session: String,
+    party: usize,
+    /// The call that it is about. Without it: everything in the name of this person.
+    about: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Found {
+    /// It was that person after all.
+    SamePerson,
+    /// It was somebody else.
+    OtherPerson,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Close {
+    by: String,
+    reason: String,
+    outcome: Found,
+    /// The calls in which it was somebody else. Without it the call of the dispute.
+    #[serde(default)]
+    calls: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Release {
+    by: String,
+    reason: String,
+}
+
+fn is_staff(db: &Connection, person: &str) -> Result<bool, Refusal> {
+    let sql = "SELECT staff FROM person WHERE id = ?1";
+    Ok(db.query_row(sql, [person], |row| row.get(0)).optional()?.unwrap_or(false))
+}
+
+/// The person whom a line was taken for, if a stop from this line reaches them. A
+/// member of staff is reached only with a login.
+fn reached<'a>(
+    store: &Store,
+    session: &'a Session,
+    place: usize,
+) -> Result<Option<&'a str>, Refusal> {
+    let line = party(session, place)?;
+    let Some(person) = line.person.as_deref() else { return Ok(None) };
+    let is_reached = !is_staff(store.db(), person)? || line.link.contains(&Proof::StaffLogin);
+    Ok(is_reached.then_some(person))
+}
+
+/// One yes, for whoever has to chase what came of it.
+fn decision(row: &Row<'_>) -> rusqlite::Result<Value> {
+    let time = |time: Option<u64>| time.map(to_text);
+    Ok(json!({
+        "decision": row.get::<_, String>(0)?,
+        "time": time(Some(row.get(1)?)),
+        "session": row.get::<_, String>(2)?,
+        "purpose": row.get::<_, String>(3)?,
+        "recipient": row.get::<_, Option<String>>(4)?,
+        "used_by": row.get::<_, String>(5)?,
+        "ended": time(row.get(6)?),
+        "doubtful": row.get::<_, bool>(7)?,
+    }))
+}
+
+/// Every decision that rests on one of the records that `which` finds.
+fn relied(db: &Connection, which: &str, value: &str) -> Result<Vec<Value>, Refusal> {
+    let sql = format!(
+        "SELECT DISTINCT d.id, d.time, d.session, d.purpose, d.recipient, d.used_by, d.ended,
+            EXISTS (SELECT 1 FROM basis o JOIN disputed USING (record)
+                JOIN dispute x ON x.id = dispute WHERE o.decision = d.id AND x.closed IS NULL)
+        FROM decision d JOIN basis b ON b.decision = d.id WHERE b.record IN ({which})
+        ORDER BY d.time, d.id"
+    );
+    let mut statement = db.prepare(&sql)?;
+    Ok(statement.query_map([value], decision)?.collect::<Result<_, _>>()?)
+}
+
+impl Service {
+    /// Takes back what was agreed to. It needs no level.
+    pub(crate) fn withdraw(&self, caller: &str, new: &Withdraw) -> Outcome {
+        recipient(new.recipient.as_deref())?;
+        let mut store = self.store();
+        let (session, place, whole) = match new {
+            Withdraw { session: Some(id), party: Some(place), reference: None, .. } => {
+                (store.session(id)?, *place, true)
+            }
+            Withdraw {
+                session: None, reference: Some(reference), call_date: Some(date), ..
+            } => {
+                let (id, place) = self.find_reference(&store, caller, reference, date)?;
+                (store.session(&id)?, place, false)
+            }
+            _ => {
+                let text = "a withdrawal has session and party, or reference and call_date";
+                return Err(Refusal::new(400, "bad-withdrawal", text));
+            }
+        };
+        if new.delete && whole {
+            let text = "delete: a deletion needs the reference of the call";
+            return Err(Refusal::new(400, "bad-withdrawal", text));
+        }
+        let person = reached(&store, &session, place)?.map(ToOwned::to_owned);
+        // The line, and the person whom it was taken for: in this call with a reference,
+        // and in all of them for somebody who is on the line.
+        let mut whom = vec![About::Participant { session: session.id.clone(), party: place }];
+        if let Some(person) = &person {
+            let session = (!whole).then(|| session.id.clone());
+            whom.push(About::Person { person: person.clone(), session });
+        }
+        let purposes = if let Some(one) = &new.purpose {
+            vec![purpose(one)?.to_string()]
+        } else {
+            let settings = self.settings();
+            let mut all: Vec<_> =
+                settings.rules.rules.iter().map(|(purpose, _)| purpose.to_string()).collect();
+            // Also those that the rules named once.
+            all.extend(store.records(&session, None)?.into_iter().map(|one| one.body.purpose));
+            all.sort_unstable();
+            all.dedup();
+            all
+        };
+        let now = self.clock.now();
+        let mut acts = Vec::new();
+        for purpose in purposes {
+            for about in &whom {
+                acts.push(Act::No {
+                    handle: random_name("rec_")?,
+                    time: now.max(store.head.time),
+                    about: about.clone(),
+                    purpose: purpose.clone(),
+                    recipient: new.recipient.clone(),
+                    answer: AnswerWord::Withdrawn,
+                    prompt: None,
+                    by: if whole { "line" } else { "reference" }.to_owned(),
+                });
+            }
+        }
+        if new.delete {
+            acts.push(Act::Delete { session: session.id.clone() });
+        }
+        let ((), copied) = store.stop(now, &acts, |_| Ok(()))?;
+        let reached = if person.is_some() && whole { "person" } else { "conversation" };
+        Ok(json!({"done": true, "second_copy": copied, "reached": reached}))
+    }
+
+    /// The line that a reference was given to. The day of the call has to fit too, give
+    /// or take one, because a call can be on another day where the caller is.
+    fn find_reference(
+        &self,
+        store: &Store,
+        caller: &str,
+        reference: &str,
+        date: &str,
+    ) -> Result<(String, usize), Refusal> {
+        let minute = self.clock.now() / 60_000;
+        let mut wrong = lock(&self.wrong);
+        let count = wrong.entry(caller.to_owned()).or_insert((minute, 0));
+        if count.0 != minute {
+            *count = (minute, 0);
+        }
+        if count.1 >= WRONG_PER_MINUTE {
+            let text = "there were too many wrong references: wait a minute";
+            return Err(Refusal::new(429, "too-many-tries", text));
+        }
+        let digits: String = reference.chars().filter(char::is_ascii_digit).collect();
+        let value = base64url(&store.keys.search("reference", &[&digits]));
+        let sql = "SELECT r.session, r.party, s.began FROM reference r
+            JOIN session s ON s.id = r.session WHERE r.value = ?1";
+        let found: Option<(String, usize, u64)> = store
+            .db()
+            .query_row(sql, [value], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .optional()?;
+        let asked = day_from_text(date);
+        match found {
+            Some((session, party, began))
+                if asked.is_some_and(|asked| asked.abs_diff(day(began)) <= 1) =>
+            {
+                Ok((session, party))
+            }
+            _ => {
+                count.1 += 1;
+                let text = "there is no call with this reference on this day";
+                Err(Refusal::new(404, "unknown-reference", text))
+            }
+        }
+    }
+
+    /// "That was not me."
+    pub(crate) fn dispute(&self, new: &Dispute) -> Outcome {
+        let mut store = self.store();
+        let session = store.session(&new.session)?;
+        let person = reached(&store, &session, new.party)?.map(ToOwned::to_owned);
+        // Without a person whom it reaches, it is about this line in this call.
+        let (session, place) = match &new.about {
+            Some(about) => {
+                let about = store.session(about)?;
+                let theirs = |one: &&crate::store::Party| one.person == person && person.is_some();
+                let Some(line) = about.parties.iter().find(theirs) else {
+                    let text = "nobody in that call was taken for this person";
+                    return Err(Refusal::new(404, "unknown-party", text));
+                };
+                (Some(about.id.clone()), line.place)
+            }
+            None if person.is_some() => (None, new.party),
+            None => (Some(session.id.clone()), new.party),
+        };
+        let id = random_name("dis_")?;
+        let act = Act::Dispute {
+            id: id.clone(),
+            time: self.clock.now(),
+            person,
+            session,
+            party: place,
+            refused: Vec::new(),
+        };
+        let ((), copied) = store.stop(self.clock.now(), &[act], |_| Ok(()))?;
+        Ok(json!({"dispute": id, "second_copy": copied}))
+    }
+
+    /// A dispute with everything that somebody has to look at: the calls in which the
+    /// name was claimed, the records, and who relied on them.
+    pub(crate) fn dispute_details(&self, id: &str) -> Outcome {
+        let store = self.store();
+        let db = store.db();
+        let sql = "SELECT time, person, session, closed FROM dispute WHERE id = ?1";
+        let found = db.query_row(sql, [id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<u64>>(3)?))
+        });
+        let found: Option<(u64, Option<String>, Option<String>, _)> = found.optional()?;
+        let Some((time, person, session, closed)) = found else {
+            return Err(Refusal::new(404, "unknown-dispute", "there is no such dispute"));
+        };
+        let sql = "SELECT DISTINCT s.id, s.began FROM session s JOIN party p ON p.session = s.id
+            WHERE p.person = ?1 OR s.id = ?2 ORDER BY s.began";
+        let mut statement = db.prepare(sql)?;
+        let calls = statement.query_map(params![person, session], |row| {
+            Ok(json!({"session": row.get::<_, String>(0)?, "began": to_text(row.get(1)?)}))
+        })?;
+        let calls: Vec<Value> = calls.collect::<Result<_, _>>()?;
+        Ok(json!({
+            "dispute": id,
+            "opened": to_text(time),
+            "closed": closed.map(to_text),
+            "person": person,
+            "calls": calls,
+            "records": handles_of(db, id)?,
+            "decisions": relied(db, "SELECT record FROM disputed WHERE dispute = ?1", id)?,
+        }))
+    }
+
+    /// Every program that was told yes because of a record.
+    pub(crate) fn relied_on(&self, handle: &str) -> Outcome {
+        let store = self.store();
+        let decisions = relied(store.db(), "SELECT seq FROM record WHERE handle = ?1", handle)?;
+        Ok(json!({"record": handle, "decisions": decisions}))
+    }
+
+    /// A member of staff has looked at a dispute.
+    pub(crate) fn close_dispute(&self, id: &str, close: &Close) -> Outcome {
+        name("by", &close.by, 128)?;
+        name("reason", &close.reason, 1000)?;
+        let mut store = self.store();
+        store.change(self.clock.now(), |change| {
+            let sql = "SELECT person, session FROM dispute WHERE id = ?1 AND closed IS NULL";
+            let found: Option<(Option<String>, Option<String>)> =
+                change.db.query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+            let Some((person, session)) = found else {
+                return Err(Refusal::new(404, "unknown-dispute", "there is no such open dispute"));
+            };
+            if close.outcome == Found::OtherPerson && session.is_none() && close.calls.is_empty() {
+                let text = "calls: name the calls in which it was somebody else";
+                return Err(Refusal::new(400, "no-calls", text));
+            }
+            change
+                .db
+                .execute("UPDATE dispute SET closed = ?2 WHERE id = ?1", params![id, change.now])?;
+            if close.outcome == Found::OtherPerson {
+                let calls = if close.calls.is_empty() {
+                    session.iter().cloned().collect()
+                } else {
+                    close.calls.clone()
+                };
+                for call in &calls {
+                    // What somebody else agreed to in this name never counts again, and
+                    // the call is no longer one of this person.
+                    let sql = "UPDATE record SET void = 1 WHERE person = ?1
+                        AND (session = ?2 OR origin = ?2) AND handle IN
+                        (SELECT handle FROM record JOIN event USING (seq)
+                            WHERE body ->> '$.record.answer' = 'given')";
+                    change.db.execute(sql, params![person, call])?;
+                    let sql = "UPDATE party SET person = NULL, link = '[]'
+                        WHERE session = ?2 AND person = ?1";
+                    change.db.execute(sql, params![person, call])?;
+                    change.touch(Some(call), None)?;
+                }
+            }
+            let outcome = match close.outcome {
+                Found::SamePerson => "same-person",
+                Found::OtherPerson => "other-person",
+            };
+            change.event("dispute-closed", &json!({"dispute": id, "outcome": outcome}))?;
+            change.staff_act(&json!({"by": close.by, "reason": close.reason}))?;
+            change.touch(session.as_deref(), person.as_deref())?;
+            Ok(json!({}))
+        })
+    }
+
+    /// Opens a server that is closed.
+    pub(crate) fn release(&self, release: &Release) -> Outcome {
+        name("by", &release.by, 128)?;
+        name("reason", &release.reason, 1000)?;
+        let mut store = self.store();
+        let now = self.clock.now();
+        if store.ready(now).is_ok() {
+            return Err(Refusal::new(409, "not-closed", "the server is not closed"));
+        }
+        store.release(now, &release.by, &release.reason)?;
+        Ok(json!({"position": {"epoch": store.head.epoch, "seq": store.head.seq}}))
+    }
+
+    /// Entries of the journal. They name nobody.
+    pub(crate) fn journal(&self, from: u64) -> Outcome {
+        let store = self.store();
+        let sql = "SELECT seq, salt, body, signed, code, chain FROM event WHERE seq >= ?1
+            ORDER BY seq LIMIT ?2";
+        let mut statement = store.db().prepare_cached(sql)?;
+        let mut rows = statement.query([from, MAX_ENTRIES])?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next()? {
+            let bytes = |column| row.get::<_, Option<Vec<u8>>>(column);
+            let text = |column| Ok::<_, rusqlite::Error>(bytes(column)?.map(|b| base64url(&b)));
+            entries.push(json!({
+                "seq": row.get::<_, u64>(0)?,
+                "salt": text(1)?,
+                "text": row.get::<_, Option<String>>(2)?,
+                "signed": row.get::<_, Option<String>>(3)?,
+                "code": text(4)?,
+                "chain": text(5)?,
+            }));
+        }
+        let head = &store.head;
+        Ok(json!({"entries": entries, "position": {"epoch": head.epoch, "seq": head.seq}}))
+    }
+}

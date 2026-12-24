@@ -3,10 +3,10 @@ title = "Before you record, share or keep a conversation: may I?"
 template = "index.html"
 
 [extra]
-eyebrow = "Open source · Written in Rust · In design"
-lead = "consent-server will answer one question for the programs that handle your calls. It says yes only if everybody who has to agree has agreed, it was checked well enough who they are, and nobody has taken it back. If it does not know, the answer is no."
-state_title = "In design. There is no server yet."
-state = "Version 0.0.1 of the crates holds the names and the first code. The [design](@/docs/design.md), the [rules](@/docs/spec.md) and the first code are public. [Status](@/docs/status.md) says what is built."
+eyebrow = "Open source · Written in Rust · First version"
+lead = "consent-server answers one question for the programs that handle your calls. It says yes only if everybody who has to agree has agreed, it was checked well enough who they are, and nobody has taken it back. If it does not know, the answer is no."
+state_title = "The first version is built."
+state = "It is new, and nobody outside the project has reviewed it. [Status](@/docs/status.md) says what works and what does not, and the [rules](@/docs/spec.md) name their tests."
 
 # The notice above the headline.
 notice_title = "A yes does not make a recording lawful"
@@ -32,19 +32,19 @@ family_intro = "Each project works without the others and answers a question of 
 name = "0 claimed"
 check = "Nothing. She says so."
 jane = "**No.** But her yes counts only for this line in this call, never as John's."
-state = "First version"
+state = "Built"
 
 [[extra.levels]]
 name = "1 number attested"
 check = "The telephone company signed the number (STIR/SHAKEN), and it is John's own number on file."
 jane = "**Yes,** unless she uses John's telephone or a careless company signs."
-state = "Directly after it"
+state = "Next"
 
 [[extra.levels]]
 name = "2 contact confirmed"
 check = "John's telephone or app, known before the call, is shown the request. It has to send back a code that was spoken in this very call."
 jane = "**Yes,** unless she holds John's unlocked telephone or talks him into it."
-state = "First version"
+state = "Built"
 
 [[extra.levels]]
 name = "3 identity checked"
@@ -112,12 +112,8 @@ link_text = "Disputes"
 
 ## What comes next
 
-1. **Version 0.1:** the server with levels 0 and 2, withdrawal and dispute, and one
-   recorder that really stops when the answer is no.
-2. **Version 0.2, directly after:** level 1, the check of the signatures of the telephone
-   companies.
-
-No dates are promised.
+**Version 0.2:** level 1, the check of the signatures of the telephone companies
+(STIR/SHAKEN). No date is promised.
 
 ## What it will not do
 

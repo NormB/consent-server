@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! What is written: the signed record, and the acts of the stop log. Every time is
+//! in milliseconds since 1970, UTC.
+
+use consent::{
+    Answer, Channel, Contact, ConversationId, Detail, Evidence, PartyKind, PersonId, Prompt,
+    Purpose, Recipient, Record, Scope, Subject, Time,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+
+/// Of a time at which something begins: in whole seconds it is never too early.
+pub(crate) const fn secs_up(ms: u64) -> u64 {
+    ms.div_ceil(1000)
+}
+
+/// What the library counts in. It only compares times and takes their difference, so
+/// for the question *when* it can have milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unit {
+    Seconds,
+    Milliseconds,
+}
+
+impl Unit {
+    /// When something begins.
+    pub(crate) fn from(self, ms: u64) -> Time {
+        Time::from_unix(if self == Self::Seconds { secs_up(ms) } else { ms })
+    }
+
+    /// When something ends.
+    fn until(self, ms: u64) -> Time {
+        Time::from_unix(if self == Self::Seconds { ms / 1000 } else { ms })
+    }
+}
+
+pub(crate) const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+macro_rules! words {
+    ($(#[$doc:meta])* $name:ident { $($word:ident => $value:expr),+ $(,)? } of $type:ty) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        pub(crate) enum $name { $($word),+ }
+
+        impl From<$name> for $type {
+            fn from(word: $name) -> Self {
+                match word { $($name::$word => $value),+ }
+            }
+        }
+    };
+}
+
+words!(DetailWord { Summary => Detail::Summary, Full => Detail::Full } of Detail);
+words!(KindWord {
+    Human => PartyKind::Human,
+    Machine => PartyKind::Machine,
+    Unknown => PartyKind::Unknown,
+} of PartyKind);
+words!(ChannelWord {
+    App => Channel::App,
+    TextMessage => Channel::TextMessage,
+    NewCall => Channel::NewCall,
+} of Channel);
+
+/// Evidence as it is stored. Each kind has been checked by the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub(crate) enum Proof {
+    StaffLogin,
+    /// The code of the call and the word of the message came back from a contact
+    /// that is the person's alone.
+    Confirmation {
+        channel: ChannelWord,
+        /// How long the contact had been on file when the call began.
+        unchanged_s: u64,
+        confirmed_ago_s: u64,
+        same_number: bool,
+    },
+}
+
+impl From<&Proof> for Evidence {
+    fn from(proof: &Proof) -> Self {
+        match *proof {
+            Proof::StaffLogin => Self::StaffLogin,
+            Proof::Confirmation { channel, unchanged_s, confirmed_ago_s, same_number } => {
+                Self::Confirmation {
+                    channel: channel.into(),
+                    contact: Contact::Personal { unchanged_s, confirmed_ago_s },
+                    code_from_call: true,
+                    reached_contact: true,
+                    same_number,
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn evidence(proofs: &[Proof]) -> Vec<Evidence> {
+    proofs.iter().map(Evidence::from).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PromptWord {
+    pub(crate) id: String,
+    pub(crate) version: u32,
+    pub(crate) language: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum AnswerWord {
+    Given,
+    Refused,
+    Withdrawn,
+}
+
+/// Whom a record is about. It is in the working tables, and in the signed record
+/// only behind a salt that an erasure removes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "about", rename_all = "lowercase")]
+pub(crate) enum About {
+    Participant {
+        session: String,
+        party: usize,
+    },
+    /// Without a session: all conversations that began at `since` or later.
+    Person {
+        person: String,
+        session: Option<String>,
+    },
+}
+
+impl About {
+    pub(crate) fn session(&self) -> Option<&str> {
+        match self {
+            Self::Participant { session, .. } => Some(session),
+            Self::Person { session, .. } => session.as_deref(),
+        }
+    }
+
+    pub(crate) const fn party(&self) -> Option<usize> {
+        match self {
+            Self::Participant { party, .. } => Some(*party),
+            Self::Person { .. } => None,
+        }
+    }
+
+    pub(crate) fn person(&self) -> Option<&str> {
+        match self {
+            Self::Participant { .. } => None,
+            Self::Person { person, .. } => Some(person),
+        }
+    }
+}
+
+/// A record as it is signed: a consent, a refusal or a withdrawal. It names no
+/// person, no number and no call: `subject` is a code over them with a salt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Body {
+    pub(crate) handle: String,
+    pub(crate) time: u64,
+    /// `participant` or `person`.
+    pub(crate) about: String,
+    pub(crate) subject: String,
+    /// For a person: all conversations that began at this time or later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) since: Option<u64>,
+    pub(crate) purpose: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recipient: Option<String>,
+    pub(crate) answer: AnswerWord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<DetailWord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) until: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt: Option<PromptWord>,
+    /// On which way the answer came, such as `key-press`.
+    pub(crate) by: String,
+    pub(crate) evidence: Vec<Proof>,
+    /// What the evidence was worth when it was filed. A decision works it out again.
+    pub(crate) level: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) replaces: Option<String>,
+}
+
+impl Body {
+    /// The record as the library judges it. `replaces` is the number of the record
+    /// that this one names.
+    pub(crate) fn record(
+        &self,
+        number: u64,
+        about: &About,
+        replaces: Option<u64>,
+        disputed: bool,
+        unit: Unit,
+    ) -> Result<Record, Error> {
+        let damaged = || Error::new(format!("record {} is damaged", self.handle));
+        let subject = match about {
+            About::Participant { session, party } => {
+                Subject::Participant { conversation: ConversationId::new(session), party: *party }
+            }
+            About::Person { person, session } => Subject::Person {
+                person: PersonId::new(person),
+                scope: match (session, self.since) {
+                    (Some(session), _) => Scope::One(ConversationId::new(session)),
+                    (None, Some(since)) => Scope::Since(unit.from(since)),
+                    (None, None) => return Err(damaged()),
+                },
+            },
+        };
+        let answer = match self.answer {
+            AnswerWord::Given => Answer::Given {
+                detail: self.detail.ok_or_else(damaged)?.into(),
+                from: unit.from(self.time),
+                until: unit.until(self.until.ok_or_else(damaged)?),
+            },
+            AnswerWord::Refused => Answer::Refused,
+            AnswerWord::Withdrawn => Answer::Withdrawn,
+        };
+        let purpose: Purpose = self.purpose.parse().map_err(|_| damaged())?;
+        let mut record = Record::new(number, subject, purpose, answer);
+        record.replaces = replaces;
+        record.recipient = self.recipient.as_deref().map(Recipient::new);
+        record.prompt =
+            self.prompt.as_ref().map(|p| Prompt::new(p.id.clone(), p.version, p.language.clone()));
+        record.evidence = evidence(&self.evidence);
+        record.disputed = disputed;
+        Ok(record)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Refused {
+    pub(crate) handle: String,
+    pub(crate) purpose: String,
+    pub(crate) recipient: Option<String>,
+}
+
+/// An act that ends a yes, or could. It is in the stop log before anybody hears that
+/// it is done, and after a restore it is done again. So each of them does no harm
+/// when it is done twice, or when what it is about is not there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "act", rename_all = "kebab-case")]
+pub(crate) enum Act {
+    /// A refusal or a withdrawal.
+    No {
+        handle: String,
+        time: u64,
+        #[serde(flatten)]
+        about: About,
+        purpose: String,
+        recipient: Option<String>,
+        answer: AnswerWord,
+        prompt: Option<PromptWord>,
+        by: String,
+    },
+    /// Every use of what was filed for a person, or in one call for them.
+    Dispute {
+        id: String,
+        time: u64,
+        person: Option<String>,
+        session: Option<String>,
+        party: usize,
+        /// What was asked for in this call, and is refused.
+        refused: Vec<Refused>,
+    },
+    /// Whoever keeps the recordings of this conversation has to delete them.
+    Delete {
+        session: String,
+    },
+    Erase {
+        person: String,
+        keep: bool,
+    },
+    ContactAdded {
+        id: String,
+        person: String,
+        kind: ContactKind,
+        search: String,
+        time: u64,
+    },
+    ContactEnded {
+        id: String,
+        time: u64,
+    },
+    /// No more messages to this contact.
+    ContactStopped {
+        id: String,
+    },
+    NoStaff {
+        person: String,
+    },
+    Joined {
+        session: String,
+        party: usize,
+        kind: KindWord,
+        time: u64,
+    },
+    Child {
+        session: String,
+        party: usize,
+    },
+    /// Somebody said who is on this line. What that person took back counts for it now.
+    TakenFor {
+        session: String,
+        party: usize,
+        person: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ContactKind {
+    App,
+    PersonalMobile,
+    Landline,
+    Household,
+    Business,
+}
+
+impl ContactKind {
+    /// How to write to it, if it is one person's alone.
+    pub(crate) const fn channel(self) -> Option<ChannelWord> {
+        match self {
+            Self::App => Some(ChannelWord::App),
+            Self::PersonalMobile => Some(ChannelWord::TextMessage),
+            Self::Landline | Self::Household | Self::Business => None,
+        }
+    }
+}
+
+/// A word of an enumeration as it is in a column of the database.
+pub(crate) fn word<T: Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(text)) => text,
+        _ => unreachable!("it is a word"),
+    }
+}
+
+/// The other way round.
+pub(crate) fn from_word<T: for<'a> Deserialize<'a>>(text: &str) -> Result<T, Error> {
+    serde_json::from_value(serde_json::Value::String(text.to_owned()))
+        .map_err(|_| Error::new(format!("the database has the word {text:?}, which is not known")))
+}

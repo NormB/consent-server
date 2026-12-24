@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+
+use serde_json::Value;
+
+/// How far the journal of the server is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Position {
+    /// Each restore of the database begins a new one.
+    pub epoch: String,
+    /// The number of the last entry.
+    pub seq: u64,
+}
+
+impl Position {
+    /// This entry of this epoch.
+    #[must_use]
+    pub fn new(epoch: impl Into<String>, seq: u64) -> Self {
+        Self { epoch: epoch.into(), seq }
+    }
+}
+
+/// Consent of the required quality is on file. It does not say that the act is lawful.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Yes {
+    /// The name of the decision, to renew it and to end it.
+    pub decision: String,
+    /// For how many seconds after the question it may be used. 0: for one act.
+    pub max_age_s: u64,
+    /// The moment from which everybody who is there now had agreed, as in RFC 3339.
+    /// Nothing that was taken before it is covered.
+    pub agreed_since: String,
+    /// How far the server was.
+    pub position: Position,
+    /// The whole answer, in JSON.
+    pub json: Value,
+}
+
+impl Yes {
+    /// A yes as a server gives it.
+    #[must_use]
+    pub fn new(decision: impl Into<String>, max_age_s: u64, position: Position) -> Self {
+        let (decision, agreed_since) = (decision.into(), String::new());
+        Self { decision, max_age_s, agreed_since, position, json: Value::Null }
+    }
+}
+
+/// Consent of the required quality is not on file. It does not say that the act is
+/// unlawful.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct No {
+    /// The names of the reasons, the main one first.
+    pub reasons: Vec<String>,
+    /// How far the server was.
+    pub position: Position,
+    /// The whole answer, in JSON.
+    pub json: Value,
+}
+
+impl No {
+    /// A no as a server gives it.
+    #[must_use]
+    pub const fn new(reasons: Vec<String>, position: Position) -> Self {
+        Self { reasons, position, json: Value::Null }
+    }
+}
+
+/// The answer to "may I?".
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "a no has to stop the act"]
+#[expect(clippy::exhaustive_enums, reason = "there will never be a third answer")]
+pub enum Answer {
+    /// Yes.
+    Yes(Yes),
+    /// No.
+    No(No),
+}
+
+impl Answer {
+    /// Whether the answer is yes.
+    #[must_use]
+    pub const fn is_yes(&self) -> bool {
+        matches!(self, Self::Yes(_))
+    }
+
+    /// How far the server was.
+    #[must_use]
+    pub const fn position(&self) -> &Position {
+        match self {
+            Self::Yes(yes) => &yes.position,
+            Self::No(no) => &no.position,
+        }
+    }
+
+    /// Reads an answer. `None` if it is not one, or not a whole one.
+    pub(crate) fn read(json: Value) -> Option<Self> {
+        let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
+        let place = &json["position"];
+        let position = Position { epoch: text(&place["epoch"])?, seq: place["seq"].as_u64()? };
+        if json["allow"].as_bool()? {
+            Some(Self::Yes(Yes {
+                decision: text(&json["decision"])?,
+                max_age_s: json["max_age_s"].as_u64()?,
+                agreed_since: text(&json["agreed_since"])?,
+                position,
+                json,
+            }))
+        } else {
+            let reasons = json["reasons"].as_array()?;
+            let reasons = reasons.iter().filter_map(|reason| text(&reason["code"])).collect();
+            Some(Self::No(No { reasons, position, json }))
+        }
+    }
+}

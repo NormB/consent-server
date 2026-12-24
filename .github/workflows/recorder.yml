@@ -1,0 +1,38 @@
+name: Recorder
+
+# Runs the tests of the gate against a real rtpengine, in a container.
+on:
+  pull_request:
+    paths: ['crates/consent-client/**', 'crates/consent-server/src/**', 'Cargo.*', 'scripts/check-rtpengine.sh', '.github/workflows/recorder.yml']
+  push:
+    branches: [main]
+    paths: ['crates/consent-client/**', 'crates/consent-server/src/**', 'Cargo.*', 'scripts/check-rtpengine.sh', '.github/workflows/recorder.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recorder-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  rtpengine:
+    name: gate with rtpengine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain and cargo-nextest
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          scripts/tools.sh "$RUNNER_TEMP/tools" cargo-nextest
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Test
+        run: scripts/check-rtpengine.sh

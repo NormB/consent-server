@@ -1,14 +1,15 @@
 +++
 title = "How it works"
-description = "One call from the first word to the last copy, as it is planned."
+description = "One call from the first word to the last copy."
 weight = 1
 
 [extra]
 group = "start"
 +++
 
-This page describes the plan. [Status](@/docs/status.md) says what is built: of the steps
-below, the decision and the age of a yes.
+This page follows one call. The
+[README of the server](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#try-it)
+has the commands for each step. [Status](@/docs/status.md) says what is not built yet.
 
 ## Before the call
 

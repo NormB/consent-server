@@ -1,7 +1,7 @@
 # Contributing to consent-server
 
-The project is in design, and everything can still change. The most useful
-contribution today is a flaw found in the [design](docs/design.md): a way in which
+The project is young, and much can still change. The most useful
+contribution today is a flaw found in the [design](docs/design.md) or the server: a way in which
 somebody could agree for another person, or in which a no would not hold. Code is
 welcome too; for anything larger than a small fix, open an issue first, so
 that the discussion comes before the work.
@@ -35,6 +35,7 @@ all of them.
    ```sh
    scripts/check-repo.sh   # text, secrets, spelling, links, scripts, workflows
    scripts/check-rust.sh   # format, clippy, documentation, tests, oldest Rust, cargo-deny
+   scripts/check-rtpengine.sh   # the gate with a real rtpengine; needs Docker
    ```
 
 4. If somebody who uses the project would notice the change, add an
@@ -98,10 +99,9 @@ source: read what is new, then change the entry, and `checked` if all entries we
 
 The site has no inline script or style, and loads nothing from another site.
 
-The pages say what is true today. There is no server yet, so they have no command to
-install one. The commands in `crates/consent-server/README.md` are run by
-`scripts/try_it.py` with the program built from the tree, and what they print is
-compared; the workflow "Commands of the docs" does it for each change.
+The pages say what is true today. The commands in the READMEs of the server and of the
+client are run by `scripts/try_it.py` with the programs built from the tree, and what
+they print is compared; the workflow "Commands of the docs" does it for each change.
 
 ## Signing off commits
 

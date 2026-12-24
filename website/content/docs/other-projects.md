@@ -7,7 +7,7 @@ weight = 32
 group = "concepts"
 +++
 
-**Today none of them asks consent-server anything**, because there is no server. This is the plan.
+**Today none of them asks consent-server anything.** This is the plan.
 Each project works without the others.
 
 | Project | Its question | Would send | Would ask |
@@ -19,9 +19,10 @@ Each project works without the others.
 
 ## A server that nobody asks stops nothing
 
-So the first version is to bring one point of control of its own, for one recorder: the media
-relay rtpengine. A small program beside it asks "may I?", starts the recording on a yes, and stops
-it when the yes has ended. It is planned and has not been tried.
+So the first version has one point of control of its own, for one recorder: the media relay
+rtpengine. A [gate](https://github.com/NormB/consent-server/blob/main/crates/consent-client/README.md#the-gate-for-rtpengine)
+beside it asks "may I?", starts the recording on a yes, and stops it when the yes has ended. For
+other uses, `consent-client run` starts a command only after a yes.
 
 ## What each one keeps for itself
 

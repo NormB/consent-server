@@ -27,10 +27,9 @@ These are targets, not guarantees: the project has one maintainer.
 
 ## Supported versions
 
-Version 0.0.1 of the crates holds the names and the first code. There is no server to
-attack yet. Reports about the
+The newest release of each crate gets fixes, and nothing older. Reports about the
 [design](docs/design.md), the [specification](docs/spec.md) and the code on `main` are
-welcome, and useful now more than later.
+welcome too.
 
 No independent audit of the project has been made.
 

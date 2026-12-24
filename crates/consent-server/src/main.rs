@@ -2,22 +2,32 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! The program `consent-server`: see the README of the crate.
 
-mod rules_file;
-
+use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use consent::{About, Parties, PurposeRule};
+use consent_server::{
+    Clock, MadeCertificates, MessageCommand, Messages, Options, Places, Right, RulesFile, Service,
+    SigningAlgorithm, Tls, create_token, init, make_certificate, serve, verify,
+};
 
-const NOT_BUILT: &str = "\
-This is no server yet: it opens no port, stores nothing and answers no \
-question. It only checks a file of rules.";
+const LIMITS: &str = "\
+A yes means that consent of the quality that the rules ask for is on file. It \
+does not make a recording lawful.";
 
-/// Will answer "may I?" before a conversation is recorded, used, shared or
-/// kept.
+const NO_CERTIFICATE: &str = "\
+there is no certificate for TLS. For a first try, make one, and add it to this command:
+  consent-server cert create --name localhost --dir ./tls
+  --tls-cert ./tls/ml-dsa-cert.pem --tls-key ./tls/ml-dsa-key.pem
+Behind a proxy with TLS on this machine, add --allow-http instead: while the server is down, any \
+local program can then take its port and say yes in its place.";
+
+/// Answers "may I?" before a conversation is recorded, used, shared or kept.
 #[derive(Debug, Parser)]
-#[command(version, after_help = NOT_BUILT)]
+#[command(version, after_help = LIMITS)]
 struct Arguments {
     #[command(subcommand)]
     command: Command,
@@ -31,26 +41,289 @@ enum Command {
         /// The rules, in TOML.
         file: PathBuf,
     },
+    /// Make the database, the keys and the stop log.
+    Init {
+        #[command(flatten)]
+        directories: Directories,
+        /// The algorithm of FIPS 204 that signs every record.
+        #[arg(long, value_enum, default_value = "ml-dsa-65")]
+        algorithm: Algorithm,
+    },
+    /// Answer questions until the process gets SIGINT or SIGTERM. At a SIGHUP the
+    /// certificates, the rules and the tokens are read again.
+    Serve(ServeOptions),
+    /// Check the journal, its signatures and the stop log. The server must be stopped.
+    Verify {
+        #[command(flatten)]
+        directories: Directories,
+    },
+    /// Make tokens for the programs that talk to the server.
+    #[command(subcommand)]
+    Token(TokenCommand),
+    /// Make a certificate for TLS, for a first try or a private network.
+    #[command(subcommand)]
+    Cert(CertCommand),
 }
 
-fn main() -> ExitCode {
-    let Command::CheckRules { file } = Arguments::parse().command;
-    match rules_file::read(&file) {
-        Ok(rules) => {
-            println!("rules, version {}", rules.version());
-            for (purpose, rule) in rules.iter() {
-                println!("{purpose}: {}", describe(rule));
-            }
-            for purpose in rules.weak() {
-                eprintln!("warning: {purpose}: whoever says a person's name can agree for them");
-            }
-            ExitCode::SUCCESS
+#[derive(Debug, Args)]
+struct Directories {
+    /// The directory with the database and the keys.
+    #[arg(long, value_name = "DIR")]
+    data: PathBuf,
+    /// The directory of the stop log. It belongs on another volume, which is not in the
+    /// backup of the database: with it the server sees that a database is an old copy.
+    #[arg(long, value_name = "DIR")]
+    stop_log: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct ServeOptions {
+    #[command(flatten)]
+    directories: Directories,
+    /// The rules, in TOML.
+    #[arg(long, value_name = "FILE")]
+    rules: PathBuf,
+    /// The file of tokens that `token create` writes.
+    #[arg(long, value_name = "FILE")]
+    tokens: PathBuf,
+    /// The address to listen on.
+    #[arg(long, default_value = "127.0.0.1:8445")]
+    listen: SocketAddr,
+    /// The certificate of the server in PEM, with those that vouch for it. Can be there
+    /// twice, for one with ML-DSA and a classical one.
+    #[arg(long, value_name = "PEM", requires = "tls_key")]
+    tls_cert: Vec<PathBuf>,
+    /// The private key of the certificate, which only its owner can read. As often as
+    /// --tls-cert, in the same order.
+    #[arg(long, value_name = "PEM", requires = "tls_cert")]
+    tls_key: Vec<PathBuf>,
+    /// Let clients in that offer no key exchange with ML-KEM (FIPS 203), and TLS 1.2.
+    /// Whoever records such a connection may read it one day with a quantum computer.
+    #[arg(long)]
+    allow_classical_tls: bool,
+    /// Serve plain HTTP, on a loopback address only, for a proxy with TLS on this
+    /// machine. While the server is down, any local program can take its port and say
+    /// yes in its place.
+    #[arg(long, conflicts_with_all = ["tls_cert", "tls_key", "allow_classical_tls"])]
+    allow_http: bool,
+    /// The program that sends a message to a contact. It gets a JSON object with
+    /// `channel`, `contact` and `text` on standard input. Without it nothing reaches
+    /// level 2 but staff.
+    #[arg(long, value_name = "PROGRAM")]
+    message_command: Option<PathBuf>,
+    /// Start although the stop log is on the volume of the database. A restored backup
+    /// of that volume can then bring back what was withdrawn.
+    #[arg(long)]
+    allow_stop_log_on_same_volume: bool,
+    /// How often to sign how far the journal is, in seconds.
+    #[arg(long, value_name = "SECONDS", default_value_t = 600,
+        value_parser = clap::value_parser!(u64).range(1..=86_400))]
+    checkpoint_interval: u64,
+}
+
+#[derive(Debug, Subcommand)]
+enum TokenCommand {
+    /// Make a token, print it, and add its hash to the file. The server reads the file
+    /// at its start and at a SIGHUP. To take a token back, remove its entry.
+    Create {
+        /// The file of tokens.
+        #[arg(long, value_name = "FILE")]
+        tokens: PathBuf,
+        /// Who gets the token. The name is with each decision.
+        #[arg(long)]
+        name: String,
+        /// What it is good for. Can be repeated. No token has evidence and one of
+        /// contacts and reply.
+        #[arg(long, value_enum, required = true)]
+        right: Vec<RightName>,
+        /// It is for a program with AI: it can ask and stop, and nothing else.
+        #[arg(long)]
+        agent: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum RightName {
+    /// Reports calls and key presses. For the switchboard.
+    Evidence,
+    /// Delivers the answers of contacts.
+    Reply,
+    /// Asks "may I?".
+    Ask,
+    /// Withdraws and disputes.
+    Stop,
+    /// Changes contacts, and erases people.
+    Contacts,
+    /// Closes disputes, and opens the server after a restore.
+    Resolve,
+    /// Reads the journal, and who relied on a record.
+    Audit,
+}
+
+impl From<RightName> for Right {
+    fn from(name: RightName) -> Self {
+        match name {
+            RightName::Evidence => Self::Evidence,
+            RightName::Reply => Self::Reply,
+            RightName::Ask => Self::Ask,
+            RightName::Stop => Self::Stop,
+            RightName::Contacts => Self::Contacts,
+            RightName::Resolve => Self::Resolve,
+            RightName::Audit => Self::Audit,
         }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum CertCommand {
+    /// Write two certificates for --tls-cert and --tls-key, and ca.pem, which clients
+    /// take with --ca. One is post-quantum, with ML-DSA-65 of FIPS 204, and one is
+    /// classical, for clients that have no ML-DSA in TLS. Nobody else trusts them. The
+    /// keys that signed them are not kept.
+    Create {
+        /// The name or the IP address of the server, as in its address. Can be
+        /// repeated. With localhost the loopback addresses are in it too.
+        #[arg(long, required = true)]
+        name: Vec<String>,
+        /// The directory for the files.
+        #[arg(long)]
+        dir: PathBuf,
+        /// For how many days the certificate is good, at most 397.
+        #[arg(long, default_value_t = 90)]
+        days: u16,
+        /// Which certificates to make.
+        #[arg(long, value_enum, default_value = "both")]
+        algorithm: CertificateAlgorithm,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CertificateAlgorithm {
+    /// One of each.
+    Both,
+    /// Post-quantum: FIPS 204.
+    #[value(name = "ml-dsa-65")]
+    MlDsa65,
+    /// Classical: ECDSA with P-256.
+    Es256,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Algorithm {
+    #[value(name = "ml-dsa-65")]
+    MlDsa65,
+    #[value(name = "ml-dsa-87")]
+    MlDsa87,
+}
+
+type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+fn main() -> ExitCode {
+    let done = match Arguments::parse().command {
+        Command::CheckRules { file } => check_rules(&file),
+        Command::Init { directories: Directories { data, stop_log }, algorithm } => {
+            let algorithm = match algorithm {
+                Algorithm::MlDsa65 => SigningAlgorithm::MlDsa65,
+                Algorithm::MlDsa87 => SigningAlgorithm::MlDsa87,
+            };
+            init(&data, &stop_log, algorithm).map_err(Into::into)
+        }
+        Command::Serve(options) => run(options),
+        Command::Verify { directories: Directories { data, stop_log } } => {
+            verify(&data, &stop_log).map(|found| println!("ok: {found}")).map_err(Into::into)
+        }
+        Command::Token(TokenCommand::Create { tokens, name, right, agent }) => {
+            let rights: Vec<_> = right.into_iter().map(Right::from).collect();
+            create_token(&tokens, &name, &rights, agent)
+                .map(|token| println!("{token}"))
+                .map_err(Into::into)
+        }
+        Command::Cert(CertCommand::Create { name, dir, days, algorithm }) => {
+            let which = match algorithm {
+                CertificateAlgorithm::Both => MadeCertificates::Both,
+                CertificateAlgorithm::MlDsa65 => MadeCertificates::MlDsa,
+                CertificateAlgorithm::Es256 => MadeCertificates::Classical,
+            };
+            make_certificate(&dir, &name, days, which).map_err(Into::into)
+        }
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("consent-server: {}: {error}", file.display());
+            eprintln!("consent-server: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+fn warn_of_weak(purpose: impl std::fmt::Display) {
+    eprintln!("warning: {purpose}: whoever says a person's name can agree for them");
+}
+
+fn check_rules(file: &std::path::Path) -> Outcome {
+    let file = RulesFile::read(file)?;
+    println!("rules, version {}", file.rules().version());
+    for (purpose, rule) in file.rules().iter() {
+        println!("{purpose}: {}", describe(rule));
+    }
+    file.rules().weak().for_each(warn_of_weak);
+    Ok(())
+}
+
+fn run(options: ServeOptions) -> Outcome {
+    let ServeOptions { directories: Directories { data, stop_log }, tls_cert, tls_key, .. } =
+        options;
+    if tls_cert.len() != tls_key.len() {
+        return Err("--tls-cert and --tls-key are there as often as each other".into());
+    }
+    let network = if options.allow_http {
+        eprintln!("warning: --allow-http: nothing proves to a client that this is the server");
+        Options::plain_http()
+    } else if tls_cert.is_empty() {
+        return Err(NO_CERTIFICATE.into());
+    } else {
+        let tls = Tls::new(tls_cert.into_iter().zip(tls_key).collect());
+        Options::https(if options.allow_classical_tls {
+            eprintln!(
+                "warning: --allow-classical-tls: whoever records a connection without ML-KEM may \
+                 read it one day with a quantum computer"
+            );
+            tls.allow_classical()
+        } else {
+            tls
+        })
+    };
+    let messages = options
+        .message_command
+        .map(|program| Box::new(MessageCommand::new(program)) as Box<dyn Messages>);
+    let places = Places { data, stop_log, rules: options.rules, tokens: options.tokens };
+    let service = Service::open(&places, messages, Clock::default())?;
+    if service.stop_log_shares_volume()? {
+        if !options.allow_stop_log_on_same_volume {
+            return Err(
+                "the stop log is on the volume of the database: a restored backup of that \
+                        volume can bring back what was withdrawn. Put it on another one, or add \
+                        --allow-stop-log-on-same-volume"
+                    .into(),
+            );
+        }
+        eprintln!("warning: --allow-stop-log-on-same-volume: one restored volume undoes a stop");
+    }
+    service.weak_purposes().iter().for_each(warn_of_weak);
+    if let Some(why) = service.closed() {
+        eprintln!(
+            "CLOSED: {why}. Every answer is no until a member of staff has looked and sent a \
+             release (POST /v1/release)."
+        );
+    }
+    eprintln!("consent-server: records are signed with {}", service.signing_algorithm().name());
+    let listener = TcpListener::bind(options.listen)
+        .map_err(|error| format!("{}: {error}", options.listen))?;
+    let address = listener.local_addr()?;
+    let scheme = if options.allow_http { "http" } else { "https" };
+    eprintln!("consent-server: {scheme}://{address}");
+    let network = network.checkpoints_every(Duration::from_secs(options.checkpoint_interval));
+    Ok(serve(service, listener, network.ready(|| eprintln!("consent-server: ready")))?)
 }
 
 fn describe(rule: &PurposeRule) -> String {

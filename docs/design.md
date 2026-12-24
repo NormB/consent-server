@@ -1,8 +1,8 @@
 # Design of consent-server
 
-State: 23 December 2026. **There is no server yet.** This document says how it is
-meant to work and why. The exact rules are in [spec.md](spec.md), which also says
-which of them are built; where the two differ, the specification holds.
+State: 23 December 2026. **Version 0.1 is built**: levels 0 and 2, and one recorder. What is
+for 0.2 or later is a plan, and says so. This document says how it works and why. The exact
+rules are in [spec.md](spec.md); where the two differ, the specification holds.
 
 How to read the claims: a linked statement about a standard or a law was read at that
 source on 23 December 2026. **Own choice** means that no standard asks for it. Nothing
@@ -91,7 +91,7 @@ other.
 
 | Part | Content |
 |---|---|
-| **Handle** | A random number of its own. What links it to a person is only in that person's file |
+| **Handle** | A random number of its own. The signed record has only a code with a salt over whom it is about, and an erasure removes the link |
 | **Who** | A participant, or a person |
 | **Purpose** | One token: 1 to 64 of `a-z 0-9 _ . -` |
 | **Scope** | This conversation, or this person's conversations from a date on; `summary` or `full`; for sharing, the named recipient |
@@ -165,9 +165,9 @@ needs level 2.
 | Level | Evidence | Shows | Does **not** show |
 |---|---|---|---|
 | **0 claimed** | The person said a name, or nothing | Somebody on this line said it | Who |
-| **1 number attested** (0.2) | A valid STIR/SHAKEN signature with attestation **A**, and a personal number that was on this person's file **before** the call | A telephone company says that its customer may use this number | That the customer is on the phone |
+| **1 number attested** (0.2, not built) | A valid STIR/SHAKEN signature with attestation **A**, and a personal number that was on this person's file **before** the call | A telephone company says that its customer may use this number | That the customer is on the phone |
 | **2 contact confirmed** | A code spoken in this call comes back from a contact known **before** the call, together with a word from the message to it | Whoever holds John's contact was in touch with *this caller* and approved *this request* | That the caller is John. That John read it with care |
-| **3 identity checked** | A login with a passkey, or a digital identity document, over the shown request | Control of an account or document bound to John | That he was free to choose |
+| **3 identity checked** (later) | A login with a passkey, or a digital identity document, over the shown request | Control of an account or document bound to John | That he was free to choose |
 
 - These are not the levels of [NIST SP 800-63A-4][nist63a], which has its own for checked
   identities. A telephone number alone reaches none of those.
@@ -220,6 +220,8 @@ word is needed, because the operator dials.
 - **Why the word from the message:** it shows that the message arrived there. Without it, Jane
   hears the code and sends it herself, in a text with John's number as a false sender.
 - One use, 10 minutes, five tries. The standard asks for one use and at most 10 minutes.
+- The server sends nothing itself: a program of the operator does. The texts are in English in
+  version 0.1.
 - An app is better than a text message: NIST calls codes over the telephone network
   *restricted*. **Email gives no level.** The same section forbids it.
 - The same telephone for the call and for the message adds little more than its screen lock.
@@ -321,13 +323,14 @@ rule, and an act that is already finished.
 ### A restored backup
 
 An old copy of the database brings back withdrawn yeses, closed disputes, old contacts and
-erased people, and the server cannot see from the file that it is old. The plan, not tried yet:
+erased people, and the server cannot see from the file that it is old. So:
 
-1. **A stop log.** Each withdrawal, dispute, erasure and change of a contact is also written to a
-   second file, on another volume that is not part of the backup. It holds handles, not names.
-   "Done" is said when both are on disk.
-2. **At each start** the database is compared with the stop log and with the last checkpoint. If it
-   is behind, every answer is no until the missing entries are replayed. A yes that was lost
+1. **A stop log.** Each act that ends a yes is also written to a second file, on another volume
+   that is not part of the backup: a refusal, a withdrawal, a dispute, an erasure, a change of a
+   contact, and somebody who joins. It is sealed, and holds random names, no numbers. "Done" is
+   said when both are on disk. Beside it is a mark that says how far the database had come.
+2. **At each start** the database is compared with the stop log, the mark and the last checkpoint.
+   If it is behind, the missing acts are done again before the first answer. A yes that was lost
    stays lost, which is safe.
 3. **If the stop log is missing or too short**, the server stays closed until a named member of
    staff releases it. The release is an entry of its own.
@@ -339,7 +342,7 @@ is kept elsewhere, for example with scitt-server.
 
 ## 5. With the other projects
 
-**Today none of the three asks this server anything**, because there is none. The plan:
+**Today none of the three asks this server anything.** The plan:
 
 | Program | Would send | Would ask |
 |---|---|---|
@@ -348,9 +351,10 @@ is kept elsewhere, for example with scitt-server.
 | vcon-server | Which copies it gave out | The purpose of each read or export |
 | scitt-server | Receipts | Nothing. It gets only hashes, never a person |
 
-**A server that nobody asks stops nothing.** So version 0.1 is to bring one point of control: a
-*gate* for the media relay [rtpengine](https://github.com/sipwise/rtpengine). **It is planned and
-untried.**
+**A server that nobody asks stops nothing.** So version 0.1 has one point of control: a
+*gate* for the media relay [rtpengine](https://github.com/sipwise/rtpengine). Its tests run with a
+real rtpengine, 12.5.1 of Debian 13, and with calls that the tests make. Nobody has used it in
+production.
 
 ```text
 switchboard              consent-server              gate                   rtpengine
@@ -367,12 +371,15 @@ switchboard              consent-server              gate                   rtpe
 - **Stop and start**, never pause and resume. Each stretch is a file of its own.
 - **It ends by itself.** Without a renewed yes the gate stops the stretch. No message has to
   arrive, and nobody has to do anything.
-- **If the gate dies**, a supervisor on the same machine stops all open stretches.
+- **If the gate dies or hangs**, a supervisor on the same machine stops all open stretches. If both
+  are killed in one moment, the recording goes on until the next start of the gate, or until the
+  service manager runs `gate --stop-only`. What was written meanwhile stays in the closed folder.
 - **A second lock:** stretches go to a closed folder. The gate hands on only what lies in the
   intervals that the server confirms.
 - **The switchboard reports the key press**, not the AI agent, which can be talked into things.
 
-For other uses, a command of the client is to start a program only after a yes.
+For other uses, a command of the client starts a program only after a yes, and ends it when the
+yes ends.
 
 Later:
 
@@ -415,31 +422,32 @@ This store knows who agreed to what, with contacts. It is worth stealing.
 | Subject | Choice |
 |---|---|
 | Traffic | HTTPS only, TLS 1.3 with ML-KEM ([FIPS 203][fips203]) by default. Anything weaker is an option with a name |
-| Disk | The database is encrypted; contacts and names also under a key for each person |
-| Finding a number | A keyed hash. A plain hash of a telephone number is found by trying all numbers |
-| Own signatures | ML-DSA-65 ([FIPS 204][fips204]) |
+| Disk | Contacts, Call-IDs and names of staff are sealed with AES-256-GCM, contacts under a key for each person. The file as a whole is not encrypted: ids of people, times and purposes can be read in it, so the disk should be |
+| Finding a number | HMAC-SHA-384 with a secret key. A plain hash of a telephone number is found by trying all numbers |
+| Own signatures | Each record and each checkpoint: ML-DSA-65, or ML-DSA-87 ([FIPS 204][fips204]), as a JWS with the names of [RFC 9964][rfc9964]. There is no classical choice |
+| Certificates | With ML-DSA for clients that can check it, and a classical one for others. No public authority that we know issues the first |
 | Rights | A token of its own for each task. None can both report what happens in a call and change contacts or deliver replies: whoever can do both can invent a John |
 | Programs with AI | May ask and may stop. They can never agree, add evidence, see a code or change a contact |
 
 ### Erasure and proof
 
 They contradict each other: John may ask for deletion, and the operator may have to show that
-somebody agreed. The plan:
+somebody agreed. So:
 
-- The person's file has a key of its own, and erasure destroys it. What links a record to John is
-  only in that file.
+- The contacts of a person have a key of their own. An erasure destroys it, and removes every link
+  from a record to John.
 - An event has the random handle of its record, purpose, level, method, text and time. It has no
   name, number, person id, Call-ID or vCon uuid.
 - A journal holds `HMAC-SHA-384(salt, event)` for each event, over canonical JSON
   ([RFC 8785][rfc8785]). A kept event can still be opened after an erasure.
-- One checkpoint for each interval, with one random dummy entry in it, so that quiet times do not
-  show.
-- scitt-server gets the hash of a list, never a name, a number, a person id or a plain hash of
+- One signed checkpoint for each interval, with one random dummy entry in it, so that quiet times do
+  not show.
+- Later, scitt-server gets the hash of a list, never a name, a number, a person id or a plain hash of
   one. The [European Data Protection Board][edpb] writes, for blockchains, that hashes of
   personal data are in general personal data too.
 - What stays after an erasure shows that *somebody* agreed. **It is no evidence about John.**
-- The operator sets for how long it stays. The default after a request for erasure is not at all.
-  Whether it may stay is a legal question.
+- By default an erasure removes the entries too, and only their codes stay. The operator can keep
+  them. Whether it may stay is a legal question.
 
 ## 8. Threats, and what remains
 
@@ -477,7 +485,7 @@ something was written, not whether it was true.
 
 | Version | Content |
 |---|---|
-| **0.1** | The server with levels 0 and 2, messages through a program of the operator, withdrawal, dispute and the withdrawal reference, "who relied on it", journal and stop log, and one recorder that really stops |
+| **0.1**, built | The server with levels 0 and 2, messages through a program of the operator, withdrawal, dispute and the withdrawal reference, "who relied on it", journal and stop log, and one recorder that really stops |
 | **0.2**, directly after | Level 1: the check of signed numbers, with the lists for the United States and Canada |
 | After that | Questions from vcon-server and sipnab; a page where people see and stop their consents; tools for AI agents that may ask and stop; level 3; representatives; a second server |
 
@@ -487,7 +495,11 @@ age of a yes, so that nobody has to write it again.
 
 ## 11. Open
 
-- The gate, the stop log and the journal are not built. Each can turn out differently.
+- The gate, the stop log and the journal have been tested by us and used by nobody. Each can turn out
+  differently in use.
+- Somebody who has left a conversation still has to have agreed: the server does not know which part
+  of it is without them.
+- One database, one writer: how many calls at a time it can serve was not measured.
 - The split between participant and person at level 0 is our own idea. Whether a law accepts
   consent for a line without a name, and whether 90 days are right, are questions for a lawyer.
 - 7 days, 10 minutes, 15 minutes, 90 days and 12 months are choices, not measurements.
@@ -506,6 +518,7 @@ An objection to any of this is welcome:
 [tn]: https://transnexus.com/blog/2026/shaken-statistics-november/
 [nist63a]: https://pages.nist.gov/800-63-4/sp800-63a.html
 [nist63b]: https://pages.nist.gov/800-63-4/sp800-63b.html
+[rfc9964]: https://www.rfc-editor.org/rfc/rfc9964.html
 [fips203]: https://csrc.nist.gov/pubs/fips/203/final
 [fips204]: https://csrc.nist.gov/pubs/fips/204/final
 [asv1]: https://arxiv.org/abs/2408.08739

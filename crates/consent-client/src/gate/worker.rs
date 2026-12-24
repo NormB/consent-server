@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! The part of the gate that asks.
+
+use std::collections::BTreeMap;
+use std::io::{self, Read as _, Write as _};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use consent_client::{Answer, Client, Error, HeldYes, Question, boot_time};
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::ng::Rtpengine;
+use super::stretch::{Handed, Places, Stretch};
+use super::{BEAT, Options, log};
+
+/// Between two looks at which calls there are.
+const POLL: Duration = Duration::from_millis(500);
+/// After a no, or while rtpengine does not have the call yet, it is asked again after
+/// this time even if nothing has changed.
+const AGAIN: Duration = Duration::from_secs(2);
+/// What waits in the closed folder is looked at again after this time.
+const LATER: Duration = Duration::from_secs(10);
+/// How many questions are open at a time.
+const THREADS: usize = 8;
+/// A yes that lives shorter cannot be renewed in time.
+const SHORTEST_S: u64 = 5;
+
+/// A call that this gate is to look after.
+#[derive(Debug, Clone, Deserialize)]
+struct Recording {
+    session: String,
+    call_ids: Vec<String>,
+    /// Another number when something about the call has changed.
+    changed: u64,
+    deleted: bool,
+}
+
+/// A call that is recorded.
+struct Active {
+    yes: HeldYes,
+    decision: String,
+    max_age: Duration,
+    changed: u64,
+    stretches: Vec<Stretch>,
+}
+
+struct Worker {
+    client: Client,
+    rtpengine: Rtpengine,
+    places: Places,
+    options: Options,
+    active: Mutex<BTreeMap<String, Active>>,
+    /// Stretches of which rtpengine has not said yet that they are stopped.
+    stopping: Mutex<Vec<Stretch>>,
+    /// For calls that are not recorded: at which change it was asked, and when.
+    asked: Mutex<BTreeMap<String, (u64, Duration)>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn run(client: Client, options: Options, end: &AtomicBool) -> Result<(), String> {
+    let worker = Worker {
+        client,
+        rtpengine: Rtpengine::new(options.rtpengine),
+        places: Places::open(&options)?,
+        options,
+        active: Mutex::default(),
+        stopping: Mutex::default(),
+        asked: Mutex::default(),
+    };
+    let alone = AtomicBool::new(false);
+    thread::scope(|scope| {
+        // The supervisor never writes. When it is gone, however that happened, this
+        // reads the end.
+        thread::Builder::new()
+            .spawn_scoped(scope, || {
+                let mut byte = [0];
+                while io::stdin().read(&mut byte).is_ok_and(|len| len > 0) {}
+                alone.store(true, SeqCst);
+            })
+            .map_err(|error| error.to_string())?;
+        scope.spawn(|| worker.ask_for_ever());
+        scope.spawn(|| worker.hand_over_for_ever());
+        worker.enforce(|| end.load(SeqCst) || alone.load(SeqCst));
+        // The others may wait for an answer. Nothing is recorded any more.
+        std::process::exit(0)
+    })
+}
+
+impl Worker {
+    /// Stops each recording whose yes has ended. This asks nobody, and waits for nobody
+    /// but rtpengine. It tells the supervisor that it is well.
+    fn enforce(&self, ends: impl Fn() -> bool) {
+        loop {
+            let is_end = ends();
+            let now = boot_time();
+            {
+                let mut active = lock(&self.active);
+                let ended: Vec<_> = active
+                    .iter()
+                    .filter(|(_, one)| is_end || one.yes.left(now).is_zero())
+                    .map(|(session, _)| session.clone())
+                    .collect();
+                for session in ended {
+                    if let Some(one) = active.remove(&session) {
+                        log(&format!("{session}: the yes has ended"));
+                        lock(&self.stopping).extend(one.stretches);
+                    }
+                }
+            }
+            let stopping = std::mem::take(&mut *lock(&self.stopping));
+            for stretch in stopping {
+                if let Err(error) = self.places.stop(&self.rtpengine, stretch.clone()) {
+                    log(&error);
+                    lock(&self.stopping).push(stretch);
+                }
+            }
+            if is_end {
+                return;
+            }
+            let _ = io::stdout().write_all(b".").and_then(|()| io::stdout().flush());
+            thread::sleep(BEAT);
+        }
+    }
+
+    /// Ends a recording now.
+    fn stop(&self, session: &str, why: &str) {
+        let one = lock(&self.active).remove(session);
+        if let Some(one) = one {
+            log(&format!("{session}: stops: {why}"));
+            for stretch in one.stretches {
+                if let Err(error) = self.places.stop(&self.rtpengine, stretch.clone()) {
+                    log(&error);
+                    lock(&self.stopping).push(stretch);
+                }
+            }
+            let _ = self.client.end(&one.decision);
+        }
+    }
+
+    fn ask_for_ever(&self) {
+        let mut reachable = true;
+        loop {
+            match self.recordings() {
+                Ok(recordings) => {
+                    reachable = true;
+                    self.look_at(&recordings);
+                }
+                Err(error) => {
+                    if reachable {
+                        log(&format!("{error}. Each recording stops when its yes ends"));
+                    }
+                    reachable = false;
+                }
+            }
+            thread::sleep(POLL);
+        }
+    }
+
+    fn recordings(&self) -> Result<Vec<Recording>, Error> {
+        let path = format!("/v1/recordings?recorder={}", self.options.recorder);
+        let mut answer = self.client.request("GET", &path, &Value::Null)?;
+        serde_json::from_value(answer["recordings"].take())
+            .map_err(|error| Error::NoAnswer(error.to_string()))
+    }
+
+    fn look_at(&self, recordings: &[Recording]) {
+        let is_there = |session: &String| recordings.iter().any(|one| one.session == *session);
+        let gone: Vec<_> =
+            lock(&self.active).keys().filter(|session| !is_there(session)).cloned().collect();
+        for session in gone {
+            self.stop(&session, "the call is over");
+        }
+        lock(&self.asked).retain(|session, _| is_there(session));
+
+        let now = boot_time();
+        let due: Vec<_> = recordings.iter().filter(|one| self.is_due(one, now)).collect();
+        for some in due.chunks(THREADS) {
+            thread::scope(|scope| {
+                for recording in some {
+                    scope.spawn(|| self.look_at_one(recording));
+                }
+            });
+        }
+    }
+
+    fn is_due(&self, recording: &Recording, now: Duration) -> bool {
+        if let Some(one) = lock(&self.active).get(&recording.session) {
+            return one.changed != recording.changed || one.yes.left(now) < one.max_age / 2;
+        }
+        !recording.deleted
+            && lock(&self.asked).get(&recording.session).is_none_or(|(changed, time)| {
+                *changed != recording.changed || now.saturating_sub(*time) >= AGAIN
+            })
+    }
+
+    fn look_at_one(&self, recording: &Recording) {
+        let session = &recording.session;
+        let decision = lock(&self.active).get(session).map(|one| one.decision.clone());
+        match decision {
+            Some(decision) => match self.client.renew(&decision) {
+                Ok((answer, sent)) => {
+                    let mut active = lock(&self.active);
+                    if let Some(one) = active.get_mut(session) {
+                        one.yes.renew(&answer, sent);
+                        one.changed = recording.changed;
+                    }
+                    drop(active);
+                    if let Answer::No(no) = answer {
+                        self.stop(session, &no.reasons.join(", "));
+                    }
+                }
+                // It lives to its end.
+                Err(Error::NoAnswer(_)) => {}
+                Err(error) => self.stop(session, &error.to_string()),
+            },
+            None => self.begin(recording),
+        }
+    }
+
+    /// Asks for a call that is not recorded, and records it if the answer is yes.
+    fn begin(&self, recording: &Recording) {
+        let session = &recording.session;
+        let used_by = format!("gate/{}", self.options.recorder);
+        let question = Question::new(&self.options.purpose, session, &used_by);
+        let asked = self.client.ask(&question);
+        lock(&self.asked).insert(session.clone(), (recording.changed, boot_time()));
+        let (Answer::Yes(given), sent) = (match asked {
+            Ok(answer) => answer,
+            Err(error) => return log(&format!("{session}: {error}")),
+        }) else {
+            return;
+        };
+        if given.max_age_s < SHORTEST_S {
+            return log(&format!(
+                "{session}: not recorded: the rule for {} has max_age_s = {}, and a recording \
+                 needs {SHORTEST_S} or more",
+                self.options.purpose, given.max_age_s
+            ));
+        }
+        let max_age = Duration::from_secs(given.max_age_s);
+        let decision = given.decision.clone();
+        let Some(mut yes) = HeldYes::new(&Answer::Yes(given), sent) else { return };
+        let mut stretches = Vec::new();
+        for call_id in &recording.call_ids {
+            // Right before the act.
+            if !yes.may_use(boot_time()) {
+                break;
+            }
+            match self.places.start(&self.rtpengine, session, call_id) {
+                Ok(Some(stretch)) => stretches.push(stretch),
+                Ok(None) => {}
+                Err(error) => log(&format!("{session}: {error}")),
+            }
+        }
+        if stretches.is_empty() {
+            let _ = self.client.end(&decision);
+            return;
+        }
+        log(&format!("{session}: is recorded"));
+        let changed = recording.changed;
+        let one = Active { yes, decision, max_age, changed, stretches };
+        lock(&self.active).insert(session.clone(), one);
+    }
+
+    /// Empties the closed folder.
+    fn hand_over_for_ever(&self) {
+        let mut later: BTreeMap<String, Duration> = BTreeMap::new();
+        loop {
+            let waiting = self.places.waiting();
+            later.retain(|id, _| waiting.iter().any(|stretch| stretch.id == *id));
+            for stretch in waiting {
+                let now = boot_time();
+                if later.get(&stretch.id).is_some_and(|time| now < *time) {
+                    continue;
+                }
+                match self.places.hand_over(&self.client, &self.options.purpose, &stretch) {
+                    Ok(Handed::Done) => {}
+                    Ok(Handed::Later) => {
+                        later.insert(stretch.id, now + LATER);
+                    }
+                    Err(error) => {
+                        log(&format!("stays in the closed folder: {error}"));
+                        later.insert(stretch.id, now + LATER);
+                    }
+                }
+            }
+            thread::sleep(POLL);
+        }
+    }
+}

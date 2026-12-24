@@ -362,7 +362,7 @@ date = "2026-05"
 title = "ML-DSA for JSON Object Signing and Encryption (JOSE) and CBOR Object Signing and Encryption (COSE)"
 authors = ["M. Prorock", "O. Steele"]
 says = "Defines how post-quantum signatures with ML-DSA are written in these formats."
-used = "The planned signatures of the server."
+used = "The signatures of the server on each record and each checkpoint: the names, the form of the key and its thumbprint."
 
 [[entry]]
 group = "rfc"
@@ -373,7 +373,7 @@ date = "2020-06"
 title = "JSON Canonicalization Scheme (JCS)"
 authors = ["A. Rundgren", "B. Jordan", "S. Erdtman"]
 says = "Defines one way to write JSON, so that the same content always has the same hash."
-used = "The planned entries of the journal."
+used = "The entries of the journal. Their text is in this form before a code is made over it."
 
 # -- Others --
 
@@ -445,7 +445,7 @@ title = "Module-Lattice-Based Key-Encapsulation Mechanism Standard"
 authors = ["NIST"]
 url = "https://csrc.nist.gov/pubs/fips/203/final"
 says = "Defines ML-KEM, with which two sides agree on a key, meant to resist quantum computers."
-used = "The planned default for all connections."
+used = "The key exchange of all connections: ML-KEM. Less needs an option with a name."
 
 [[entry]]
 group = "other"
@@ -456,7 +456,7 @@ title = "Module-Lattice-Based Digital Signature Standard"
 authors = ["NIST"]
 url = "https://csrc.nist.gov/pubs/fips/204/final"
 says = "Defines ML-DSA, a signature meant to resist quantum computers."
-used = "The planned signatures of the server."
+used = "The signatures of the server, and certificates for TLS: ML-DSA."
 
 [[entry]]
 group = "other"

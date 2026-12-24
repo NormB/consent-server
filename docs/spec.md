@@ -1,8 +1,7 @@
 # Specification of consent-server, version 1
 
-State: 23 December 2026. **Most of this is not built.** The rules for the model, the
-decision and the age of a yes are built, and each names its test. The rules for the
-server are what it will have to do. The reasons are in [design.md](design.md).
+State: 23 December 2026. **Version 0.1 is built**: each of its rules names its test. The
+rules marked *0.2* are not built. The reasons are in [design.md](design.md).
 
 ## 1. Conventions
 
@@ -10,8 +9,8 @@ server are what it will have to do. The reasons are in [design.md](design.md).
   [BCP 14](https://www.rfc-editor.org/info/bcp14) when in capitals.
 - Each rule has a number that is never used again for another one: `LIB-` for the library
   `consent`, `CLI-` for programs that ask, `SRV-` for the server, `REC-` for a recorder.
-- **Test** names the test of a rule that is built. *0.1* or *0.2* names the version in
-  which a rule is planned. Such a rule can still change.
+- **Test** names the test of a rule that is built. *0.2* names the version in which a rule
+  is planned. Such a rule can still change.
 - Levels, participants, persons and purposes are explained in the [design](design.md#2-model).
 
 ## 2. The model
@@ -24,7 +23,7 @@ server are what it will have to do. The reasons are in [design.md](design.md).
 | LIB-104 | A yes about a person MUST count only in the one conversation that it names, or in those that began at its date or later. The second kind is called a standing yes. | `a_yes_of_a_person_covers_its_conversations_only` |
 | LIB-105 | A yes MUST have an end. It counts from its beginning until just before its end. | `a_yes_holds_from_its_beginning_until_just_before_its_end` |
 | LIB-106 | A yes to a summary MUST NOT count for the whole. A yes that names an earlier one takes its place. | `a_yes_to_a_summary_is_no_yes_to_all_and_takes_its_place` |
-| SRV-201 | The end of a yes of a participant is 90 days after it unless the text says otherwise, and at most 12 months after it. | *0.1* |
+| SRV-201 | The end of a yes of a participant is 90 days after it unless the text says otherwise, and at most 12 months after it. | `the_yes_of_a_line_lasts_90_days_and_a_year_at_most` |
 
 ## 3. Evidence and levels
 
@@ -55,7 +54,7 @@ There is no evidence of the kind "the voice matches", and there will be none.
 | SRV-301 | The program MUST name each rule that LIB-303 let through. | `good_rules_are_described_and_weak_ones_named` |
 | SRV-302 | A file of rules with an unknown name, an unknown value or a missing one that is required MUST be refused, and the message MUST name it. | `a_wrong_file_is_refused_and_the_message_says_what_is_wrong` |
 | SRV-303 | If the rules are refused, the exit status MUST be 1 and no rule is printed. | `refused_rules_have_exit_status_1_and_print_no_rule` |
-| SRV-304 | There MUST NOT be a setting that turns a missing, unknown or late answer into a yes. | *0.1* |
+| SRV-304 | There MUST NOT be a setting that turns a missing, unknown or late answer into a yes. | `there_is_no_setting_for_a_yes_in_doubt` |
 
 ## 5. The decision
 
@@ -101,6 +100,10 @@ recipient or none, one amount (summary or full), and one moment.
 
 If a party said no or has a dispute, only that is named for this party, and that it is a child.
 
+The server itself adds three, each alone: `not-ready` when it is not sure of itself (SRV-105,
+SRV-120), `deleted` when somebody asked for the deletion of the conversation, and `ended` for a
+decision that got a no before.
+
 ## 6. How long a yes may be used
 
 | No. | Rule | Test |
@@ -111,44 +114,48 @@ If a party said no or has a dispute, only that is named for this party, and that
 | CLI-104 | After a withdrawal is stored, no use begins or goes on later than the limit, or 10 seconds where the limit is 0, whatever the delays. | `no_use_later_than_max_age_after_a_withdrawal` |
 | CLI-105 | A no MUST NOT be kept as something that can be used. | `a_no_cannot_be_held` |
 | CLI-106 | A renewed yes gives new time. A no ends the yes at once and for good, and a late answer to an earlier question changes nothing. | `a_new_yes_gives_new_time_and_a_no_ends_it_for_good` |
-| CLI-107 | The clock MUST go on while the machine sleeps. | *0.1* |
-| CLI-108 | If the server cannot be reached, a program MUST treat the answer as no once the yes that it holds has ended. | *0.1* |
-| CLI-109 | A program that sees a new epoch MUST drop every yes that it holds. | *0.1* |
+| CLI-107 | The clock MUST go on while the machine sleeps. | `the_clock_goes_on_while_the_machine_sleeps` |
+| CLI-108 | If the server cannot be reached, a program MUST treat the answer as no once the yes that it holds has ended. | `without_the_server_a_yes_lives_to_its_end_and_no_longer` |
+| CLI-109 | A program that sees a new epoch MUST drop every yes that it holds. | `a_new_epoch_ends_every_yes` |
 
 ## 7. The server
 
 | No. | Rule | Test |
 |---|---|---|
-| SRV-101 | The server MUST speak HTTPS only, on its own machine too. | *0.1* |
-| SRV-102 | It MUST ask for TLS 1.3 with ML-KEM unless an option by name allows less. | *0.1* |
-| SRV-103 | It MUST refuse a request that states a level. | *0.1* |
-| SRV-104 | It MUST set the time of each record itself. Evidence whose reported time is more than 10 seconds away is late, and MUST NOT start a recording. | *0.1* |
-| SRV-105 | If its clock is earlier than its last entry, every answer MUST be no. | *0.1* |
-| SRV-106 | It MUST NOT make a token that can report what happens in a call and also change contacts or deliver replies. | *0.1* |
-| SRV-107 | It MUST choose the contact for a confirmation itself. The program that asks for it gets the code to speak, and MUST NOT get the contact, the word or the reply. | *0.1* |
-| SRV-108 | A code has six random digits and a word has four characters of 32. They are good once, for 10 minutes and five tries, and only for what the message showed. | *0.1* |
-| SRV-109 | The reply NO MUST open a dispute. STOP, QUIT, END, REVOKE, OPT OUT, CANCEL and UNSUBSCRIBE mean: not confirmed, no more messages to this contact, and it gives no level. They MUST NOT count as a withdrawal. | *0.1* |
-| SRV-110 | A person MUST NOT get more than 3 messages an hour. | *0.1* |
-| SRV-111 | A participant who agrees MUST get a reference of ten random digits. With it and the date of the call, that conversation MUST be stopped, and deleted on request, and no other. Tries are limited. | *0.1* |
-| SRV-112 | A stop at level 0 MUST reach only this conversation and the person whom this line was taken for. It MUST NOT reach a member of staff. | *0.1* |
-| SRV-113 | When a person disputes, the calls in which their name was claimed MUST be found. | *0.1* |
-| SRV-114 | It MUST have stored a withdrawal or dispute durably before it confirms it. After a crash it is either not confirmed or in force. | *0.1* |
-| SRV-115 | It MUST be able to list, for each record, every program that got a yes from it. Where the limit is 0, a yes MUST be on disk before it is sent. Renewing a yes makes no new entry. | *0.1* |
+| SRV-101 | The server MUST speak HTTPS only, on its own machine too. An option by name allows plain HTTP on a loopback address, for a proxy, and each start warns. | `only_https_is_spoken_on_this_machine_too` |
+| SRV-102 | It MUST ask for TLS 1.3 with ML-KEM (FIPS 203) unless an option by name allows less. | `tls_needs_ml_kem_unless_an_option_allows_less` |
+| SRV-103 | It MUST refuse a request that states a level. | `a_request_that_states_a_level_is_refused` |
+| SRV-104 | It MUST set the time of each record itself. Evidence whose reported time is more than 10 seconds away is late, and MUST NOT start a recording. | `late_evidence_starts_no_recording_and_a_late_no_counts` |
+| SRV-105 | If its clock is earlier than its last entry, every answer MUST be no. | `with_a_clock_before_the_last_entry_every_answer_is_no` |
+| SRV-106 | It MUST NOT make a token that can report what happens in a call and also change contacts or deliver replies. | `no_token_can_report_a_call_and_make_up_a_contact` |
+| SRV-107 | It MUST choose the contact for a confirmation itself. The program that asks for it gets the code to speak, and MUST NOT get the contact, the word or the reply. | `whoever_asks_for_a_confirmation_gets_the_code_and_nothing_else` |
+| SRV-108 | A code has six random digits and a word has four characters of 32. They are good once, for 10 minutes and five tries, and only for what the message showed. | `a_code_is_good_once_for_10_minutes_and_five_tries` |
+| SRV-109 | The reply NO MUST open a dispute. STOP, QUIT, END, REVOKE, OPT OUT, CANCEL and UNSUBSCRIBE mean: not confirmed, no more messages to this contact, and it gives no level. They MUST NOT count as a withdrawal. | `no_opens_a_dispute_and_stop_ends_the_messages_only` |
+| SRV-110 | A person MUST NOT get more than 3 messages an hour. | `a_person_gets_3_messages_an_hour` |
+| SRV-111 | A participant who agrees MUST get a reference of ten random digits. With it and the date of the call, that conversation MUST be stopped, and deleted on request, and no other. Tries are limited. | `a_reference_stops_its_conversation_and_no_other` |
+| SRV-112 | A stop at level 0 MUST reach only this conversation and the person whom this line was taken for. It MUST NOT reach a member of staff. | `a_stop_reaches_the_line_and_its_person_and_no_staff` |
+| SRV-113 | When a person disputes, the calls in which their name was claimed MUST be found. | `a_dispute_finds_the_calls_in_which_the_name_was_claimed` |
+| SRV-114 | It MUST have stored a withdrawal or dispute durably before it confirms it. After a crash it is either not confirmed or in force. | `a_withdrawal_survives_a_crash_or_was_not_confirmed` |
+| SRV-115 | It MUST be able to list, for each record, every program that got a yes from it. Where the limit is 0, a yes MUST be on disk before it is sent. Renewing a yes makes no new entry. | `who_relied_on_a_record_is_listed_and_a_renewal_adds_nothing` |
 | SRV-116 | It MUST check a signed number itself, from the raw header, and fetch certificates only over https, from public addresses, without redirects. | *0.2* |
 | SRV-117 | A signature that appears in two calls MUST count in neither. | *0.2* |
-| SRV-118 | For a finished call it MUST be able to give the intervals in which everybody present had agreed. | *0.1* |
-| SRV-119 | Each withdrawal, dispute, erasure and change of a contact MUST also be in a stop log on another volume before the answer "done". If only that copy fails, the stop holds and the answer says so. | *0.1* |
-| SRV-120 | At each start it MUST compare its database, the stop log, the last checkpoint and the clock. If something is behind or unclear, every answer is no until the missing entries are replayed or a named member of staff releases it. | *0.1* |
-| SRV-121 | A position MUST be an epoch and a number, and each restore begins a new random epoch. | *0.1* |
-| SRV-122 | An entry of the journal MUST NOT hold a name, a number, a person id, a Call-ID or the uuid of a vCon, or a plain hash of one. | *0.1* |
+| SRV-118 | For a finished call it MUST be able to give the intervals in which everybody present had agreed. | `the_intervals_are_those_in_which_everybody_had_agreed` |
+| SRV-119 | Each act that ends a yes MUST also be in a stop log: a refusal, a withdrawal, a dispute, an erasure, a change of a contact, somebody who joins or is named, a stated child. It is on another volume unless an option by name allows the same one, and it MUST be written before the answer "done". If only that copy fails, the stop holds and the answer says so. | `a_stop_is_in_the_stop_log_or_the_answer_says_that_it_is_not` |
+| SRV-120 | At each start it MUST compare its database, the stop log, the last checkpoint and the clock. If something is behind or unclear, every answer is no until the missing entries are replayed or a named member of staff releases it. | `a_start_compares_everything_and_stays_closed_if_in_doubt` |
+| SRV-121 | A position MUST be an epoch and a number, and each restore begins a new random epoch. | `a_restore_begins_a_new_epoch` |
+| SRV-122 | An entry of the journal MUST NOT hold a name, a number, a person id, a Call-ID or the uuid of a vCon, or a plain hash of one. | `the_journal_names_nobody` |
+| SRV-123 | It MUST sign each record with ML-DSA (FIPS 204), with the names of RFC 9964. If a record in its database does not fit its signature or its conversation, the answer MUST NOT be yes. | `a_changed_database_gives_no_yes_and_verify_names_the_entry` |
+| SRV-124 | An erasure MUST remove what links a record to the person. The journal MUST still verify, and an entry that is kept MUST still open. | `an_erased_person_is_gone_and_a_kept_entry_still_opens` |
+| SRV-125 | Changed rules MUST have a higher version, and each decision names it. | `changed_rules_need_a_higher_version` |
 
 ## 8. The recorder
 
 | No. | Rule | Test |
 |---|---|---|
-| REC-101 | It MUST NOT begin a recording before it holds a yes. | *0.1* |
-| REC-102 | It MUST stop by itself when the yes that it holds has ended, without being told. | *0.1* |
-| REC-103 | Each stretch MUST be a file of its own. A recording is stopped and started, not paused. | *0.1* |
-| REC-104 | If the program that asks ends or hangs, all open stretches MUST be stopped. | *0.1* |
-| REC-105 | Only what lies in the intervals of SRV-118 may leave the folder of the recorder. | *0.1* |
-| REC-106 | A key press MUST be reported by the switchboard, not by an AI agent. | *0.1* |
+| REC-101 | It MUST NOT begin a recording before it holds a yes. | `nothing_is_recorded_before_the_yes` |
+| REC-102 | It MUST stop by itself when the yes that it holds has ended, without being told. | `a_recording_stops_by_itself_when_the_yes_has_ended` |
+| REC-103 | Each stretch MUST be a file of its own. A recording is stopped and started, not paused. | `each_stretch_is_a_file_of_its_own` |
+| REC-104 | If the program that asks ends or hangs, a second one MUST stop all open stretches. | `a_gate_that_ends_or_hangs_records_nothing` |
+| REC-105 | Only what lies in the intervals of SRV-118 may leave the folder of the recorder. | `only_what_everybody_agreed_to_leaves_the_closed_folder` |
+| REC-106 | A key press MUST be reported by the switchboard, not by an AI agent. | `an_agent_can_report_no_key_press` |
+| REC-107 | What a recorder left open because all of it was killed at once MUST be stopped by its next start. | `what_a_gate_left_open_is_stopped_by_whoever_comes_next` |

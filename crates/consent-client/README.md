@@ -2,38 +2,101 @@
 
 For programs that ask
 [consent-server](https://github.com/NormB/consent-server) before they record, use,
-share or keep a conversation.
+share or keep a conversation: a library, a command, and a gate for the media relay
+[rtpengine](https://github.com/sipwise/rtpengine).
 
-**State: in design.** Version 0.0.1 holds the name and the first code: how long a yes
-may be used. The part that sends the question does not exist, and neither does a
-server that could answer.
+**State: first version.** No independent audit has been made. A yes does not make an act
+lawful: it says that consent of the quality you asked for is on file.
 
-## Why a program may not keep a yes
+## The command
+
+```sh
+consent-client --help > /dev/null
+```
+
+| Command | What it does |
+|---|---|
+| `ask` | Asks "may I?" and prints the answer. Exit status 0 is a yes, 1 a no, 3 no answer |
+| `run ... -- COMMAND` | Starts a command only after a yes. If the yes has an age limit, it is renewed, and the command is ended when the yes ends |
+| `gate` | Lets rtpengine record only while there is a yes |
+| `withdraw` | Takes back what was agreed to, for a line or with a reference |
+| `request` | Sends any request of the [interface](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#the-interface) |
+
+Each needs `--url` and `--token-file`, and `--ca` for a server with a certificate of its own.
+The connection has TLS 1.3 with ML-KEM (FIPS 203). `--require-post-quantum-certificate` takes
+only certificates with ML-DSA (FIPS 204). `--allow-classical-tls` and `--allow-http` allow
+less, and warn. The
+[README of the server](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#try-it)
+goes through a call step by step.
+
+## The gate for rtpengine
+
+rtpengine records with its method `pcap` into a directory of the same machine. The switchboard
+does **not** start the recording. It names the gate when it tells the server of a call:
+`"recorder": "relay-1"`, with the Call-IDs of SIP.
+
+```text
+consent-client gate --url https://consent.example:8445 --token-file recorder.token \
+  --recorder relay-1 --rtpengine 127.0.0.1:2223 \
+  --recording-dir /var/spool/rtpengine --out /srv/recordings
+```
+
+- **Nothing before the yes.** The gate tells rtpengine to start only when it holds a yes.
+- **It ends by itself.** Without a renewed yes the recording stops, also if the server cannot be
+  reached. Nobody has to tell the gate anything.
+- **Two processes.** One asks, and the other one watches it. If the first ends or says nothing
+  for 3 seconds, the second stops every open recording. If the second ends, the first does.
+- **Stop and start,** never pause. Each stretch is a file of its own. rtpengine writes over its
+  own file when the same call is recorded again, so the gate takes it away first.
+- **A closed folder.** A stretch stays in `consent-gate/closed` below the recording directory until
+  the server has said in which intervals everybody present had agreed. Only the packets of these
+  intervals go to `--out`. The rest is deleted.
+
+**What remains:**
+
+- If both processes are killed in the same moment, rtpengine records on until somebody stops it.
+  The next start of the gate does that, and so does `gate --stop-only`: let the service manager run
+  it after the gate has ended, with systemd as `ExecStopPost=`. What was written meanwhile stays in the
+  closed folder.
+- Between a no and the end of the recording lies up to about a second. These packets do not leave the
+  closed folder either.
+- A dispute keeps a stretch in the closed folder until a member of staff has closed it.
+- The rule for the purpose needs a `max_age_s` of 5 or more.
+- The clocks of this machine and of the server may differ: the gate compares them. But this
+  machine and rtpengine have to have the same one.
+- Whoever reaches the control port of rtpengine can start a recording without the gate. The
+  protocol has no protection, so keep it on a loopback address.
+
+The tests run with rtpengine 12.5.1 of Debian 13, without its kernel module.
+
+## The library
 
 Somebody can take a yes back at any moment. So each yes has an age limit, and the
 program asks again before it is reached. The time counts from when the question was
 **sent**. The server decided after that, so the yes ends less than its limit after
 a withdrawal, however slow the network was.
 
-```rust
-use std::time::Duration;
+```rust,no_run
+use consent_client::{Client, Error, HeldYes, Question, Settings, boot_time};
 
-use consent::Decision;
-use consent_client::HeldYes;
-
-/// Records as long as it may. `boot_time` reads a clock that goes on while the
-/// machine sleeps, and `ask` sends the question.
-fn record(boot_time: impl Fn() -> Duration, ask: impl Fn() -> Decision, mut write: impl FnMut()) {
-    let sent = boot_time();
-    let Some(mut yes) = HeldYes::new(&ask(), sent) else { return };
+/// Records as long as it may.
+fn record(session: &str, mut write: impl FnMut()) -> Result<(), Error> {
+    let client = Client::new("https://consent.example:8445", "cst_...", &Settings::default())?;
+    let (answer, sent) = client.ask(&Question::new("record", session, "my recorder"))?;
+    let Some(mut yes) = HeldYes::new(&answer, sent) else { return Ok(()) };
     while yes.may_use(boot_time()) {
         write();
     }
+    Ok(())
 }
 ```
 
-A yes for one act (`max_age_s` is 0) is good once, for an act that begins within 10
-seconds of the question.
+- A yes for one act (`max_age_s` is 0) is good once, for an act that begins within 10
+  seconds of the question.
+- An error is never a yes. A program that cannot reach the server uses the yes that it holds to
+  its end, and then stops.
+- Each answer names an epoch. A new one means that the database of the server was restored, and
+  every yes from before has ended: `HeldYes::see_epoch`.
 
 ## License
 

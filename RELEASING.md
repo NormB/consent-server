@@ -27,12 +27,16 @@ it were for good.
 
 ## What a version promises
 
-Nothing yet: until 0.1.0, everything can change. From then on, libraries and commands
+The crates `consent` and `consent-client`, the commands and the interface over HTTPS
 follow the rules of
 [Cargo](https://doc.rust-lang.org/cargo/reference/semver.html) for 0.x: a change that
 breaks a caller needs 0.2.0. For a command, that is a change of an option or of the
-meaning of an exit status. New ones may come, and text for people may change. What is
-promised for stored consents is written here before the first version that stores one.
+meaning of an exit status. New ones may come, and text for people may change. What is in the library
+`consent-server` can change at any time: it is there for tests.
+
+A database made by 0.1.0 opens with each later 0.x, or the changelog says how to take it
+over. Its journal and its signed records can still be checked then. A program refuses a
+database of a format that it does not know.
 
 ## Settings, made once
 

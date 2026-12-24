@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! The interface over HTTPS.
+
+use std::convert::Infallible;
+use std::net::TcpListener;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use rustls::ServerConfig;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::{Semaphore, watch};
+use tokio_rustls::TlsAcceptor;
+
+use crate::Error;
+use crate::error::Refusal;
+use crate::service::{Outcome, Service};
+use crate::tls::{Tls, has_ml_kem};
+use crate::tokens::{Caller, Right};
+
+/// The most connections at a time. Others wait.
+const MAX_CONNECTIONS: u32 = 1024;
+/// The time in which a handshake, the head of a request and its body must arrive.
+const READ_TIME: Duration = Duration::from_secs(10);
+/// After this time a connection takes no more requests, and gets `END_TIME` for the
+/// last answer.
+const CONNECTION_TIME: Duration = Duration::from_secs(300);
+const END_TIME: Duration = Duration::from_secs(25);
+const MAX_HEAD: usize = 16_384;
+const MAX_BODY: usize = 65_536;
+/// The time between two notices about clients that TLS refused.
+const NOTICE_TIME: Duration = Duration::from_secs(60);
+
+type Answer = Response<Full<Bytes>>;
+
+/// How [`serve`] listens.
+#[derive(Debug)]
+pub struct Options {
+    tls: Option<Tls>,
+    checkpoints: Duration,
+    ready: Option<fn()>,
+    stop: Option<watch::Receiver<()>>,
+}
+
+impl Options {
+    /// HTTPS with these certificates.
+    #[must_use]
+    pub const fn https(tls: Tls) -> Self {
+        Self { tls: Some(tls), checkpoints: Duration::from_secs(600), ready: None, stop: None }
+    }
+
+    /// Plain HTTP on a loopback address, for a proxy with TLS on this machine. **While
+    /// the server is down, any local program can take its port and say yes in its
+    /// place.**
+    #[must_use]
+    pub const fn plain_http() -> Self {
+        Self { tls: None, checkpoints: Duration::from_secs(600), ready: None, stop: None }
+    }
+
+    /// Signs how far the journal is so often, 10 minutes without this.
+    #[must_use]
+    pub const fn checkpoints_every(mut self, time: Duration) -> Self {
+        self.checkpoints = time;
+        self
+    }
+
+    /// Calls `ready` once, when requests are answered and signals are handled.
+    #[must_use]
+    pub const fn ready(mut self, ready: fn()) -> Self {
+        self.ready = Some(ready);
+        self
+    }
+
+    /// Ends when the sender is dropped, and not only at a signal.
+    #[must_use]
+    pub fn until(mut self, stop: watch::Receiver<()>) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+}
+
+/// Answers requests on `listener` until the process gets SIGINT or SIGTERM. At a
+/// SIGHUP it reads the certificates, the rules and the tokens again.
+///
+/// # Errors
+///
+/// If a file for TLS is wrong, or if plain HTTP is to be served on an address that is
+/// not of this machine.
+pub fn serve(service: Service, listener: TcpListener, options: Options) -> Result<(), Error> {
+    let network = |error: std::io::Error| Error::new(format!("network: {error}"));
+    let Options { tls, checkpoints, ready, stop } = options;
+    if tls.is_none() && !listener.local_addr().map_err(network)?.ip().is_loopback() {
+        return Err(Error::new("plain HTTP is served on a loopback address only"));
+    }
+    let load = || -> Result<Option<Arc<ServerConfig>>, Error> {
+        let Some(tls) = &tls else { return Ok(None) };
+        let (config, notes) = tls.load()?;
+        for note in notes {
+            eprintln!("consent-server: {note}");
+        }
+        Ok(Some(config))
+    };
+    let first = load()?;
+    listener.set_nonblocking(true).map_err(network)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build();
+    let runtime = runtime.map_err(|error| Error::new(format!("threads: {error}")))?;
+    let service = Arc::new(service);
+    let ended = runtime.block_on(async {
+        let listener = tokio::net::TcpListener::from_std(listener).map_err(network)?;
+        let signal = |kind| signal(kind).map_err(|error| Error::new(format!("signals: {error}")));
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut hangup = signal(SignalKind::hangup())?;
+        let (new_config, config) = watch::channel(first);
+        let (ending, end) = watch::channel(());
+        let places = Arc::new(Semaphore::new(MAX_CONNECTIONS as usize));
+        let stopped = async {
+            match stop {
+                Some(mut stop) => while stop.changed().await.is_ok() {},
+                None => std::future::pending().await,
+            }
+        };
+        let mut stopped = pin!(stopped);
+        let mut tick = tokio::time::interval_at(
+            tokio::time::Instant::now() + checkpoints,
+            checkpoints.max(Duration::from_millis(1)),
+        );
+        if let Some(ready) = ready {
+            ready();
+        }
+        // On the heap, so that it can be dropped with the place that it holds.
+        let mut accept = Box::pin(accept(&listener, &service, &config, &places, &end));
+        loop {
+            tokio::select! {
+                () = accept.as_mut() => break,
+                () = stopped.as_mut() => break,
+                _ = interrupt.recv() => break,
+                _ = terminate.recv() => break,
+                _ = hangup.recv() => {
+                    match load() {
+                        Ok(config) => drop(new_config.send_replace(config)),
+                        Err(error) => eprintln!("consent-server: the old certificate stays: {error}"),
+                    }
+                    if let Err(error) = service.reload() {
+                        eprintln!("consent-server: the old rules and tokens stay: {error}");
+                    }
+                }
+                _ = tick.tick() => {
+                    let service = Arc::clone(&service);
+                    let done = tokio::task::spawn_blocking(move || service.checkpoint()).await;
+                    if let Ok(Err(error)) = done {
+                        eprintln!("consent-server: {error}");
+                    }
+                }
+            }
+        }
+        drop((accept, ending));
+        // All places are free when the last connection has ended.
+        let _ = tokio::time::timeout(END_TIME, places.acquire_many(MAX_CONNECTIONS)).await;
+        Ok(())
+    });
+    runtime.shutdown_timeout(READ_TIME);
+    ended
+}
+
+async fn accept(
+    listener: &tokio::net::TcpListener,
+    service: &Arc<Service>,
+    config: &watch::Receiver<Option<Arc<ServerConfig>>>,
+    places: &Arc<Semaphore>,
+    end: &watch::Receiver<()>,
+) {
+    let start = Instant::now();
+    // The second in which a refused client was last written about, plus one.
+    let noticed = Arc::new(AtomicU64::new(0));
+    loop {
+        let Ok(place) = Arc::clone(places).acquire_owned().await else { return };
+        let Ok((stream, _)) = listener.accept().await else {
+            // Too many open files, or a client that is gone already.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let (service, end, noticed) = (Arc::clone(service), end.clone(), Arc::clone(&noticed));
+        let config = config.borrow().clone();
+        tokio::spawn(async move {
+            let _place = place;
+            let Some(config) = config else {
+                return connection(service, stream, end).await;
+            };
+            let hello = TlsAcceptor::from(config).accept(stream);
+            match tokio::time::timeout(READ_TIME, hello).await {
+                Ok(Ok(stream)) => {
+                    let group = stream.get_ref().1.negotiated_key_exchange_group();
+                    if !group.is_some_and(|group| has_ml_kem(group.name())) {
+                        note(&noticed, start, "a client came with a classical key exchange");
+                    }
+                    connection(service, stream, end).await;
+                }
+                Ok(Err(error)) => {
+                    note(&noticed, start, &format!("a client was refused by TLS: {error}"));
+                }
+                Err(_) => {}
+            }
+        });
+    }
+}
+
+/// Writes about a client, once a minute at most.
+fn note(noticed: &AtomicU64, start: Instant, text: &str) {
+    let now = start.elapsed().as_secs() + 1;
+    let last = noticed.load(Relaxed);
+    if (last == 0 || now >= last + NOTICE_TIME.as_secs())
+        && noticed.compare_exchange(last, now, Relaxed, Relaxed).is_ok()
+    {
+        eprintln!("consent-server: {text}");
+    }
+}
+
+/// Answers the requests of one connection.
+async fn connection(
+    service: Arc<Service>,
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    mut end: watch::Receiver<()>,
+) {
+    let answer = service_fn(move |request| {
+        let service = Arc::clone(&service);
+        async move { Ok::<_, Infallible>(answer(service, request).await) }
+    });
+    let connection = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(READ_TIME)
+        .max_buf_size(MAX_HEAD)
+        .serve_connection(TokioIo::new(stream), answer);
+    let mut connection = pin!(connection);
+    // An error of the connection is a client that broke HTTP or went away.
+    tokio::select! {
+        _ = connection.as_mut() => return,
+        () = tokio::time::sleep(CONNECTION_TIME) => {}
+        _ = end.changed() => {}
+    }
+    connection.as_mut().graceful_shutdown();
+    let _ = tokio::time::timeout(END_TIME, connection).await;
+}
+
+fn respond(status: u16, kind: &'static str, body: &Value) -> Answer {
+    let mut answer = Response::new(Full::new(Bytes::from(body.to_string())));
+    *answer.status_mut() =
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let headers = answer.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(kind));
+    // An answer can be used for as long as it says, and by nobody else.
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    answer
+}
+
+/// A problem document of RFC 9457.
+fn problem(refusal: &Refusal) -> Answer {
+    let Refusal { status, code, detail } = refusal;
+    let title = StatusCode::from_u16(*status).ok().and_then(|status| status.canonical_reason());
+    let body = json!({"title": title, "status": status, "code": code, "detail": detail});
+    respond(*status, "application/problem+json", &body)
+}
+
+async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
+    let done = async {
+        let token = request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
+            .map(ToOwned::to_owned);
+        let (head, body) = request.into_parts();
+        let body = Limited::new(body, MAX_BODY).collect();
+        let body = match tokio::time::timeout(READ_TIME, body).await {
+            Ok(Ok(body)) => body.to_bytes(),
+            Ok(Err(error)) if error.is::<LengthLimitError>() => {
+                return Err(Refusal::new(413, "too-long", "the request is too long"));
+            }
+            _ => return Err(Refusal::new(400, "no-body", "the request did not arrive whole")),
+        };
+        // The database and the program that sends messages make a thread wait.
+        let work = move || {
+            let asked = Asked {
+                service: &service,
+                method: &head.method,
+                query: head.uri.query().unwrap_or_default(),
+                body: &body,
+                caller: token.and_then(|token| service.caller(&token)),
+            };
+            asked.route(head.uri.path())
+        };
+        tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| {
+            Err(Refusal::new(500, "failed", "the server could not finish this request"))
+        })
+    };
+    match done.await {
+        Ok(value) => respond(200, "application/json", &value),
+        Err(refusal) => problem(&refusal),
+    }
+}
+
+fn number(text: &str) -> Result<usize, Refusal> {
+    text.parse().map_err(|_| Refusal::new(404, "unknown-party", "a party has a number"))
+}
+
+struct Asked<'a> {
+    service: &'a Service,
+    method: &'a Method,
+    query: &'a str,
+    body: &'a [u8],
+    caller: Option<Caller>,
+}
+
+impl Asked<'_> {
+    /// The caller, if the token has this right.
+    fn by(&self, right: Right) -> Result<&Caller, Refusal> {
+        let Some(caller) = &self.caller else {
+            return Err(Refusal::new(401, "no-token", "this needs a token that is known"));
+        };
+        if caller.may(right) {
+            Ok(caller)
+        } else {
+            Err(Refusal::new(403, "no-right", format!("the token has not the right {right:?}")))
+        }
+    }
+
+    /// The body. A name that is not known is refused, so nobody can state a level.
+    fn read<T: DeserializeOwned>(&self) -> Result<T, Refusal> {
+        serde_json::from_slice(self.body)
+            .map_err(|error| Refusal::new(400, "bad-request", error.to_string()))
+    }
+
+    fn parameter(&self, name: &str) -> Option<&str> {
+        let mut pairs = self.query.split('&').filter_map(|pair| pair.split_once('='));
+        pairs.find(|(key, _)| *key == name).map(|(_, value)| value)
+    }
+
+    fn route(&self, path: &str) -> Outcome {
+        let service = self.service;
+        let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
+        let (get, post) = (self.method == Method::GET, self.method == Method::POST);
+        match parts[..] {
+            ["health"] if get => Ok(service.health()),
+            ["v1", "keys"] if get => Ok(service.keys()),
+
+            ["v1", "sessions"] if post => {
+                self.by(Right::Evidence)?;
+                service.new_session(&self.read()?)
+            }
+            ["v1", "sessions", id, "parties"] if post => {
+                self.by(Right::Evidence)?;
+                service.join(id, &self.read()?)
+            }
+            ["v1", "sessions", id, "parties", place] if post => {
+                self.by(Right::Evidence)?;
+                service.change_party(id, number(place)?, &self.read()?)
+            }
+            ["v1", "sessions", id, "evidence"] if post => {
+                self.by(Right::Evidence)?;
+                service.answers(id, &self.read()?)
+            }
+            ["v1", "sessions", id, "confirmations"] if post => {
+                self.by(Right::Evidence)?;
+                service.confirm(id, &self.read()?)
+            }
+            ["v1", "sessions", id, "confirmations", confirmation] if get => {
+                self.by(Right::Evidence)?;
+                service.confirmation(id, confirmation)
+            }
+            ["v1", "sessions", id, "end"] if post => {
+                self.by(Right::Evidence)?;
+                service.end_session(id)
+            }
+            ["v1", "replies"] if post => {
+                self.by(Right::Reply)?;
+                service.reply(&self.read()?)
+            }
+
+            ["v1", "decisions"] if post => {
+                let caller = self.by(Right::Ask)?;
+                service.ask(&caller.name, &self.read()?)
+            }
+            ["v1", "decisions", id, "renew"] if post => {
+                self.by(Right::Ask)?;
+                service.renew(id, &self.read()?)
+            }
+            ["v1", "decisions", id, "end"] if post => {
+                self.by(Right::Ask)?;
+                service.end_decision(id)
+            }
+            ["v1", "sessions", id, "agreed"] if post => {
+                self.by(Right::Ask)?;
+                service.agreed(id, &self.read()?)
+            }
+            ["v1", "recordings"] if get => {
+                self.by(Right::Ask)?;
+                service.recordings(self.parameter("recorder").unwrap_or_default())
+            }
+
+            ["v1", "withdrawals"] if post => {
+                let caller = self.by(Right::Stop)?;
+                service.withdraw(&caller.name, &self.read()?)
+            }
+            ["v1", "disputes"] if post => {
+                self.by(Right::Stop)?;
+                service.dispute(&self.read()?)
+            }
+            ["v1", "disputes", id] if get => {
+                self.by(Right::Audit)?;
+                service.dispute_details(id)
+            }
+            ["v1", "disputes", id, "close"] if post => {
+                self.by(Right::Resolve)?;
+                service.close_dispute(id, &self.read()?)
+            }
+            ["v1", "release"] if post => {
+                self.by(Right::Resolve)?;
+                service.release(&self.read()?)
+            }
+
+            ["v1", "people", id] if self.method == Method::PUT => {
+                self.by(Right::Contacts)?;
+                service.put_person(id, &self.read()?)
+            }
+            ["v1", "people", id] if self.method == Method::DELETE => {
+                self.by(Right::Contacts)?;
+                service.erase(id, self.parameter("keep") == Some("entries"))
+            }
+
+            ["v1", "journal"] if get => {
+                self.by(Right::Audit)?;
+                let from = self.parameter("from").map_or(Ok(1), str::parse);
+                let wrong = |_| Refusal::new(400, "bad-request", "from: it is a number");
+                service.journal(from.map_err(wrong)?)
+            }
+            ["v1", "records", handle, "decisions"] if get => {
+                self.by(Right::Audit)?;
+                service.relied_on(handle)
+            }
+            _ => Err(Refusal::new(404, "not-found", "there is no such address and method")),
+        }
+    }
+}
