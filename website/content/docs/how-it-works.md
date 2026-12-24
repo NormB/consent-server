@@ -26,7 +26,8 @@ about = "person"
 ```
 
 Recording needs the yes of whoever is on the line. Sharing needs that of a known person,
-confirmed through their own contact. A use that is not in the file is never allowed.
+confirmed through their own contact. A use that is not in the file is never allowed. How many
+people have to agree is a setting too, `parties`: all of them unless you say `"one"`.
 
 ## The call
 
@@ -36,8 +37,9 @@ confirmed through their own contact. A use that is not in the file is never allo
    1 for yes." The caller presses 1. The server files the yes, with the version of the text.
 3. **The recorder asks: may I?** Yes, for 60 seconds. Only now does the recording begin.
 4. **It asks again** before the time is over, as long as the call lasts.
-5. **A colleague joins.** The answer is no until the colleague has agreed. The recording stops
-   and begins again.
+5. **A colleague joins.** By default everybody has to agree, so the answer is no until the
+   colleague has. The recording stops and begins again. With `parties = "one"` it goes on, unless
+   the colleague says no.
 6. **The caller says stop.** The recording stops, and each later question gets a no.
 
 ## After the call

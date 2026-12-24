@@ -4,8 +4,14 @@ Answers "may I?" before a conversation is recorded, used, shared or kept.
 
 One program and one SQLite file. A switchboard reports who is in a call and what they
 answered. A recorder, or whatever uses the conversation, asks before it acts, and asks
-again while it goes on. The answer is yes only if everybody who has to agree has agreed,
-it was checked well enough who they are, and nobody has taken it back.
+again while it goes on. The answer is yes only if enough of the people in the call
+have agreed: all of them, or just one where the law asks for no more and you have set
+it so. It must also have been checked well enough who they are, and nobody may have
+said no or taken it back. If it does not know, the answer is no.
+
+How many have to agree is a setting for each purpose. `parties = "all"` is the
+default. `parties = "one"` is for places where the consent of one person is enough.
+You choose: the server does not guess the law.
 
 > **A yes does not make a recording lawful.** It says that consent of the quality you
 > asked for is on file. Which consent the law asks for depends on where you and the other
@@ -153,7 +159,7 @@ ok: 6 entries, 6 of them with their text, 3 signed records
 | `version` | A number that you raise with each change. It is required | |
 | `about` | `participant`: whoever is on the line. `person`: somebody you knew before the call. It is required | |
 | `level` | 0 or 2: how surely it was them. Level 1 comes with the next version | 0 for a participant, 2 for a person |
-| `parties` | `all`, or `one` if one yes is enough. A no of any other still counts | `all` |
+| `parties` | `all`, or `one` if the consent of one person is enough. A no of any other still counts. You choose which: the server does not guess the law | `all` |
 | `max_age_s` | For how many seconds a yes may be used, at most 900. 0: ask before each act | 60 for a participant, 0 for a person |
 | `refuse_same_number` | `true` refuses a confirmation by the telephone that is calling | `false` |
 | `allow_weak` | `true` lets a purpose about a person have level 0 | `false` |
@@ -198,7 +204,7 @@ were changed need a higher `version`. They hold for old records too.
 | `evidence` | Report calls, who is there, and key presses. Ask for a code | The switchboard |
 | `reply` | Deliver what a contact answered | The program that has the messages |
 | `ask` | Ask "may I?" | Whatever uses a conversation |
-| `record` | See which calls to record, and when everybody had agreed | The gate, together with `ask` |
+| `record` | See which calls to record, and when the needed consent was there | The gate, together with `ask` |
 | `stop` | Withdraw and dispute | Everything that talks to people |
 | `contacts` | Change the contacts of a person, erase a person | The customer system |
 | `resolve` | Close a dispute, open the server after a restore | Named staff |
@@ -216,7 +222,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | Request | Right | What it does |
 |---|---|---|
 | `POST /v1/sessions` | `evidence` | A call begins: `parties`, `call_ids`, `recorder` |
-| `POST /v1/sessions/ID/parties` | `evidence` | Somebody joins. The answer is no until they have agreed |
+| `POST /v1/sessions/ID/parties` | `evidence` | Somebody joins. With `parties = "all"` the answer is no until they have agreed. With `"one"` it stays as it is |
 | `POST /v1/sessions/ID/parties/PLACE` | `evidence` | Something became known: `kind`, `taken_for`, `staff_login`, `child` |
 | `POST /v1/sessions/ID/evidence` | `evidence` | Somebody answered: `party`, `answers`, `by`, `at`, `prompt`, and if wanted `recipient`, `detail`, `scope`, `days` |
 | `POST /v1/sessions/ID/confirmations` | `evidence` | Asks a contact of the person: `party`, `items`, `link`. The answer has the code to speak |
@@ -225,7 +231,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/replies` | `reply` | `channel`, `from` and `text` of an answer |
 | `POST /v1/decisions` | `ask` | May I? `purpose`, `session`, `used_by`, and if wanted `recipient`, `detail` |
 | `POST /v1/decisions/ID/renew`, `/end` | `ask` | The same question again; the act is over |
-| `POST /v1/sessions/ID/agreed` | `record` | The intervals in which everybody present had agreed |
+| `POST /v1/sessions/ID/agreed` | `record` | The intervals in which the consent that the rule needs was there |
 | `GET /v1/recordings?recorder=NAME` | `record` | The calls that a gate is to look after |
 | `POST /v1/withdrawals` | `stop` | `session` and `party`, or `reference` and `call_date`, and then `delete` and `client` too if wanted; `purpose` for one use only |
 | `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about` |

@@ -7,10 +7,15 @@ until when, and how surely it was them.
 [consent-server](https://crates.io/crates/consent-server) decides with it. A program that
 only asks needs [consent-client](https://crates.io/crates/consent-client) instead.
 
-`may_i` answers one question: may this be done, with this conversation, now? It
-says yes only if everybody who has to agree has agreed, the evidence reaches the
-level that the operator asks for, and nobody has taken it back or disputed it.
-Everything else is a no with its reasons.
+`may_i` answers one question: may this be done, with this conversation, now? It says
+yes only if enough of the people in the call have agreed: all of them, or just one
+where the law asks for no more and you have set it so. It must also have been checked
+well enough who they are, and nobody may have said no or taken it back. If it does not
+know, the answer is no. Every no has its reasons.
+
+How many have to agree is a setting for each purpose. `Parties::All` is the default.
+`Parties::One` is for places where the consent of one person is enough. The caller
+chooses: the library does not guess the law.
 
 - **A yes** means that consent of the required quality is on file. It does not
   mean that the act is lawful.

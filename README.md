@@ -22,9 +22,14 @@ made. [Try it](crates/consent-server/README.md#try-it) goes through a call step 
 
 ## The question
 
-The server says yes only if everybody who has to agree has agreed to that use, it
-was checked well enough who they are, and nobody has taken it back. If it does not
-know, the answer is no.
+The server says yes only if enough of the people in the call have agreed: all of them,
+or just one where the law asks for no more and you have set it so. It must also have
+been checked well enough who they are, and nobody may have said no or taken it back.
+If it does not know, the answer is no.
+
+How many have to agree is a setting for each purpose. `parties = "all"` is the
+default. `parties = "one"` is for places where the consent of one person is enough.
+You choose: the server does not guess the law.
 
 **"I am John", says Jane.** Two things are kept apart: *the line* and *the person
 John*. Jane can agree that the line she is on is recorded. She cannot agree for John

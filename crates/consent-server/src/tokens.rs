@@ -27,8 +27,8 @@ pub enum Right {
     Reply,
     /// Asks "may I?". For a recorder, and for whatever uses a conversation.
     Ask,
-    /// Looks after recordings: sees which calls there are, and when everybody had agreed.
-    /// For the gate.
+    /// Looks after recordings: sees which calls there are, and when the needed
+    /// consent was there. For the gate.
     Record,
     /// Withdraws and disputes.
     Stop,

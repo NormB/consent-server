@@ -23,8 +23,8 @@ here is legal advice.
 
 ## 1. The question, and what this is not
 
-**"May I do this, with this conversation, now?"** The server answers yes only if every
-party that must agree has agreed to that purpose, the evidence reaches the level the
+**"May I do this, with this conversation, now?"** The server answers yes only if enough
+of the people have agreed to that purpose, all or one as the operator has set it, the evidence reaches the level the
 operator set, and nobody has withdrawn or disputed it. Otherwise it answers no.
 
 It is designed beside three other projects, and each has a question of its own:
@@ -122,11 +122,12 @@ The parts can be mapped to the consent record of ISO/IEC TS 27560 with the
 
 ### All parties of a call
 
-- **Everybody has to agree**, by default. The operator may set `parties = "one"` for a
-  purpose. Laws differ: US federal law accepts the consent of [one party][usc2511], under
+- **Everybody has to agree**, by default: `parties = "all"`. The operator may set
+  `parties = "one"` for a purpose, where the consent of one person is enough. Laws differ: US federal law accepts the consent of [one party][usc2511], under
   conditions; others ask for all. The operator chooses; the server does not guess.
 - **One no is a no for the whole.** A mixed recording cannot be split safely.
-- **Somebody joins:** the answer changes to no until they have agreed.
+- **Somebody joins:** with `parties = "all"` the answer changes to no until they have agreed. With
+  `"one"` it stays as it is, unless they say no.
 - **Staff** are a party too. A standing record of theirs counts when the switchboard reports
   that they are logged in on that line.
 - **A program** is marked `machine`. It needs no consent and can give none.
@@ -293,7 +294,8 @@ The first check that fails gives the main reason; all reasons are listed. The
 
 - `allow` is only true or false. "Ask for a code" can be a hint beside a no, so no program can
   mistake it for half a yes.
-- **`agreed_since`** is the moment from which everybody who is there now had agreed. Nothing taken
+- **`agreed_since`** is the moment from which the needed consent was there: with `parties = "all"`
+  that of everybody who is there now, with `"one"` that of the first who agreed. Nothing taken
   before it is covered. For a finished call, the server gives the intervals.
 
 ### How long a yes may be used

@@ -21,6 +21,7 @@
   <p class="eyebrow">{{ x.eyebrow }}</p>
   <h1>{{ section.title }}</h1>
   <p class="lead">{{ x.lead }}</p>
+  <p class="state-line">{{ x.parties | markdown(inline=true) | safe }}</p>
   <p class="cta">
     <a class="button button-primary" href="{{ get_url(path=config.extra.start_link) }}">How it works <span aria-hidden="true">&rarr;</span></a>
     <a class="button" href="{{ config.extra.repo | safe }}/blob/main/crates/consent-server/README.md#try-it">Try it</a>

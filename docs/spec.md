@@ -65,7 +65,7 @@ recipient or none, one amount (summary or full), and one moment.
 |---|---|---|
 | LIB-401 | Without a rule for the purpose, or without a record, the answer MUST be no. | `an_empty_store_says_no_to_everything` |
 | LIB-402 | If a party is not known to be a person or a program, or if there is no person, the answer MUST be no. A program needs no consent. | `everybody_has_to_be_known_and_one_has_to_be_a_person` |
-| LIB-403 | Each participant who is a person MUST have agreed. When somebody joins, the answer is no until they have. | `everybody_has_to_agree` |
+| LIB-403 | With `parties = "all"`, the default, each participant who is a person MUST have agreed. When somebody joins, the answer is no until they have. | `everybody_has_to_agree` |
 | LIB-404 | With `parties = "one"` one yes is enough, and a refusal, withdrawal or dispute of any other MUST still give no. | `where_one_is_enough_a_no_of_another_still_counts` |
 | LIB-405 | A standing yes MUST NOT count unless, in this conversation, the participant was linked to the person at the level that the rule asks for. | `jane_cannot_use_the_yes_that_john_gave_earlier` |
 | LIB-406 | A person's yes MUST NOT count for a purpose about participants, such as `record`, unless this participant was linked to the person at level 2. | `a_standing_yes_to_record_counts_only_for_a_line_that_is_surely_theirs` |
@@ -78,9 +78,10 @@ recipient or none, one amount (summary or full), and one moment.
 | LIB-413 | For a stated child the answer MUST be no, for every purpose. | `a_stated_child_is_a_no_for_every_purpose` |
 | LIB-414 | A no MUST have at least one reason, and a yes none. All reasons are listed, in the order of the table below. | `the_reasons_are_in_the_order_of_the_checks` |
 | LIB-415 | A yes MUST name, for each party who agreed, the record, the level and the method, and the version of the rules. | `jane_can_agree_for_the_line_she_is_on` |
-| LIB-416 | A yes MUST say from when on everybody who is there now had agreed. | `an_answer_says_from_when_on_everybody_had_agreed` |
+| LIB-416 | A yes MUST say from when on the consent that the rule needs was there. With `parties = "all"` that is when everybody who is there now had agreed. | `an_answer_says_from_when_on_everybody_had_agreed` |
 | LIB-417 | The age limit of a yes MUST NOT reach beyond the end of a record that it rests on. | `an_answer_does_not_outlive_the_yes_it_rests_on` |
 | LIB-418 | Each single thing that a yes needs MUST be enough for a no when it is missing, alone and together with any other. | `one_missing_thing_is_a_no` |
+| LIB-419 | With `parties = "one"` it is when the first of them agreed, but not before a no of anybody was replaced by a yes. | `where_one_is_enough_the_consent_counts_from_the_first_yes` |
 
 | Order | Reason | Meaning |
 |---|---|---|
@@ -139,7 +140,7 @@ decision that got a no before.
 | SRV-115 | It MUST be able to list, for each record, every program that got a yes from it. Where the limit is 0, a yes MUST be on disk before it is sent. Renewing a yes makes no new entry. | `who_relied_on_a_record_is_listed_and_a_renewal_adds_nothing` |
 | SRV-116 | It MUST check a signed number itself, from the raw header, and fetch certificates only over https, from public addresses, without redirects. | *0.2* |
 | SRV-117 | A signature that appears in two calls MUST count in neither. | *0.2* |
-| SRV-118 | For a finished call it MUST be able to give the intervals in which everybody present had agreed. | `the_intervals_are_those_in_which_everybody_had_agreed` |
+| SRV-118 | For a finished call it MUST be able to give the intervals in which the consent that the rule needs was there. | `the_intervals_are_those_in_which_everybody_had_agreed` |
 | SRV-119 | Each act that ends a yes MUST also be in a stop log: a refusal, a withdrawal, a dispute, an erasure, a change of a contact, somebody who joins or is named, a stated child. It is on another volume unless an option by name allows the same one, and it MUST be written before the answer "done". If only that copy fails, the stop holds and the answer says so. | `a_stop_is_in_the_stop_log_or_the_answer_says_that_it_is_not` |
 | SRV-120 | At each start it MUST compare its database, the stop log, the last checkpoint and the clock. If something is behind or unclear, every answer is no until the missing entries are replayed or a named member of staff releases it. | `a_start_compares_everything_and_stays_closed_if_in_doubt` |
 | SRV-121 | A position MUST be an epoch and a number, and each restore begins a new random epoch. | `a_restore_begins_a_new_epoch` |
@@ -149,6 +150,7 @@ decision that got a no before.
 | SRV-125 | Changed rules MUST have a higher version, and each decision names it. | `changed_rules_need_a_higher_version` |
 | SRV-137 | After an erasure no act of the stop log MUST name the person, neither in the database nor in the second file. Its chain MUST still hold, and an act that is blank without an erasure MUST close the server. | `an_erased_person_is_in_no_act_any_more` |
 | SRV-141 | An erasure MUST NOT bring back a yes that the person had taken back, also not after a restore. | `an_erasure_brings_no_withdrawn_yes_back` |
+| SRV-142 | With `parties = "one"` somebody who joins MUST NOT end an interval or a yes, and a no of theirs MUST. | `where_one_is_enough_the_recording_goes_on_when_somebody_joins` |
 | SRV-138 | A request that is refused MUST NOT write to the stop log, and MUST NOT close the server. | `a_report_that_is_refused_closes_nothing` |
 | SRV-139 | A token that only asks MUST NOT list the calls of others. | `nobody_who_only_asks_can_close_the_server_or_list_the_calls` |
 | SRV-140 | A check of the journal MUST change nothing, and MUST need no secret. | `a_check_of_the_journal_changes_nothing_and_needs_no_private_key` |

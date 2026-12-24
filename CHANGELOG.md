@@ -17,6 +17,38 @@ where to read more.
 - **Website: the pages describe the first version instead of a plan.**
   - Effect: [Status](https://consent-server.com/docs/status/) lists what is built and what is not.
 
+- **Website: it says that one person's consent can be enough.**
+  - Was: The front page said that everybody has to agree, which is the default and not the law everywhere.
+  - Effect: `parties` is named beside the first sentence, with both of its values.
+  - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
+
+## [consent-server 0.1.1] - 2026-12-23
+
+### Fixed
+
+- **`consent-server`: with `parties = "one"`, `agreed_since` is when the first person agreed.**
+  - Was: It moved to when the last person joined, although nobody else had to agree.
+  - Limit: The intervals of a recording were right before.
+- **`consent-server`: the page says that one person's consent can be enough.**
+  - Effect: `parties` is a setting for each purpose. All is the default, and one is for places where that is enough.
+  - Docs: [The file of rules](crates/consent-server/README.md#the-file-of-rules)
+
+## [consent-client 0.1.1] - 2026-12-23
+
+### Changed
+
+- **`consent-client`: the page and the help speak of the needed consent.**
+  - Was: They said that everybody had agreed, which is so only with `parties = "all"`.
+  - Effect: The program does the same as before.
+
+## [consent 0.1.1] - 2026-12-23
+
+### Fixed
+
+- **`consent`: with `Parties::One`, `agreed_since` is when the first person agreed.**
+  - Was: It moved to when the last person joined, although nobody else had to agree.
+  - Effect: A no that a yes replaced still counts: nothing before that yes is covered.
+
 ## [consent-server 0.1.0] - 2026-12-23
 
 ### Added

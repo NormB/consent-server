@@ -606,6 +606,34 @@ fn the_intervals_are_those_in_which_everybody_had_agreed() {
 }
 
 #[test]
+fn where_one_is_enough_the_recording_goes_on_when_somebody_joins() {
+    let rules = RULES.replace("about = 'participant'", "about = 'participant'\nparties = 'one'");
+    let server = Server::with_rules("one-party", &rules);
+    let call = server.call(None, JANES_NUMBER);
+    assert_eq!(server.why(&call, "record"), ["no-record"], "nobody is not enough");
+    server.press(&call, 0, &yes()).expect("filed");
+    let first = server.ask(&call, "record");
+    server.advance(MINUTE);
+    let path = format!("/v1/sessions/{call}/parties");
+    server.post("switchboard", &path, &json!({"kind": "human"})).expect("joined");
+    let second = server.ask(&call, "record");
+    assert_eq!((&second["allow"], &second["agreed_since"]), (&json!(true), &first["agreed_since"]));
+    let found = intervals(&server, &call, 0);
+    assert!(matches!(found[..], [(_, None)]), "{found:?}");
+    // One who says no stops it for all.
+    server.advance(MINUTE);
+    server.press(&call, 2, &json!({"record": false})).expect("filed");
+    assert_eq!(server.why(&call, "record"), ["refused"]);
+    let found = intervals(&server, &call, 0);
+    assert!(matches!(found[..], [(_, Some(_))]), "{found:?}");
+    server.advance(MINUTE);
+    server.press(&call, 2, &yes()).expect("filed");
+    let third = server.ask(&call, "record");
+    assert_ne!(third["agreed_since"], first["agreed_since"], "not over the time of the no");
+    assert_eq!(intervals(&server, &call, 0).len(), 2);
+}
+
+#[test]
 fn an_interval_begins_with_the_yes_and_ends_with_the_no() {
     let server = Server::start("exact");
     let call = server.call(None, JANES_NUMBER);
