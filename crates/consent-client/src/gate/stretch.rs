@@ -307,6 +307,10 @@ impl Places {
         if received.saturating_sub(sent) > SLOW_MS {
             return Ok(Handed::Later);
         }
+        if !client.takes(&answer) {
+            // An emulation can hand nothing on.
+            return Ok(Handed::Later);
+        }
         match answer["state"].as_str() {
             Some("ok") => {
                 let wrong = || "the server gave intervals that cannot be read".to_owned();

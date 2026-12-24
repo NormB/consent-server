@@ -304,7 +304,7 @@ impl PublicKey {
 // In two parts, so that a search for private keys does not find this file.
 const PRIVATE_KEY: &str = concat!("PRIVATE", " KEY");
 
-fn to_pem(label: &str, der: &[u8]) -> String {
+pub(crate) fn to_pem(label: &str, der: &[u8]) -> String {
     let mut pem = format!("-----BEGIN {label}-----\n");
     for line in STANDARD.encode(der).as_bytes().chunks(64) {
         pem.extend(line.iter().copied().map(char::from));

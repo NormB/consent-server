@@ -13,16 +13,35 @@ where to read more.
 - **Website: a page lists the standards and drafts, each with its status.**
   - Effect: It says who wrote a document, whether it has expired, and what is used here. A weekly check reports what changed.
   - Docs: [Standards and drafts](https://consent-server.com/docs/standards/)
-
 - **Website: the pages describe the first version instead of a plan.**
-  - Effect: [Status](https://consent-server.com/docs/status/) lists what is built and what is not.
-
+  - Effect: [Status](https://consent-server.com/docs/status/) says how to install it, what is built and what is not.
 - **Website: it says that one person's consent can be enough.**
   - Was: The front page said that everybody has to agree, which is the default and not the law everywhere.
   - Effect: `parties` is named beside the first sentence, with both of its values.
   - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
 
-## [consent-server 0.1.1] - 2026-12-23
+## [consent-server 0.2.0] - 2026-12-23
+
+### Added
+
+- **`consent-server`: signed calling numbers (STIR/SHAKEN) give level 1.**
+  - Effect: A token with attestation A counts if every check passes and the number is on the file of this person alone.
+  - Do: Start with `--stir-trust` and `--stir-cert-host`, fetch the lists daily, and pass on the `Identity` header.
+  - Limit: Verified against our own test authority, not yet on a carrier's line. The signatures are ES256, which is classical.
+  - Docs: [Signed numbers](crates/consent-server/README.md#signed-numbers)
+- **`consent-server`: `stir-test` emulates signed calls for tests.**
+  - Effect: It makes an authority of our own and tokens: good, expired, unknown, taken back, or with a broken signature.
+  - Limit: Every answer and record is marked as a test. No yes of it counts for a server without `--stir-test-trust`.
+  - Docs: [An emulation](crates/consent-server/README.md#an-emulation-for-tests)
+
+### Changed
+
+- **`consent-server`: a rule can ask for level 1.**
+  - Was: Only levels 0 and 2.
+  - Effect: About a person it needs `allow_weak`, because whoever has the telephone of a person can agree for them.
+- **`consent-server`: the database has a new format.**
+  - Effect: A database of 0.1 gets it at the first start.
+  - Do: Make a backup before: 0.1 refuses a database with the new format.
 
 ### Fixed
 
@@ -33,7 +52,14 @@ where to read more.
   - Effect: `parties` is a setting for each purpose. All is the default, and one is for places where that is enough.
   - Docs: [The file of rules](crates/consent-server/README.md#the-file-of-rules)
 
-## [consent-client 0.1.1] - 2026-12-23
+## [consent-client 0.2.0] - 2026-12-23
+
+### Added
+
+- **`consent-client`: a yes from an emulation of signed numbers is a no.**
+  - Effect: The answers of such a server are marked. The command, the library and the gate refuse its yes with the reason `test`.
+  - Do: For a test, start with `--allow-test`, or set `Settings::allow_test`. Each start warns.
+  - Docs: [The command](crates/consent-client/README.md#the-command)
 
 ### Changed
 
@@ -41,7 +67,13 @@ where to read more.
   - Was: They said that everybody had agreed, which is so only with `parties = "all"`.
   - Effect: The program does the same as before.
 
-## [consent 0.1.1] - 2026-12-23
+## [consent 0.2.0] - 2026-12-23
+
+### Changed
+
+- **`consent`: rules can ask for level 1.**
+  - Was: Levels 1 and 3 were refused.
+  - Effect: A rule about a person at level 1 needs `allow_weak`, as at level 0, and `Rules::weak` names it.
 
 ### Fixed
 

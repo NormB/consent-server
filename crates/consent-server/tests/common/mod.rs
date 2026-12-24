@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use consent_client::{Client, Error, Settings};
 use consent_server::{
     Clock, MadeCertificates, Message, Messages, Options, Places, Right, Service, SigningAlgorithm,
-    Tls, create_token, init, make_certificate, serve,
+    Stir, Tls, create_token, init, make_certificate, serve,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -151,6 +151,20 @@ pub fn copy(from: &Path, to: &Path) {
     }
 }
 
+/// Copies a directory with the directories in it.
+pub fn copy_files(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a directory");
+    for entry in from.read_dir().expect("a directory") {
+        let entry = entry.expect("an entry");
+        let to = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_files(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).expect("copied");
+        }
+    }
+}
+
 /// What a request gives: the answer, or the status and the fixed name of the reason.
 pub type Outcome = Result<Value, (u16, String)>;
 
@@ -162,6 +176,8 @@ pub struct Server {
     pub url: String,
     pub phones: Phones,
     offset: Arc<AtomicI64>,
+    /// How signed numbers are checked.
+    pub stir: Option<Stir>,
     clients: BTreeMap<&'static str, Client>,
     running: Option<Running>,
 }
@@ -177,12 +193,17 @@ impl Server {
 
     /// A server on these files, whose clock is so many milliseconds ahead.
     pub fn on(files: Files, ahead: i64) -> Self {
+        Self::with_stir(files, ahead, None)
+    }
+
+    pub fn with_stir(files: Files, ahead: i64, stir: Option<Stir>) -> Self {
         let offset = Arc::new(AtomicI64::new(ahead));
         let mut server = Self {
             files,
             url: String::new(),
             phones: Phones::default(),
             offset,
+            stir,
             clients: BTreeMap::new(),
             running: None,
         };
@@ -198,7 +219,8 @@ impl Server {
     fn run(&mut self) {
         let phones = Box::new(self.phones.clone());
         let service =
-            Service::open(&self.files.places(), Some(phones), self.clock()).expect("a service");
+            Service::open(&self.files.places(), Some(phones), self.clock(), self.stir.clone());
+        let service = service.expect("a service");
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         self.url = format!("https://localhost:{}", listener.local_addr().expect("a port").port());
         let (stop, stopped) = watch::channel(());

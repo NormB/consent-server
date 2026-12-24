@@ -8,6 +8,14 @@ share or keep a conversation: a library, a command, and a gate for the media rel
 **State: first version.** No independent audit has been made. A yes does not make an act
 lawful: it says that consent of the quality you asked for is on file.
 
+## Install
+
+```bash
+cargo install --locked consent-client
+```
+
+The library alone, without the command: `cargo add consent-client --no-default-features`.
+
 ## The command
 
 ```sh
@@ -25,7 +33,9 @@ consent-client --help > /dev/null
 Each needs `--url` and `--token-file`, and `--ca` for a server with a certificate of its own.
 The connection has TLS 1.3 with ML-KEM (FIPS 203). `--require-post-quantum-certificate` takes
 only certificates with ML-DSA (FIPS 204). `--allow-classical-tls` and `--allow-http` allow
-less, and warn. The
+less, and warn. A yes of a server that
+[emulates signed numbers](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#an-emulation-for-tests)
+is a no with the reason `test`, unless `--allow-test` is given. The
 [README of the server](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#try-it)
 goes through a call step by step.
 

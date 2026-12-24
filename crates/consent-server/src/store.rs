@@ -13,7 +13,7 @@ use crate::crypto::{
     mac, random, random_name, seal, unseal,
 };
 use crate::error::Refusal;
-use crate::model::{About, Act, AnswerWord, Body, PromptWord, Refused, from_word, word};
+use crate::model::{About, Act, AnswerWord, Body, PromptWord, Proof, Refused, from_word, word};
 use crate::stop_log::{self, Line, Mark, StopLog};
 use crate::{Error, files};
 
@@ -25,7 +25,7 @@ const PUBLIC_KEY_FILE: &str = "signing-public-key.pem";
 /// Marks a file as one of this program: "cons".
 const APPLICATION_ID: i32 = 0x636f_6e73;
 /// The format of the tables. A program refuses every other one.
-const FORMAT: i32 = 1;
+const FORMAT: i32 = 2;
 
 /// The kinds of things that are signed.
 const RECORD: &str = "consent-record+json";
@@ -111,6 +111,19 @@ const TABLES: &str = "
     CREATE TABLE staff_act (seq INTEGER PRIMARY KEY, act BLOB NOT NULL) STRICT;
 ";
 
+/// What format 2 has more than format 1, which 0.1 made: the tokens of signed numbers.
+const FORMAT_2: &str = "
+    ALTER TABLE party ADD COLUMN signed TEXT;
+    ALTER TABLE party ADD COLUMN token TEXT;
+    -- Its link was made while the server ran with an emulation.
+    ALTER TABLE party ADD COLUMN test INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX party_token ON party (token);
+    CREATE TABLE token (
+        value TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL,
+        replayed INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+";
+
 /// Where the journal is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Head {
@@ -155,6 +168,8 @@ pub(crate) struct Store {
     pub(crate) closed: Option<String>,
     /// A write failed, and nobody knows what is on the disk.
     failed: bool,
+    /// It runs with an emulation of signed numbers.
+    is_test: bool,
     _lock: File,
 }
 
@@ -186,6 +201,7 @@ pub fn init(data: &Path, stop_log: &Path, algorithm: SigningAlgorithm) -> Result
     let epoch = random_name("")?;
     let transaction = db.transaction()?;
     transaction.execute_batch(TABLES)?;
+    transaction.execute_batch(FORMAT_2)?;
     transaction.execute("INSERT INTO epoch (id, since) VALUES (?1, 0)", [&epoch])?;
     let zero: Hash = [0; 48];
     let sql = "INSERT INTO head (only, epoch, seq, chain, time, stops, stop_mac)
@@ -197,6 +213,26 @@ pub fn init(data: &Path, stop_log: &Path, algorithm: SigningAlgorithm) -> Result
     db.close().map_err(|(_, error)| Error::from(error))?;
     files::sync_directory(data)?;
     StopLog::create(stop_log, &Mark { epoch, seq: 0 })
+}
+
+/// Brings the database of an earlier version to the format of this one.
+fn upgrade(db: &mut Connection) -> Result<(), Error> {
+    let number = |name| db.pragma_query_value(None, name, |row| row.get::<_, i32>(0));
+    let (application, format) = (number("application_id")?, number("user_version")?);
+    match format {
+        _ if application != APPLICATION_ID => {}
+        FORMAT => return Ok(()),
+        1 => {
+            let transaction = db.transaction()?;
+            transaction.execute_batch(FORMAT_2)?;
+            transaction.pragma_update(None, "user_version", FORMAT)?;
+            transaction.commit()?;
+            eprintln!("consent-server: the database was one of 0.1 and has the new format now");
+            return Ok(());
+        }
+        _ => {}
+    }
+    Err(Error::new("the database is not one of this version of consent-server"))
 }
 
 /// What is needed to file a record.
@@ -224,7 +260,7 @@ pub(crate) struct Party {
     pub(crate) child: bool,
     pub(crate) person: Option<String>,
     pub(crate) number: Option<String>,
-    pub(crate) link: Vec<crate::model::Proof>,
+    pub(crate) link: Vec<Proof>,
 }
 
 pub(crate) struct Session {
@@ -240,6 +276,7 @@ pub(crate) struct Change<'a> {
     pub(crate) db: rusqlite::Transaction<'a>,
     pub(crate) keys: &'a StoreKeys,
     signer: &'a Signer,
+    is_test: bool,
     head: Head,
     /// The time of this change.
     pub(crate) now: u64,
@@ -255,9 +292,11 @@ fn store_keys(data: &Path) -> Result<StoreKeys, Error> {
     Ok(StoreKeys::new(&secret))
 }
 
+/// For a check that changes nothing: the journal is the same in both formats.
 fn check_format(db: &Connection) -> Result<(), Error> {
     let number = |name| db.pragma_query_value(None, name, |row| row.get::<_, i32>(0));
-    if number("application_id")? != APPLICATION_ID || number("user_version")? != FORMAT {
+    let is_known = (1..=FORMAT).contains(&number("user_version")?);
+    if number("application_id")? != APPLICATION_ID || !is_known {
         return Err(Error::new("the database is not one of this version of consent-server"));
     }
     Ok(())
@@ -419,19 +458,33 @@ pub fn verify(data: &Path, stop_log: Option<&Path>, key: Option<&Path>) -> Resul
 impl Store {
     /// Opens the database and compares it with the stop log, the last checkpoint and
     /// the mark. What it lacks is replayed. What is unclear closes it.
-    pub(crate) fn open(data: &Path, stop_log: &Path, now: u64) -> Result<Self, Error> {
+    pub(crate) fn open(
+        data: &Path,
+        stop_log: &Path,
+        now: u64,
+        is_test: bool,
+    ) -> Result<Self, Error> {
         let lock = files::lock(data)?;
         let keys = store_keys(data)?;
         let path = data.join(SIGNING_KEY);
         let signer = Signer::from_pem(&files::read_private(&path)?)
             .map_err(|error| Error::new(format!("{}: {error}", path.display())))?;
 
-        let db = connect(&data.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        check_format(&db)?;
+        let mut db = connect(&data.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        upgrade(&mut db)?;
         let head = read_head(&db)?;
         let (stop_log, found) = StopLog::open(stop_log, &keys.stops)?;
-        let mut store =
-            Self { db, keys, signer, head, stop_log, closed: None, failed: false, _lock: lock };
+        let mut store = Self {
+            db,
+            keys,
+            signer,
+            head,
+            stop_log,
+            closed: None,
+            failed: false,
+            is_test,
+            _lock: lock,
+        };
         let compared = match found {
             Ok(found) => store.compare(found, now)?,
             Err(why) => Err(why),
@@ -551,8 +604,14 @@ impl Store {
         let has_all = lines.is_empty() || self.copy_stops();
         let now = now.max(self.head.time);
         let db = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut change =
-            Change { db, keys: &self.keys, signer: &self.signer, head: self.head.clone(), now };
+        let mut change = Change {
+            db,
+            keys: &self.keys,
+            signer: &self.signer,
+            is_test: self.is_test,
+            head: self.head.clone(),
+            now,
+        };
         let result = work(&mut change)?;
         let Change { db, head, .. } = change;
         if head != self.head {
@@ -720,7 +779,7 @@ impl Store {
     }
 
     pub(crate) fn session(&self, id: &str) -> Result<Session, Refusal> {
-        session(&self.db, id)
+        session(&self.db, id, self.is_test)
     }
 
     pub(crate) fn records(
@@ -728,7 +787,7 @@ impl Store {
         session: &Session,
         purpose: Option<&str>,
     ) -> Result<Vec<Filed>, Error> {
-        records(&self.db, self.signer.public(), session, purpose)
+        records(&self.db, self.signer.public(), session, purpose, self.is_test)
     }
 }
 
@@ -821,19 +880,44 @@ fn read_lines(db: &Connection, which: &str) -> Result<Vec<Line>, Error> {
     Ok(statement.query_map([], line)?.collect::<Result<_, _>>()?)
 }
 
-pub(crate) fn session(db: &Connection, id: &str) -> Result<Session, Refusal> {
+/// Leaves out what counts for nothing: a signed number whose token came in two calls,
+/// and one of an emulation if the server runs without it.
+fn keep_good(db: &Connection, proofs: &mut Vec<Proof>, is_test: bool) -> Result<(), Error> {
+    let mut failure = None;
+    proofs.retain(|proof| {
+        let Proof::SignedNumber { token, test, .. } = proof else { return true };
+        let sql = "SELECT replayed FROM token WHERE value = ?1";
+        let replayed = db.query_row(sql, [token], |row| row.get::<_, bool>(0)).optional();
+        match replayed {
+            Ok(replayed) => !replayed.unwrap_or(false) && (is_test || !test),
+            Err(error) => {
+                failure = Some(error);
+                false
+            }
+        }
+    });
+    failure.map_or(Ok(()), |error| Err(error.into()))
+}
+
+fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal> {
     let sql = "SELECT began, ended, deleted FROM session WHERE id = ?1";
     let found = db.query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
     let Some((began, ended, deleted)) = found.optional()? else {
         return Err(Refusal::new(404, "unknown-session", "there is no such session"));
     };
-    let sql = "SELECT place, kind, joined, child, person, number, link FROM party
+    let sql = "SELECT place, kind, joined, child, person, number, link, test FROM party
         WHERE session = ?1 ORDER BY place";
     let mut statement = db.prepare_cached(sql)?;
     let mut rows = statement.query([id])?;
     let mut parties = Vec::new();
     while let Some(row) = rows.next()? {
         let link: String = row.get(6)?;
+        let mut link: Vec<Proof> =
+            serde_json::from_str(&link).map_err(|error| Error::new(error.to_string()))?;
+        if row.get(7)? && !is_test {
+            link.clear();
+        }
+        keep_good(db, &mut link, is_test)?;
         parties.push(Party {
             place: row.get(0)?,
             kind: from_word(&row.get::<_, String>(1)?)?,
@@ -841,7 +925,7 @@ pub(crate) fn session(db: &Connection, id: &str) -> Result<Session, Refusal> {
             child: row.get(3)?,
             person: row.get(4)?,
             number: row.get(5)?,
-            link: serde_json::from_str(&link).map_err(|e| Error::new(e.to_string()))?,
+            link,
         });
     }
     Ok(Session { id: id.to_owned(), began, ended, deleted, parties })
@@ -855,6 +939,7 @@ fn records(
     key: &PublicKey,
     session: &Session,
     purpose: Option<&str>,
+    is_test: bool,
 ) -> Result<Vec<Filed>, Error> {
     let persons: Vec<_> = session.parties.iter().filter_map(|p| p.person.as_deref()).collect();
     let sql = "
@@ -876,11 +961,16 @@ fn records(
         let handle: String = row.get(6)?;
         let about = about_of(row.get(1)?, row.get(2)?, row.get(3)?)?;
         let (salt, signed): (Vec<u8>, Option<String>) = (row.get(4)?, row.get(5)?);
-        let body = signed
+        let mut body = signed
             .and_then(|signed| key.open(RECORD, &signed))
             .and_then(|text| serde_json::from_str::<Body>(&text).ok())
             .filter(|body| body.handle == handle && body.subject == subject(&salt, &about))
             .ok_or_else(|| Error::new(format!("record {handle} was changed in the database")))?;
+        // An emulation says nothing about anybody. Its no does no harm.
+        if body.test && is_yes(body.answer) && !is_test {
+            continue;
+        }
+        keep_good(db, &mut body.evidence, is_test)?;
         let replaces = body.replaces.as_ref();
         let replaces = replaces
             .and_then(|name| found.iter().find(|one| one.body.handle == *name))
@@ -896,7 +986,7 @@ impl Change<'_> {
         session: &Session,
         purpose: Option<&str>,
     ) -> Result<Vec<Filed>, Error> {
-        records(&self.db, self.signer.public(), session, purpose)
+        records(&self.db, self.signer.public(), session, purpose, self.is_test)
     }
 
     /// Adds an entry to the journal. `text` has no name, number, person, call or
@@ -904,6 +994,9 @@ impl Change<'_> {
     pub(crate) fn event(&mut self, kind: &str, text: &Value) -> Result<u64, Refusal> {
         let mut body = text.clone();
         body["event"] = kind.into();
+        if self.is_test {
+            body["test"] = true.into();
+        }
         body["time"] = self.now.into();
         self.open_event(&body, None)
     }
@@ -963,14 +1056,16 @@ impl Change<'_> {
         let whom = if about.person().is_some() { "person" } else { "participant" };
         whom.clone_into(&mut body.about);
         body.since = since;
+        body.test = self.is_test;
         let evidence = crate::model::evidence(&body.evidence);
         body.level = evidence.iter().map(|one| one.level().number()).max().unwrap_or(0);
         let value = serde_json::to_value(&body).map_err(|e| Error::new(e.to_string()))?;
         let signed = self.signer.sign(RECORD, &value.to_string())?;
-        let seq = self.open_event(
-            &json!({"event": "record", "time": self.now, "record": value}),
-            Some(&signed),
-        )?;
+        let mut event = json!({"event": "record", "time": self.now, "record": value});
+        if self.is_test {
+            event["test"] = true.into();
+        }
+        let seq = self.open_event(&event, Some(&signed))?;
         let sql = "INSERT INTO record (seq, handle, purpose, session, party, person, salt, origin)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
         self.db.execute(
@@ -1047,15 +1142,8 @@ impl Change<'_> {
             }
             Act::Erase { person, keep, blanks } => {
                 self.blank_stops(blanks)?;
-                let sql = "SELECT id FROM person UNION SELECT person FROM contact
-                    UNION SELECT person FROM party UNION SELECT person FROM record";
-                let mut statement = self.db.prepare(sql)?;
-                let ids = statement.query_map([], |row| row.get::<_, Option<String>>(0))?;
-                let ids = ids.collect::<Result<Vec<_>, _>>()?;
-                drop(statement);
-                let mut ids = ids.iter().flatten();
-                match ids.find(|id| person_code(self.keys, id) == *person) {
-                    Some(id) => self.erase(id, *keep),
+                match self.find_person(person)? {
+                    Some(id) => self.erase(&id, *keep),
                     None => Ok(()),
                 }
             }
@@ -1103,6 +1191,16 @@ impl Change<'_> {
                 self.event("child", &json!({}))?;
                 self.touch(Some(session), None)
             }
+            Act::Replayed { token } => {
+                let sql = "INSERT INTO token (value, session, time, replayed)
+                    VALUES (?1, '', ?2, 1) ON CONFLICT (value) DO UPDATE SET replayed = 1";
+                self.db.execute(sql, params![token, self.now])?;
+                self.event("replayed", &json!({}))?;
+                let sql = "UPDATE session SET changed = ?1
+                    WHERE id IN (SELECT session FROM party WHERE token = ?2)";
+                self.db.execute(sql, params![self.head.seq, token])?;
+                Ok(())
+            }
             Act::TakenFor { session, party, person } => {
                 let sql = "UPDATE party SET person = ?3 WHERE session = ?1 AND place = ?2
                     AND person IS NULL AND EXISTS (SELECT 1 FROM person WHERE id = ?3)";
@@ -1148,6 +1246,7 @@ impl Change<'_> {
             evidence: Vec::new(),
             level: 0,
             replaces: None,
+            test: false,
         };
         self.file(Filing { about, since, origin: None, body })
     }
@@ -1203,7 +1302,8 @@ impl Change<'_> {
             "DELETE FROM record WHERE person = ?1",
             "UPDATE dispute SET person = NULL WHERE person = ?1",
             "DELETE FROM asked WHERE person = ?1",
-            "UPDATE party SET person = NULL, number = NULL, link = '[]' WHERE person = ?1",
+            "UPDATE party SET person = NULL, number = NULL, link = '[]', signed = NULL, token = NULL
+                WHERE person = ?1",
             "DELETE FROM contact WHERE person = ?1",
             "DELETE FROM person WHERE id = ?1",
         ] {
@@ -1211,6 +1311,16 @@ impl Change<'_> {
         }
         self.event("erased", &json!({}))?;
         Ok(())
+    }
+
+    /// The id of the person with this [code](person_code), if anything here has it.
+    fn find_person(&self, code: &str) -> Result<Option<String>, Refusal> {
+        let sql = "SELECT id FROM person UNION SELECT person FROM contact
+            UNION SELECT person FROM party UNION SELECT person FROM record";
+        let mut statement = self.db.prepare(sql)?;
+        let ids = statement.query_map([], |row| row.get::<_, Option<String>>(0))?;
+        let ids = ids.collect::<Result<Vec<_>, _>>()?;
+        Ok(ids.into_iter().flatten().find(|id| person_code(self.keys, id) == code))
     }
 
     /// Removes the text of the acts that named a person. Their place in the chain stays.
@@ -1224,6 +1334,18 @@ impl Change<'_> {
     /// The key that seals the fields of a person.
     pub(crate) fn person_key(&self, person: &str) -> Result<SealKey, Refusal> {
         person_key(&self.db, self.keys, person)
+    }
+
+    pub(crate) fn session(&self, id: &str) -> Result<Session, Refusal> {
+        session(&self.db, id, self.is_test)
+    }
+
+    /// Stores what speaks for a line being its person. It was read with
+    /// [`session`](Self::session), so nothing of an emulation is in it without one.
+    pub(crate) fn set_link(&self, id: &str, party: usize, link: &[Proof]) -> Result<(), Refusal> {
+        let sql = "UPDATE party SET link = ?3, test = ?4 WHERE session = ?1 AND place = ?2";
+        self.db.execute(sql, params![id, party, json!(link).to_string(), self.is_test])?;
+        Ok(())
     }
 }
 
@@ -1277,7 +1399,7 @@ mod tests {
         std::fs::create_dir_all(&place).expect("a directory");
         let (data, stops) = (place.join("data"), place.join("stops"));
         init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
-        let mut store = Store::open(&data, &stops, 1000).expect("a store");
+        let mut store = Store::open(&data, &stops, 1000, false).expect("a store");
         let act = |id: &str| [Act::ContactStopped { id: id.to_owned() }];
         let lines = || {
             std::fs::read_to_string(stops.join("stops.log")).expect("the stop log").lines().count()
@@ -1290,10 +1412,30 @@ mod tests {
         assert_eq!((lines(), store.head.stops), (1, 2));
         drop(store);
         // The next start writes what is missing, and that is no reason to stay closed.
-        let store = Store::open(&data, &stops, 3000).expect("a store");
+        let store = Store::open(&data, &stops, 3000, false).expect("a store");
         assert_eq!((lines(), &store.closed), (2, &None));
         drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// The tables that 0.1 made.
+    #[test]
+    fn a_database_of_0_1_gets_the_new_format() {
+        let mut db = Connection::open_in_memory().expect("a database");
+        db.execute_batch(TABLES).expect("the tables of 0.1");
+        assert!(upgrade(&mut db).is_err(), "it is not marked as one of this program");
+        db.pragma_update(None, "application_id", APPLICATION_ID).expect("marked");
+        db.pragma_update(None, "user_version", 1).expect("marked");
+        let sql = "INSERT INTO party (session, place, kind, joined) VALUES ('s', 0, 'human', 1)";
+        db.execute(sql, []).expect("a party");
+        for _ in 0..2 {
+            upgrade(&mut db).expect("the new format");
+            let sql = "SELECT count(*) FROM party WHERE signed IS NULL AND token IS NULL";
+            let count: u64 = db.query_row(sql, [], |row| row.get(0)).expect("the party");
+            assert_eq!(count, 1);
+        }
+        db.pragma_update(None, "user_version", FORMAT + 1).expect("marked");
+        assert!(upgrade(&mut db).is_err(), "it comes from a later version");
     }
 
     #[test]
@@ -1303,7 +1445,7 @@ mod tests {
         std::fs::create_dir_all(&place).expect("a directory");
         let (data, stops) = (place.join("data"), place.join("stops"));
         init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
-        let mut store = Store::open(&data, &stops, 1000).expect("a store");
+        let mut store = Store::open(&data, &stops, 1000, false).expect("a store");
         let person = |id: &str| (id.to_owned(), store_person(id));
         let ((john, johns), (jane, janes)) = (person("per_john"), person("per_jane"));
         store.stop(1000, &johns, |_| Ok(())).expect("done");
@@ -1348,7 +1490,7 @@ mod tests {
         // An older copy of the database has the acts, and the next start removes them.
         std::fs::remove_file(data.join(DATABASE)).expect("removed");
         copy(&place.join("backup"), &data);
-        let store = Store::open(&data, &stops, 3000).expect("a store");
+        let store = Store::open(&data, &stops, 3000, false).expect("a store");
         assert_eq!(store.closed, None);
         drop(store);
         check("after a restore");
@@ -1361,7 +1503,7 @@ mod tests {
         assert!(parts[1].len() > 1, "it is not blank yet");
         parts[1] = "-";
         std::fs::write(&path, text.replace(line, &parts.join(" "))).expect("written");
-        let store = Store::open(&data, &stops, 4000).expect("a store");
+        let store = Store::open(&data, &stops, 4000, false).expect("a store");
         assert!(store.closed.as_ref().is_some_and(|why| why.contains("no erasure")));
         drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
@@ -1409,7 +1551,7 @@ mod tests {
         std::fs::create_dir_all(&place).expect("a directory");
         let (data, stops) = (place.join("data"), place.join("stops"));
         init(&data, &stops, SigningAlgorithm::MlDsa87).expect("the directories");
-        let mut store = Store::open(&data, &stops, 1000).expect("a store");
+        let mut store = Store::open(&data, &stops, 1000, false).expect("a store");
         let chains: Vec<_> = (2..5)
             .map(|time| {
                 store.checkpoint(time * 1000).expect("a checkpoint");
@@ -1420,7 +1562,7 @@ mod tests {
         let found = verify_journal(&store.db, store.signer.public(), &store.head);
         assert_eq!(found.expect("a good journal").entries, 3);
         drop(store);
-        let store = Store::open(&data, &stops, 9000).expect("a store");
+        let store = Store::open(&data, &stops, 9000, false).expect("a store");
         assert_eq!(store.closed, None);
         std::fs::remove_dir_all(&place).expect("removed");
     }

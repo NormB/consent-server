@@ -124,7 +124,7 @@ impl ResolvesServerCert for Certificates {
 /// The algorithms for TLS. Every key exchange has ML-KEM
 /// ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)), unless the operator allows
 /// classical ones too.
-fn provider(allow_classical: bool) -> CryptoProvider {
+pub(crate) fn provider(allow_classical: bool) -> CryptoProvider {
     let mut kx_groups =
         vec![kx_group::X25519MLKEM768, kx_group::SECP256R1MLKEM768, kx_group::SECP384R1MLKEM1024];
     let mut cipher_suites =

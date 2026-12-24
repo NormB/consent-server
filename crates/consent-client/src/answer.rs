@@ -95,12 +95,17 @@ impl Answer {
         }
     }
 
-    /// Reads an answer. `None` if it is not one, or not a whole one.
-    pub(crate) fn read(json: Value) -> Option<Self> {
+    /// Reads an answer. `None` if it is not one, or not a whole one. A yes of a server
+    /// that emulates signed numbers is a no with the reason `test`, unless `allow_test`.
+    pub(crate) fn read(json: Value, allow_test: bool) -> Option<Self> {
         let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
         let place = &json["position"];
         let position = Position { epoch: text(&place["epoch"])?, seq: place["seq"].as_u64()? };
-        if json["allow"].as_bool()? {
+        let is_yes = json["allow"].as_bool()?;
+        if is_yes && !allow_test && is_test(&json) {
+            return Some(Self::No(No { reasons: vec!["test".to_owned()], position, json }));
+        }
+        if is_yes {
             Some(Self::Yes(Yes {
                 decision: text(&json["decision"])?,
                 max_age_s: json["max_age_s"].as_u64()?,
@@ -114,4 +119,9 @@ impl Answer {
             Some(Self::No(No { reasons, position, json }))
         }
     }
+}
+
+/// Whether an answer comes from a server that runs with an emulation. In doubt it does.
+pub(crate) fn is_test(json: &Value) -> bool {
+    !matches!(json["test"], Value::Null | Value::Bool(false))
 }

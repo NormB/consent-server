@@ -1,7 +1,8 @@
 # Specification of consent-server, version 1
 
-State: 23 December 2026. **Version 0.1 is built**: each of its rules names its test. The
-rules marked *0.2* are not built. The reasons are in [design.md](design.md).
+State: 23 December 2026. **Version 0.2 is built**: each rule names its test. The rules for
+signed numbers were tested with an authority of our own, and not yet on a carrier's line. The
+reasons are in [design.md](design.md).
 
 ## 1. Conventions
 
@@ -9,8 +10,7 @@ rules marked *0.2* are not built. The reasons are in [design.md](design.md).
   [BCP 14](https://www.rfc-editor.org/info/bcp14) when in capitals.
 - Each rule has a number that is never used again for another one: `LIB-` for the library
   `consent`, `CLI-` for programs that ask, `SRV-` for the server, `REC-` for a recorder.
-- **Test** names the test of a rule that is built. *0.2* names the version in which a rule
-  is planned. Such a rule can still change.
+- **Test** names the test of a rule.
 - Levels, participants, persons and purposes are explained in the [design](design.md#2-model).
 
 ## 2. The model
@@ -40,7 +40,8 @@ rules marked *0.2* are not built. The reasons are in [design.md](design.md).
 | LIB-209 | A signed number gives level 1 only with attestation A, all checks passed, and a contact that LIB-203 lets count. The word of the carrier that it checked counts in the same way, and only on a trunk that the operator listed. | `only_a_checked_full_attestation_of_a_personal_number_gives_level_1` |
 | LIB-210 | A call of the operator to such a contact gives level 1. | `a_call_to_a_personal_number_gives_level_1` |
 
-LIB-209 says what a checked signature is worth. The check itself is part of 0.2 (SRV-116).
+LIB-209 says what a checked signature is worth. The rules from SRV-116 on say how it is checked. The
+server does not take the word of a carrier yet, only a token that it checked itself.
 There is no evidence of the kind "the voice matches", and there will be none.
 
 ## 4. The operator's rules
@@ -48,8 +49,8 @@ There is no evidence of the kind "the voice matches", and there will be none.
 | No. | Rule | Test |
 |---|---|---|
 | LIB-301 | Each purpose has a rule: whom it is about, the level, how many have to agree, and the longest age of a yes. The defaults: all parties; about a participant level 0 and 60 seconds; about a person level 2 and 0 seconds. | `what_is_left_out_has_the_default` |
-| LIB-302 | A rule that asks for level 1 or 3, or for an age of more than 900 seconds, MUST be refused. Level 1 comes with 0.2. | `a_level_out_of_reach_and_a_long_life_are_refused` |
-| LIB-303 | A rule about a person at level 0 MUST be refused unless it says `allow_weak`. | `a_purpose_about_a_person_at_level_0_has_to_be_meant` |
+| LIB-302 | A rule that asks for level 3, or for an age of more than 900 seconds, MUST be refused. | `a_level_out_of_reach_and_a_long_life_are_refused` |
+| LIB-303 | A rule about a person below level 2 MUST be refused unless it says `allow_weak`. | `a_purpose_about_a_person_below_level_2_has_to_be_meant` |
 | LIB-304 | If the contact is the number that is calling, the method is `same-number`, and a rule can refuse it. | `a_rule_can_refuse_the_number_that_is_calling` |
 | SRV-301 | The program MUST name each rule that LIB-303 let through. | `good_rules_are_described_and_weak_ones_named` |
 | SRV-302 | A file of rules with an unknown name, an unknown value or a missing one that is required MUST be refused, and the message MUST name it. | `a_wrong_file_is_refused_and_the_message_says_what_is_wrong` |
@@ -118,6 +119,7 @@ decision that got a no before.
 | CLI-107 | The clock MUST go on while the machine sleeps. | `the_clock_goes_on_while_the_machine_sleeps` |
 | CLI-108 | If the server cannot be reached, a program MUST treat the answer as no once the yes that it holds has ended. | `without_the_server_a_yes_lives_to_its_end_and_no_longer` |
 | CLI-109 | A program that sees a new epoch MUST drop every yes that it holds. | `a_new_epoch_ends_every_yes` |
+| CLI-110 | A program MUST take a yes that is marked `test` for a no, unless it was started with an option for it, and then each start warns. | `a_yes_of_an_emulation_is_a_no_unless_it_is_asked_for` |
 
 ## 7. The server
 
@@ -138,8 +140,8 @@ decision that got a no before.
 | SRV-113 | When a person disputes, the calls in which their name was claimed MUST be found. | `a_dispute_finds_the_calls_in_which_the_name_was_claimed` |
 | SRV-114 | It MUST have stored a withdrawal or dispute durably before it confirms it. After a crash it is either not confirmed or in force. | `a_withdrawal_survives_a_crash_or_was_not_confirmed` |
 | SRV-115 | It MUST be able to list, for each record, every program that got a yes from it. Where the limit is 0, a yes MUST be on disk before it is sent. Renewing a yes makes no new entry. | `who_relied_on_a_record_is_listed_and_a_renewal_adds_nothing` |
-| SRV-116 | It MUST check a signed number itself, from the raw header, and fetch certificates only over https, from public addresses, without redirects. | *0.2* |
-| SRV-117 | A signature that appears in two calls MUST count in neither. | *0.2* |
+| SRV-116 | It MUST check a signed number itself, from the raw header. It MUST fetch the certificate only over https and only from hosts that the operator named. | `a_certificate_comes_from_an_allowed_host_over_https_only` |
+| SRV-117 | A token that comes in two calls MUST count in neither, also with another signature of the same text. | `a_token_that_comes_in_two_calls_counts_in_neither` |
 | SRV-118 | For a finished call it MUST be able to give the intervals in which the consent that the rule needs was there. | `the_intervals_are_those_in_which_everybody_had_agreed` |
 | SRV-119 | Each act that ends a yes MUST also be in a stop log: a refusal, a withdrawal, a dispute, an erasure, a change of a contact, somebody who joins or is named, a stated child. It is on another volume unless an option by name allows the same one, and it MUST be written before the answer "done". If only that copy fails, the stop holds and the answer says so. | `a_stop_is_in_the_stop_log_or_the_answer_says_that_it_is_not` |
 | SRV-120 | At each start it MUST compare its database, the stop log, the last checkpoint and the clock. If something is behind or unclear, every answer is no until the missing entries are replayed or a named member of staff releases it. | `a_start_compares_everything_and_stays_closed_if_in_doubt` |
@@ -148,9 +150,22 @@ decision that got a no before.
 | SRV-123 | It MUST sign each record with ML-DSA (FIPS 204), with the names of RFC 9964. If a record in its database does not fit its signature or its conversation, the answer MUST NOT be yes. | `a_changed_database_gives_no_yes_and_verify_names_the_entry` |
 | SRV-124 | An erasure MUST remove what links a record to the person. The journal MUST still verify, and an entry that is kept MUST still open. | `an_erased_person_is_gone_and_a_kept_entry_still_opens` |
 | SRV-125 | Changed rules MUST have a higher version, and each decision names it. | `changed_rules_need_a_higher_version` |
+| SRV-126 | A token MUST be one of the type SHAKEN with ES256, in its full form, and the only one. | `only_shaken_with_es256_is_taken` |
+| SRV-127 | It MUST be for the calling and the called number of this call. The number in the Request-URI MUST be reported, and a call that was forwarded has no token. | `a_token_for_another_number_gives_level_0` |
+| SRV-128 | Its time MUST be within 60 seconds of the call, and the call MUST be reported within 10 seconds. | `an_expired_token_gives_level_0` |
+| SRV-129 | The certificate of the signer MUST lead to an authority on a trust list that the policy administrator signed. | `a_token_of_an_unknown_authority_gives_level_0` |
+| SRV-130 | That certificate MUST be one for telephone numbers (RFC 8226) that covers the calling number. | `a_certificate_covers_the_numbers_that_it_names` |
+| SRV-131 | No certificate on the way MUST be on the list of those that were taken back. | `a_certificate_that_was_taken_back_gives_level_0` |
+| SRV-132 | If a list is missing, changed or too old, no number counts as signed. | `a_changed_or_an_old_list_gives_level_0` |
+| SRV-133 | A certificate MUST come from a public address. | `a_host_has_public_addresses_only` |
+| SRV-136 | A redirect to another address of a certificate MUST NOT be followed. | `a_redirect_is_not_followed` |
+| SRV-134 | The lists of an emulation MUST be loaded only by an option for it, and MUST be refused in the place of real ones. Each start warns. | `lists_of_an_emulation_and_real_ones_never_take_the_place_of_each_other` |
+| SRV-135 | Every answer and every record of a server with an emulation MUST be marked `test`. A yes of it MUST NOT count for a server without that option. | `everything_of_an_emulation_is_marked_and_no_yes_of_it_counts_without_it` |
 | SRV-137 | After an erasure no act of the stop log MUST name the person, neither in the database nor in the second file. Its chain MUST still hold, and an act that is blank without an erasure MUST close the server. | `an_erased_person_is_in_no_act_any_more` |
 | SRV-141 | An erasure MUST NOT bring back a yes that the person had taken back, also not after a restore. | `an_erasure_brings_no_withdrawn_yes_back` |
 | SRV-142 | With `parties = "one"` somebody who joins MUST NOT end an interval or a yes, and a no of theirs MUST. | `where_one_is_enough_the_recording_goes_on_when_somebody_joins` |
+| SRV-143 | A certificate with limits on the claims that it may sign MUST be refused as long as they are not checked. | `a_certificate_with_limits_that_nobody_reads_is_refused` |
+| SRV-144 | Another signature of a known token MUST be taken for the same token. | `another_signature_of_the_same_token_is_no_other_token` |
 | SRV-138 | A request that is refused MUST NOT write to the stop log, and MUST NOT close the server. | `a_report_that_is_refused_closes_nothing` |
 | SRV-139 | A token that only asks MUST NOT list the calls of others. | `nobody_who_only_asks_can_close_the_server_or_list_the_calls` |
 | SRV-140 | A check of the journal MUST change nothing, and MUST need no secret. | `a_check_of_the_journal_changes_nothing_and_needs_no_private_key` |

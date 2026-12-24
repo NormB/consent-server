@@ -12,8 +12,7 @@ pub enum Level {
     /// 0: the person said a name, or nothing.
     Claimed,
     /// 1: a telephone company vouches for the number, and it was on the
-    /// person's file before the call. [`Rules`](crate::Rules) cannot ask for
-    /// it yet: nothing checks a signature.
+    /// person's file before the call.
     NumberAttested,
     /// 2: whoever holds a contact that was known before the call was in touch
     /// with this caller and approved this request.

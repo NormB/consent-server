@@ -17,6 +17,7 @@ mod messages;
 mod model;
 mod rules_file;
 mod service;
+mod stir;
 mod stop_log;
 mod store;
 mod tls;
@@ -30,6 +31,9 @@ pub use http::{Options, serve};
 pub use messages::{Message, MessageCommand, Messages};
 pub use rules_file::RulesFile;
 pub use service::{Places, Service};
+pub use stir::{
+    Stir, TestCase, TestToken, create_test_authority, describe_trust, identity, serve_certificates,
+};
 pub use store::{Verified, init, verify};
 pub use tls::Tls;
 pub use tokens::{Right, create_token};

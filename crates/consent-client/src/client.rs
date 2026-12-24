@@ -20,6 +20,7 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use ureq::{Agent, http};
 
+use crate::answer::is_test;
 use crate::{Answer, boot_time};
 
 /// The longest wait for a whole answer.
@@ -61,7 +62,7 @@ impl std::error::Error for Error {}
 
 /// How to reach the server.
 #[derive(Debug, Clone, Default)]
-#[expect(clippy::exhaustive_structs, reason = "plain settings")]
+#[expect(clippy::exhaustive_structs, clippy::struct_excessive_bools, reason = "plain settings")]
 pub struct Settings {
     /// Certificates in PEM. Only these are trusted, and not those of the system.
     pub ca: Option<String>,
@@ -72,6 +73,9 @@ pub struct Settings {
     pub require_post_quantum_certificate: bool,
     /// Allow an http URL, for a server on this machine only.
     pub allow_http: bool,
+    /// Take a yes of a server that emulates signed numbers, for tests. Without this it is
+    /// a no with the reason `test`: it says nothing about anybody.
+    pub allow_test: bool,
 }
 
 /// What is asked.
@@ -105,6 +109,7 @@ pub struct Client {
     agent: Agent,
     url: String,
     token: String,
+    allow_test: bool,
 }
 
 /// Without the token.
@@ -169,7 +174,12 @@ impl Client {
         if !token.bytes().all(|byte| byte.is_ascii_graphic()) || token.is_empty() {
             return Err(Error::Settings("the token has 1 or more visible characters".to_owned()));
         }
-        Ok(Self { agent, url: url.trim_end_matches('/').to_owned(), token: token.to_owned() })
+        Ok(Self {
+            agent,
+            url: url.trim_end_matches('/').to_owned(),
+            token: token.to_owned(),
+            allow_test: settings.allow_test,
+        })
     }
 
     /// Sends any request of the interface. `path` begins with a slash.
@@ -226,6 +236,13 @@ impl Client {
         self.answer(&format!("/v1/decisions/{decision}/renew"), &json!({}))
     }
 
+    /// Whether what a server says counts here. What one with an emulation of signed numbers
+    /// says does only with [`Settings::allow_test`].
+    #[must_use]
+    pub fn takes(&self, answer: &Value) -> bool {
+        self.allow_test || !is_test(answer)
+    }
+
     /// Says that the yes is used no more.
     ///
     /// # Errors
@@ -237,7 +254,7 @@ impl Client {
 
     fn answer(&self, path: &str, body: &Value) -> Result<(Answer, Duration), Error> {
         let sent = boot_time();
-        let answer = Answer::read(self.request("POST", path, body)?);
+        let answer = Answer::read(self.request("POST", path, body)?, self.allow_test);
         let answer = answer.ok_or_else(|| Error::NoAnswer("it is not whole".to_owned()))?;
         Ok((answer, sent))
     }

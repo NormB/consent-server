@@ -16,7 +16,7 @@ use crate::error::Refusal;
 use crate::model::{
     About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, PromptWord, Proof, word,
 };
-use crate::store::{Change, Filed, Filing, is_yes, person_key, session};
+use crate::store::{Change, Filed, Filing, is_yes, person_key};
 
 /// The most parties of one conversation.
 const MAX_PARTIES: usize = 64;
@@ -138,8 +138,10 @@ impl Change<'_> {
             return Err(Refusal::new(409, "not-staff", "this person is not marked as staff"));
         }
         let link = if staff_login { vec![Proof::StaffLogin] } else { Vec::new() };
-        let sql = "UPDATE party SET person = ?3, link = ?4 WHERE session = ?1 AND place = ?2";
-        self.db.execute(sql, params![session, place, person, json!(link).to_string()])?;
+        let sql = "UPDATE party SET person = ?3 WHERE session = ?1 AND place = ?2";
+        self.db.execute(sql, params![session, place, person])?;
+        self.set_link(session, place, &link)?;
+        self.link_number(session, place)?;
         Ok(())
     }
 }
@@ -332,7 +334,10 @@ impl Service {
         if refusal.is_some() {
             yeses.clear();
         }
-        let evidence = if is_login { vec![Proof::StaffLogin] } else { Vec::new() };
+        // A login and a signed number say who is on this line, whatever it answers. A
+        // confirmation was for one request.
+        let of_line = |proof: &&Proof| !matches!(proof, Proof::Confirmation { .. });
+        let evidence: Vec<_> = line.link.iter().filter(of_line).cloned().collect();
         let (reference, copied) = store.stop(now, &acts, |change| {
             let mut reference = None;
             for (word, about, handle, replaces) in yeses {
@@ -364,6 +369,7 @@ impl Service {
                         evidence: evidence.clone(),
                         level: 0,
                         replaces,
+                        test: false,
                     },
                 })?;
             }
@@ -429,9 +435,4 @@ fn new_reference(change: &Change<'_>, session: &str, party: usize) -> Result<Str
             return Ok(reference);
         }
     }
-}
-
-/// Used by the other parts for a session inside a change.
-pub(super) fn session_in(change: &Change<'_>, id: &str) -> Result<crate::store::Session, Refusal> {
-    session(&change.db, id)
 }

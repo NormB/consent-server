@@ -41,7 +41,7 @@ fn only_https_is_spoken_on_this_machine_too() {
 
     // The option for plain HTTP is for this machine only.
     let files = common::Files::new("plain", RULES);
-    let service = Service::open(&files.places(), None, Clock::default()).expect("a service");
+    let service = Service::open(&files.places(), None, Clock::default(), None).expect("a service");
     let everywhere = TcpListener::bind("0.0.0.0:0").expect("a port");
     let error = consent_server::serve(service, everywhere, Options::plain_http());
     assert!(error.expect_err("refused").to_string().contains("loopback"));
@@ -78,7 +78,7 @@ fn tls_needs_ml_kem_unless_an_option_allows_less() {
     assert!(!shake_hands(port(&server), vec![kx_group::X25519, kx_group::SECP256R1]));
 
     let files = common::Files::new("classical", RULES);
-    let service = Service::open(&files.places(), None, Clock::default()).expect("a service");
+    let service = Service::open(&files.places(), None, Clock::default(), None).expect("a service");
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     let port = listener.local_addr().expect("a port").port();
     let (stop, stopped) = tokio::sync::watch::channel(());
@@ -104,7 +104,7 @@ fn a_client_can_demand_a_certificate_with_ml_dsa() {
     let names = ["localhost".to_owned()];
     consent_server::make_certificate(&place, &names, 2, which).expect("a certificate");
     let files = common::Files::new("es256-server", RULES);
-    let service = Service::open(&files.places(), None, Clock::default()).expect("a service");
+    let service = Service::open(&files.places(), None, Clock::default(), None).expect("a service");
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     let url = format!("https://localhost:{}", listener.local_addr().expect("a port").port());
     let (stop, stopped) = tokio::sync::watch::channel(());
@@ -1054,7 +1054,7 @@ fn there_is_no_setting_for_a_yes_in_doubt() {
         for place in ["", "[purpose.other]\nabout = 'participant'\n"] {
             let rules = format!("version = 2\n{place}{setting}\n");
             std::fs::write(files.place.join("rules.toml"), &rules).expect("the rules");
-            let error = Service::open(&files.places(), None, Clock::default());
+            let error = Service::open(&files.places(), None, Clock::default(), None);
             let name = setting.split(' ').next().expect("a name");
             let error = error.expect_err(&rules).to_string();
             assert!(error.contains(name), "{rules}\n{error}");
@@ -1077,6 +1077,7 @@ fn there_is_no_setting_for_a_yes_in_doubt() {
         names,
         [
             "allow-classical-tls",
+            "allow-classical-tls-to-cert-hosts",
             "allow-http",
             "allow-stop-log-on-same-volume",
             "checkpoint-interval",
@@ -1085,6 +1086,9 @@ fn there_is_no_setting_for_a_yes_in_doubt() {
             "listen",
             "message-command",
             "rules",
+            "stir-cert-host",
+            "stir-test-trust",
+            "stir-trust",
             "stop-log",
             "tls-cert",
             "tls-key",
@@ -1118,7 +1122,7 @@ fn changed_rules_need_a_higher_version() {
     let path = server.files.place.join("rules.toml");
     let changed = RULES.replace("about = 'participant'", "about = 'participant'\nlevel = 2");
     std::fs::write(&path, &changed).expect("the rules");
-    let error = Service::open(&server.files.places(), None, Clock::default());
+    let error = Service::open(&server.files.places(), None, Clock::default(), None);
     assert!(error.expect_err("refused").to_string().contains("version"));
     let changed = changed.replace("version = 1", "version = 2");
     server.restart(|_| std::fs::write(&path, &changed).expect("the rules"));

@@ -17,15 +17,26 @@ You choose: the server does not guess the law.
 > asked for is on file. Which consent the law asks for depends on where you and the other
 > people are. This is not legal advice.
 
-**State: first version.** No independent audit has been made. It has levels 0 and 2 of the
+**State: new.** No independent audit has been made. It has levels 0, 1 and 2 of the
 [design](https://github.com/NormB/consent-server/blob/main/docs/design.md#3-assurance-levels),
-withdrawal, dispute, and protection against a restored backup. Signed numbers
-(STIR/SHAKEN) come next.
+withdrawal, dispute, and protection against a restored backup. **The check of signed numbers
+(STIR/SHAKEN) was verified against our own test authority, and not yet on a carrier's line.**
+
+## Install
+
+It needs Linux or another Unix, [Rust](https://rustup.rs/) 1.89 or later and a C compiler:
+
+```bash
+cargo install --locked consent-server consent-client
+```
+
+This installs the newest version on [crates.io](https://crates.io/crates/consent-server), and the page
+there describes that version. This page is about the code beside it, which can be newer: `cargo install
+--locked --git https://github.com/NormB/consent-server consent-server consent-client` installs that.
 
 ## Try it
 
-It needs Linux or another Unix, and a C compiler to build it. With
-`consent-server` and [`consent-client`](https://github.com/NormB/consent-server/blob/main/crates/consent-client/README.md)
+With `consent-server` and [`consent-client`](https://github.com/NormB/consent-server/blob/main/crates/consent-client/README.md)
 on the `PATH`, make a certificate, the database and a file of rules:
 
 ```sh
@@ -158,17 +169,17 @@ ok: 6 entries, 6 of them with their text, 3 signed records
 |---|---|---|
 | `version` | A number that you raise with each change. It is required | |
 | `about` | `participant`: whoever is on the line. `person`: somebody you knew before the call. It is required | |
-| `level` | 0 or 2: how surely it was them. Level 1 comes with the next version | 0 for a participant, 2 for a person |
+| `level` | 0, 1 or 2: how surely it was them. Level 1 needs [signed numbers](#signed-numbers) | 0 for a participant, 2 for a person |
 | `parties` | `all`, or `one` if the consent of one person is enough. A no of any other still counts. You choose which: the server does not guess the law | `all` |
 | `max_age_s` | For how many seconds a yes may be used, at most 900. 0: ask before each act | 60 for a participant, 0 for a person |
 | `refuse_same_number` | `true` refuses a confirmation by the telephone that is calling | `false` |
-| `allow_weak` | `true` lets a purpose about a person have level 0 | `false` |
+| `allow_weak` | `true` lets a purpose about a person have level 0 or 1 | `false` |
 
 A purpose that is not in the file is never allowed. There is no setting for the
 opposite. A name that is not in this table is refused.
 
-A purpose about a person at level 0 lets anybody agree for that person. So it has to
-say that this is meant, and is named each time:
+A purpose about a person at level 0 lets anybody agree for that person, and one at level 1
+whoever has their telephone. So it has to say that this is meant, and is named each time:
 
 ```sh
 cat > weak.toml <<'END'
@@ -225,6 +236,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/sessions/ID/parties` | `evidence` | Somebody joins. With `parties = "all"` the answer is no until they have agreed. With `"one"` it stays as it is |
 | `POST /v1/sessions/ID/parties/PLACE` | `evidence` | Something became known: `kind`, `taken_for`, `staff_login`, `child` |
 | `POST /v1/sessions/ID/evidence` | `evidence` | Somebody answered: `party`, `answers`, `by`, `at`, `prompt`, and if wanted `recipient`, `detail`, `scope`, `days` |
+| `POST /v1/sessions/ID/signed-number` | `evidence` | The `identity` headers of the call as they came, with `party`, `from`, `to`, `request`, `at` |
 | `POST /v1/sessions/ID/confirmations` | `evidence` | Asks a contact of the person: `party`, `items`, `link`. The answer has the code to speak |
 | `GET /v1/sessions/ID/confirmations/ID` | `evidence` | Whether the contact has confirmed |
 | `POST /v1/sessions/ID/end` | `evidence` | The call is over |
@@ -268,6 +280,125 @@ other file), had been on file for 7 days when the call began, and was confirmed 
 year. **The 7 days begin when the server gets the contact**, so after the first import nobody
 reaches level 2 for a week.
 
+## Signed numbers
+
+Telephone companies can sign the calling number of a call: STIR/SHAKEN
+([RFC 8224](https://www.rfc-editor.org/rfc/rfc8224.html),
+[RFC 8588](https://www.rfc-editor.org/rfc/rfc8588.html)). The server checks such a signature
+itself. The switchboard passes on the `Identity` header as it came. What it thinks of it counts for
+nothing.
+
+Level 1 needs attestation A, every check passed, and a number that is on the file of this person
+alone, for 7 days before the call. **It says that a telephone company vouches for the number.** It
+does not say who is on the telephone. So a rule about a person with level 1 needs `allow_weak`.
+
+**State: verified against our own test authority, not yet on a carrier's line.** Many carriers take
+the header out before a call leaves their network. Ask yours: "Do you pass the Identity header?"
+
+| Checked | A token is refused |
+|---|---|
+| Form | Unless it is one token of the type `shaken` with ES256, in its full form |
+| Numbers | For another calling or called number, and for a call that was forwarded: `request`, the number in the Request-URI, is not that in `to` |
+| Time | If it is more than 60 seconds from the time of the call, and if the call is reported more than 10 seconds later |
+| Address of the certificate | Unless it is https, a host that you named with `--stir-cert-host`, port 443 or 8443, and a public address. A redirect is not followed. A host without ML-KEM needs `--allow-classical-tls-to-cert-hosts`: standard error says when a certificate could not be fetched |
+| Certificate | Unless it is good now, is for telephone numbers (`TNAuthList`, RFC 8226), covers this one, has no limits on what it may sign, and leads to an authority on the trust list |
+| Taken back | If this certificate, or one that vouches for it, is on the list of those that were taken back |
+| Signature | If it does not fit |
+| Second use | If it comes in a second call. Then it counts in neither. So report a call that reaches you on two trunks as one session |
+
+The lists are not part of this program. You fetch them, about once a day, into the directory of
+`--stir-trust`. The server reads them again when a file has changed. If one is missing, wrong or too
+old, no number counts as signed.
+
+| File | Content | For the United States, on 23 December 2026 |
+|---|---|---|
+| `ca-list.json` | The signed list of authorities | `https://authenticate-api.iconectiv.com/api/v1/ca-list/20311209` |
+| `ca-list-signer.pem` | The certificates of whoever signed it | The address `x5u` in the first part of that list |
+| `revoked.crl` | The certificates that were taken back | `https://authenticate-api.iconectiv.com/download/v1/crl/20311209` |
+| `revoked-signer.pem` | The certificates of whoever signed that | The address "CA Issuers" in that list |
+| `administrator.pem` | The certificate of the policy administrator, which vouches for both signers | The last one in `ca-list-signer.pem` |
+
+`consent-server check-trust DIR` checks the files, and prints the SHA-256 of `administrator.pem`.
+Everything rests on this one certificate: compare it with one that you got another way.
+
+These signatures are ES256, which the standard fixes. They are classical, and not post-quantum. The
+answer names the algorithm, and without `--stir-trust` none is taken.
+
+### An emulation, for tests
+
+`stir-test` makes an authority of our own, a service provider, and tokens for calls. It is for
+trying out a switchboard without a carrier. **It says nothing about anybody**, so it cannot be taken
+for the real thing:
+
+- Its lists are loaded with `--stir-test-trust` only. `--stir-trust` refuses them, and
+  `--stir-test-trust` refuses all others.
+- Each start warns, and every answer and every record has `"test": true`.
+- A yes from such a server is none for a server that runs without the option, and none for
+  `consent-client` and its gate without `--allow-test`.
+
+```sh
+umask 077
+consent-server stir-test create --dir stir-test > /dev/null
+consent-server stir-test serve --dir stir-test > stir-test.log 2>&1 &
+echo $! > stir-test.pid
+consent-server init --data test-data --stop-log test-stop-log
+consent-server serve --data test-data --stop-log test-stop-log --listen 127.0.0.1:8447 \
+  --rules rules.toml --tokens tokens.toml --stir-test-trust stir-test \
+  --tls-cert tls/ml-dsa-cert.pem --tls-key tls/ml-dsa-key.pem \
+  --allow-stop-log-on-same-volume > test-server.log 2>&1 &
+echo $! > test-server.pid
+cat > switchboard <<'END'
+#!/bin/sh
+exec consent-client request --url https://localhost:8447 --ca tls/ca.pem --token-file switchboard.token "$@"
+END
+chmod +x switchboard
+until ./switchboard GET /health 2> /dev/null; do sleep 0.1; done
+```
+
+```text
+{"ready":true,"test":true}
+```
+
+Each case that a switchboard can meet, one call for each:
+
+```sh
+from=+12025550123 to=+12025550100
+token() { consent-server stir-test identity --dir stir-test --from "$from" --to "$to" "$@"; }
+call() { # what it is, then the Identity header if there is one
+  ./switchboard POST /v1/sessions '{"parties": [{"kind": "human"}]}' | sed 's/.*"session":"\([^"]*\)".*/\1/' > call
+  ./switchboard POST "/v1/sessions/$(cat call)/signed-number" '{"party": 0, "identity": ['"${2:+\"$2\"}"'],
+    "from": "'$from'", "to": "'$to'", "request": "'$to'", "at": "'"$(date -u +%FT%TZ)"'"}' > checked
+  echo "$1: $(grep -oE '"(attestation|reason)":"[^"]*"' checked)"
+}
+call "correct A" "$(token --attestation A)"
+call "correct B" "$(token --attestation B)"
+call "correct C" "$(token --attestation C)"
+call "unsigned" ""
+call "signed for another number" "$(from=+12025550199; token)"
+again=$(token)
+call "the first call with a token" "$again"
+call "the same token in a second call" "$again"
+call "an hour old" "$(token --case expired)"
+call "unknown authority" "$(token --case unknown-authority)"
+call "certificate taken back" "$(token --case revoked)"
+call "broken signature" "$(token --case broken-signature)"
+kill "$(cat test-server.pid)" "$(cat stir-test.pid)"
+```
+
+```text
+correct A: "attestation":"A"
+correct B: "attestation":"B"
+correct C: "attestation":"C"
+unsigned: "reason":"no-token"
+signed for another number: "reason":"other-number"
+the first call with a token: "attestation":"A"
+the same token in a second call: "reason":"replayed"
+an hour old: "reason":"stale"
+unknown authority: "reason":"unknown-authority"
+certificate taken back: "reason":"revoked"
+broken signature: "reason":"bad-signature"
+```
+
 ## Backups, and a restored database
 
 An old copy of a database brings back what was withdrawn. So each act that ends a yes is also
@@ -299,7 +430,8 @@ Somebody who restores both together to one old moment is not noticed.
 your customer system chose them, times and purposes. Give people ids that say nothing, and
 encrypt the disk.
 
-A classical certificate and its authority stay classical, and as far as we know no public
+The signatures of [signed numbers](#signed-numbers) are classical: the standard fixes that. A
+classical certificate and its authority stay classical, and as far as we know no public
 authority issues certificates with ML-DSA.
 
 | Exit status | Meaning |

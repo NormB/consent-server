@@ -10,17 +10,20 @@
 [[crates]]
 name = "consent"
 what = "Library"
-state = "building"
+state = "released"
+version = "0.1.0"
 text = "The model and the decision: who agreed, to what, until when, how surely it was them, and the answer with its reasons."
 
 [[crates]]
 name = "consent-client"
 what = "Client"
-state = "building"
+state = "released"
+version = "0.1.0"
 text = "A command and a library that ask, a yes that ends in time, and a gate that lets rtpengine record only while there is a yes."
 
 [[crates]]
 name = "consent-server"
 what = "Server"
-state = "building"
-text = "One program and one SQLite file: levels 0 and 2, withdrawal, dispute, signed records, and a stop log against restored backups."
+state = "released"
+version = "0.1.0"
+text = "One program and one SQLite file: levels 0 and 2 (and 1 with the next version), withdrawal, dispute, signed records, and a stop log against restored backups."

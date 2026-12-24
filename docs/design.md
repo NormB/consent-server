@@ -1,7 +1,7 @@
 # Design of consent-server
 
-State: 23 December 2026. **Version 0.1 is built**: levels 0 and 2, and one recorder. What is
-for 0.2 or later is a plan, and says so. This document says how it works and why. The exact
+State: 23 December 2026. **Version 0.2 is built**: levels 0, 1 and 2, and one recorder. What is
+for later is a plan, and says so. This document says how it works and why. The exact
 rules are in [spec.md](spec.md); where the two differ, the specification holds.
 
 How to read the claims: a linked statement about a standard or a law was read at that
@@ -166,7 +166,7 @@ needs level 2.
 | Level | Evidence | Shows | Does **not** show |
 |---|---|---|---|
 | **0 claimed** | The person said a name, or nothing | Somebody on this line said it | Who |
-| **1 number attested** (0.2, not built) | A valid STIR/SHAKEN signature with attestation **A**, and a personal number that was on this person's file **before** the call | A telephone company says that its customer may use this number | That the customer is on the phone |
+| **1 number attested** | A valid STIR/SHAKEN signature with attestation **A**, and a personal number that was on this person's file **before** the call | A telephone company says that its customer may use this number | That the customer is on the phone |
 | **2 contact confirmed** | A code spoken in this call comes back from a contact known **before** the call, together with a word from the message to it | Whoever holds John's contact was in touch with *this caller* and approved *this request* | That the caller is John. That John read it with care |
 | **3 identity checked** (later) | A login with a passkey, or a digital identity document, over the shown request | Control of an account or document bound to John | That he was free to choose |
 
@@ -397,7 +397,8 @@ readers have to ask the server. A claimed name is never written as the name of a
 
 ## 6. Checking a signed number
 
-This is level 1, and the step directly after the first version. The server checks the
+This is level 1. **It was verified against our own test authority, and not yet on a carrier's
+line.** The server checks the
 signature itself; others pass the raw header on. The checks follow
 [ATIS-1000074][atis74] (section 5.3.1) and [RFC 8224][rfc8224] (section 6.2).
 
@@ -407,9 +408,13 @@ signature itself; others pass the raw header on. The checks follow
 - Such a list is good for about a day. If it is too old and cannot be fetched, the result is
   "unknown", which is level 0.
 - The address of a certificate comes from outside, so it is fetched only over https, from a
-  public address, without redirects.
+  host that the operator named, at a public address, without redirects.
 - A token is good for 60 seconds around the arrival of the call (own choice). One that appears in
   a second call counts in neither.
+
+- For tests there is an emulation: an authority of our own, with test calls. It is loaded by an
+  option of its own, every answer and record is marked, and no yes of it counts for a server
+  without that option.
 
 These signatures are classical (ES256): the standard fixes that. They are not post-quantum.
 
@@ -490,7 +495,7 @@ something was written, not whether it was true.
 | Version | Content |
 |---|---|
 | **0.1**, built | The server with levels 0 and 2, messages through a program of the operator, withdrawal, dispute and the withdrawal reference, "who relied on it", journal and stop log, and one recorder that really stops |
-| **0.2**, directly after | Level 1: the check of signed numbers, with the lists for the United States and Canada |
+| **0.2**, built | Level 1: the check of signed numbers, with the lists of the United States, and an emulation for tests |
 | After that | Questions from vcon-server and sipnab; a page where people see and stop their consents; tools for AI agents that may ask and stop; level 3; representatives; a second server |
 
 No dates are promised. Shape: a library without network, files or clock (`consent`), one
