@@ -446,6 +446,47 @@ fn an_answer_says_from_when_on_everybody_had_agreed() {
     assert_eq!(since(NOW - 20, NOW - 50, NOW - 90), NOW - 20);
 }
 
+/// One yes is enough: who joins later does not have to agree, so nothing begins anew.
+#[test]
+fn where_one_is_enough_the_consent_counts_from_the_first_yes() {
+    let one = rules_with(|rule| rule.parties = Parties::One);
+    let yes = |number, party, seconds| {
+        let answer = Answer::Given {
+            detail: Detail::Full,
+            from: Time::from_unix(NOW - seconds),
+            until: Time::from_unix(NOW + DAY),
+        };
+        line(number, party, "record", answer)
+    };
+    let joined = |seconds| {
+        let mut party = somebody();
+        party.joined = Time::from_unix(NOW - seconds);
+        party
+    };
+    let since = |second: Party, records: &[Record]| {
+        let decision = ask(&one, "record", &call(vec![somebody(), second]), records);
+        let Decision::Yes(yes) = decision else { panic!("{decision:?}") };
+        NOW - yes.agreed_since.unix()
+    };
+    // The second one joins and says nothing, or agrees too.
+    assert_eq!(since(joined(20), &[yes(1, 0, 50)]), 50);
+    assert_eq!(since(joined(20), &[yes(1, 0, 50), yes(2, 1, 10)]), 50);
+    // Only the second one agrees, and not before being there.
+    assert_eq!(since(joined(20), &[yes(1, 1, 10)]), 10);
+    assert_eq!(since(joined(20), &[yes(1, 1, 50)]), 20);
+    // A no of anybody was a no for all, until a yes took its place.
+    let no = line(2, 1, "record", Answer::Refused);
+    assert_eq!(since(joined(55), &[yes(1, 0, 50), no.clone(), yes(3, 1, 10)]), 10);
+    // Also if that yes is not good for anything else: here it has ended.
+    let ended = Answer::Given {
+        detail: Detail::Full,
+        from: Time::from_unix(NOW - 10),
+        until: Time::from_unix(NOW - 5),
+    };
+    let ended = line(3, 1, "record", ended);
+    assert_eq!(since(joined(55), &[yes(1, 0, 50), no, ended]), 10);
+}
+
 // Several people.
 
 #[test]

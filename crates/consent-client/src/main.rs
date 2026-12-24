@@ -152,7 +152,7 @@ struct Gate {
     /// The recording-dir of rtpengine, on this machine. Its recording-method is pcap.
     #[arg(long, value_name = "DIR")]
     recording_dir: PathBuf,
-    /// Where recordings go of which everybody agreed to every packet.
+    /// Where recordings go, with only what the needed consent covers.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
     /// The purpose to ask for.

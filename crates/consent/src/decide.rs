@@ -127,7 +127,9 @@ pub struct Yes {
     pub rules: u64,
     /// For how many seconds after the question it may be used. 0: for one act.
     pub max_age_s: u64,
-    /// The moment from which everybody who is there now had agreed. Nothing
+    /// The moment from which the consent that the rule needs was there. With
+    /// [`Parties::All`] everybody who is there now had agreed. With
+    /// [`Parties::One`] somebody had, and nobody else has said no since. Nothing
     /// that was taken before it is covered.
     pub agreed_since: Time,
     /// The records that it rests on.
@@ -188,19 +190,27 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
     let mut agreed = Vec::new();
     let mut reasons = Vec::new();
     let mut max_age_s = rule.max_age_s;
-    let mut agreed_since = question.conversation.began;
+    let began = question.conversation.began;
+    // When the last of them agreed, or joined, and when the first one did.
+    let (mut last, mut first) = (began, None::<Time>);
+    // When the last no ended that a newer yes took the place of.
+    let mut last_no_ended = began;
     for (place, party) in parties.iter().enumerate() {
         if party.kind != PartyKind::Human {
             continue;
         }
-        agreed_since = agreed_since.max(party.joined);
+        last = last.max(party.joined);
         if party.stated_child {
             reasons.push(Reason { code: Code::StatedChild, party: Some(place) });
         }
-        match judge(rule, question, records, now, place, party) {
+        let judged = judge(rule, question, records, now, place, party);
+        last_no_ended = last_no_ended.max(judged.no_ended.unwrap_or(began));
+        match judged.answer {
             Ok(agreement) => {
                 max_age_s = max_age_s.min(agreement.left_s);
-                agreed_since = agreed_since.max(agreement.from);
+                last = last.max(agreement.from);
+                let from = agreement.from.max(party.joined);
+                first = Some(first.map_or(from, |first| first.min(from)));
                 agreed.push(agreement.basis);
             }
             Err(codes) => {
@@ -216,6 +226,10 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
     let enough = match rule.parties {
         Parties::All => reasons.is_empty(),
         Parties::One => !agreed.is_empty() && !stopped,
+    };
+    let agreed_since = match rule.parties {
+        Parties::All => last,
+        Parties::One => first.unwrap_or(last).max(last_no_ended),
     };
     if enough {
         Decision::Yes(Yes { rules: rules.version(), max_age_s, agreed_since, basis: agreed })
@@ -233,6 +247,20 @@ struct Agreement {
     left_s: u64,
 }
 
+/// What one party said.
+struct Judged {
+    /// Their yes, or every reason why there is none.
+    answer: Result<Agreement, Vec<Code>>,
+    /// They had said no before their last yes. From when on that yes holds.
+    no_ended: Option<Time>,
+}
+
+impl From<Code> for Judged {
+    fn from(code: Code) -> Self {
+        Self { answer: Err(vec![code]), no_ended: None }
+    }
+}
+
 /// Whether one party agrees, or every reason why not.
 fn judge(
     rule: &PurposeRule,
@@ -241,7 +269,7 @@ fn judge(
     now: Time,
     place: usize,
     party: &Party,
-) -> Result<Agreement, Vec<Code>> {
+) -> Judged {
     let person = party.link.as_ref().map(|link| &link.person);
     let strongest = |evidence| Evidence::strongest(evidence, rule.refuse_same_number);
     // How sure it is that this participant is that person.
@@ -258,7 +286,7 @@ fn judge(
     let mine = || records.iter().filter(|r| r.purpose == *question.purpose && about(r).is_some());
 
     if mine().any(|record| record.disputed && stops(record, question)) {
-        return Err(vec![Code::Disputed]);
+        return Code::Disputed.into();
     }
     let last_no = mine().filter(|r| !is_yes(r) && stops(r, question)).max_by_key(|r| r.number);
     // A line cannot agree for the person whose name was given on it. That
@@ -287,13 +315,11 @@ fn judge(
         .max_by_key(|(r, ..)| r.number);
 
     if let Some(no) = last_no.filter(|no| last_yes.is_none_or(|(yes, ..)| yes.number < no.number)) {
-        return Err(vec![match no.answer {
-            Answer::Withdrawn => Code::Withdrawn,
-            _ => Code::Refused,
-        }]);
+        let is_withdrawn = no.answer == Answer::Withdrawn;
+        return if is_withdrawn { Code::Withdrawn } else { Code::Refused }.into();
     }
     let Some((record, from, until)) = last_yes else {
-        return Err(vec![if rule.about == About::Person && person.is_none() {
+        let code = if rule.about == About::Person && person.is_none() {
             Code::NoPerson
         } else if covering().next().is_some() {
             Code::NotLinked
@@ -301,8 +327,10 @@ fn judge(
             Code::NotCovered
         } else {
             Code::NoRecord
-        }]);
+        };
+        return code.into();
     };
+    let no_ended = last_no.map(|_| from);
 
     let mut codes = Vec::new();
     let left_s = until.unix().saturating_sub(now.unix());
@@ -320,12 +348,13 @@ fn judge(
     if level < rule.level {
         codes.push(Code::LevelTooLow { has: level, needs: rule.level });
     }
-    if codes.is_empty() {
+    let answer = if codes.is_empty() {
         let basis = Basis { party: place, record: record.number, level, method: evidence.method() };
         Ok(Agreement { basis, from, left_s })
     } else {
         Err(codes)
-    }
+    };
+    Judged { answer, no_ended }
 }
 
 fn is_yes(record: &Record) -> bool {

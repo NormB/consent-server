@@ -29,7 +29,7 @@ pub struct Yes {
     pub decision: String,
     /// For how many seconds after the question it may be used. 0: for one act.
     pub max_age_s: u64,
-    /// The moment from which everybody who is there now had agreed, as in RFC 3339.
+    /// The moment from which the consent that the rule needs was there, as in RFC 3339.
     /// Nothing that was taken before it is covered.
     pub agreed_since: String,
     /// How far the server was.

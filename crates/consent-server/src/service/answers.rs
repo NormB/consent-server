@@ -274,7 +274,7 @@ impl Service {
         Ok(json!({}))
     }
 
-    /// When everybody who was there had agreed. Only what lies in these intervals may be
+    /// When the consent that the rule needs was there. Only what lies in these intervals may be
     /// kept of a recording.
     pub(crate) fn agreed(&self, id: &str, asked: &Intervals) -> Outcome {
         recipient(asked.recipient.as_deref())?;

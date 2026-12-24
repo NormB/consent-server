@@ -17,7 +17,9 @@ This page is not legal advice.
 ## What stays your responsibility
 
 - **Which law holds for you.** Rules differ from place to place, and more than one can hold for one
-  call. Some ask for the consent of one person in the call, others for that of all.
+  call. Some ask for the consent of one person in the call, others for that of all. **You choose, for
+  each purpose:** `parties = "all"` is the default, and `parties = "one"` is for places where one
+  person's consent is enough. The server does not guess the law.
   [Recording law by jurisdiction](https://vcon-server.com/docs/recording-law/) of vcon-server is a
   place to begin.
 - **Whether consent is the right ground.** It is one of several. Who has to record by law, for

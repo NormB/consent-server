@@ -49,7 +49,7 @@ consent-client gate --url https://consent.example:8445 --token-file recorder.tok
 - **Stop and start,** never pause. Each stretch is a file of its own. rtpengine writes over its
   own file when the same call is recorded again, so the gate takes it away first.
 - **A closed folder.** A stretch stays in `consent-gate/closed` below the recording directory until
-  the server has said in which intervals everybody present had agreed. Only the packets of these
+  the server has said in which intervals the consent that the rule needs was there. Only the packets of these
   intervals go to `--out`. The rest is deleted.
 
 **What remains:**
@@ -57,7 +57,7 @@ consent-client gate --url https://consent.example:8445 --token-file recorder.tok
 - If both processes are killed in the same moment, rtpengine records on until somebody stops it.
   The next start of the gate does that, and so does `gate --stop-only`: let the service manager run
   it after the gate has ended, with systemd as `ExecStopPost=`. Of what was written meanwhile,
-  only the packets of the intervals in which everybody had agreed leave the closed folder.
+  only the packets of these intervals leave the closed folder.
 - Between a no and the end of the recording lies up to about a second. These packets do not leave the
   closed folder either.
 - A dispute keeps a stretch in the closed folder until a member of staff has closed it.

@@ -4,7 +4,8 @@ template = "index.html"
 
 [extra]
 eyebrow = "Open source · Written in Rust · First version"
-lead = "consent-server answers one question for the programs that handle your calls. It says yes only if everybody who has to agree has agreed, it was checked well enough who they are, and nobody has taken it back. If it does not know, the answer is no."
+lead = "consent-server answers one question for the programs that handle your calls. It says yes only if enough of the people in the call have agreed: all of them, or just one where the law asks for no more and you have set it so. It must also have been checked well enough who they are, and nobody may have said no or taken it back. If it does not know, the answer is no."
+parties = 'How many have to agree is a setting for each purpose. `parties = "all"` is the default. `parties = "one"` is for places where the consent of one person is enough. You choose: the server does not guess the law.'
 state_title = "The first version is built."
 state = "It is new, and nobody outside the project has reviewed it. [Status](@/docs/status.md) says what works and what does not, and the [rules](@/docs/spec.md) name their tests."
 
@@ -15,7 +16,7 @@ notice = "It says that consent of the quality you asked for is on file. Which co
 question_intro = "A program asks before it records, and asks again while it records. It asks before it shares, trains on or keeps a conversation. The answer is yes or no, with an age limit, and never “probably”."
 yes_if = [
   "The operator has a **rule** for this use.",
-  "**Everybody** in the conversation is known to be a person or a program, and each person has agreed.",
+  "**Everybody** in the conversation is known to be a person or a program, and **enough** of the people have agreed: all of them, or one if you have set it so.",
   "The yes covers **this** conversation, this much of it and this recipient, and has not ended.",
   "The evidence reaches the **level** that the rule asks for.",
   "Nobody has said **no**, taken a yes back, or said “that was not me”.",

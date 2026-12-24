@@ -159,7 +159,7 @@ enum RightName {
     Reply,
     /// Asks "may I?".
     Ask,
-    /// Sees which calls a gate is to record, and when everybody had agreed.
+    /// Sees which calls a gate is to record, and when the needed consent was there.
     Record,
     /// Withdraws and disputes.
     Stop,

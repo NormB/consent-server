@@ -174,7 +174,7 @@ impl Service {
         })
     }
 
-    /// Somebody joins. From this moment on the answer is no until they have agreed.
+    /// Somebody joins. If everybody has to agree, the answer is no until they have.
     pub(crate) fn join(&self, id: &str, new: &NewParty) -> Outcome {
         let mut store = self.store();
         let session = store.session(id)?;
