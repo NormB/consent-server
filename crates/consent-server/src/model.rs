@@ -280,6 +280,9 @@ pub(crate) enum Act {
     Erase {
         person: String,
         keep: bool,
+        /// The numbers of the acts that named the person, and are blank now. A blank one
+        /// that no erasure lists was removed by somebody else.
+        blanks: Vec<u64>,
     },
     ContactAdded {
         id: String,

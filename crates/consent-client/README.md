@@ -32,7 +32,7 @@ goes through a call step by step.
 ## The gate for rtpengine
 
 rtpengine records with its method `pcap` into a directory of the same machine. The switchboard
-does **not** start the recording. It names the gate when it tells the server of a call:
+does **not** start the recording. The token of the gate needs the rights `ask` and `record`. It names the gate when it tells the server of a call:
 `"recorder": "relay-1"`, with the Call-IDs of SIP.
 
 ```text

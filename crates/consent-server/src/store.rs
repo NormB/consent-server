@@ -287,9 +287,34 @@ enum Finding {
     Unclear(String),
 }
 
+/// The act in a line. `None` if it is blank.
+fn read_act(keys: &StoreKeys, line: &Line) -> Result<Option<Act>, Error> {
+    let Some(act) = &line.act else { return Ok(None) };
+    let text = unseal(&keys.fields, "stop", act)?;
+    let act = serde_json::from_slice(&text);
+    act.map(Some).map_err(|_| Error::new("an act of the stop log cannot be read"))
+}
+
+/// Whether an erasure says of each blank line that it blanked it. Without that somebody
+/// else could take a withdrawal out of the file, and the chain would still hold.
+fn blanks_are_listed(keys: &StoreKeys, lines: &[Line]) -> Result<bool, Error> {
+    let mut blank: Vec<_> =
+        lines.iter().filter(|line| line.act.is_none()).map(|line| line.number).collect();
+    if blank.is_empty() {
+        return Ok(true);
+    }
+    for line in lines {
+        if let Some(Act::Erase { blanks, .. }) = read_act(keys, line)? {
+            blank.retain(|number| !blanks.contains(number));
+        }
+    }
+    Ok(blank.is_empty())
+}
+
 /// Compares, and changes nothing.
 fn examine(
     db: &Connection,
+    keys: &StoreKeys,
     key: &PublicKey,
     head: &Head,
     found: stop_log::Found,
@@ -299,6 +324,9 @@ fn examine(
         Ok::<_, Error>(db.query_row(sql, [epoch], |_| Ok(())).optional()?.is_some())
     };
     let unclear = |why: &str| Ok(Finding::Unclear(why.to_owned()));
+    if !blanks_are_listed(keys, &found.lines)? {
+        return unclear("an act was taken out of the stop log, and no erasure did it");
+    }
     let mut restored = false;
     let mut marks = vec![(found.mark, None)];
     if let Some(signed) = &found.checkpoint {
@@ -371,8 +399,9 @@ pub fn verify(data: &Path, stop_log: Option<&Path>, key: Option<&Path>) -> Resul
     let head = read_head(&db)?;
     let verified = verify_journal(&db, &key, &head)?;
     if let Some(stop_log) = stop_log {
-        let (_log, found) = StopLog::open(stop_log, &store_keys(data)?.stops)?;
-        match examine(&db, &key, &head, found.map_err(Error::new)?)? {
+        let keys = store_keys(data)?;
+        let (_log, found) = StopLog::open(stop_log, &keys.stops)?;
+        match examine(&db, &keys, &key, &head, found.map_err(Error::new)?)? {
             Finding::Fits(_) => {}
             Finding::Behind(missing) => {
                 return Err(Error::new(format!(
@@ -413,7 +442,7 @@ impl Store {
 
     /// The comparison at a start. The inner error is why the server stays closed.
     fn compare(&mut self, found: stop_log::Found, now: u64) -> Result<Result<(), String>, Error> {
-        match examine(&self.db, self.signer.public(), &self.head, found)? {
+        match examine(&self.db, &self.keys, self.signer.public(), &self.head, found)? {
             Finding::Fits(false) => {}
             Finding::Fits(true) => drop(self.copy_stops()),
             Finding::Unclear(why) => return Ok(Err(why)),
@@ -425,13 +454,8 @@ impl Store {
 
     /// Does the acts again that the database lacks.
     fn catch_up(&mut self, missing: &[Line], now: u64) -> Result<(), Error> {
-        let read = |line: &Line| {
-            let Some(act) = &line.act else { return Ok(None) };
-            let text = unseal(&self.keys.fields, "stop", act)?;
-            let act = serde_json::from_slice(&text);
-            act.map(Some).map_err(|_| Error::new("an act of the stop log cannot be read"))
-        };
-        let acts: Vec<Option<Act>> = missing.iter().map(read).collect::<Result<_, Error>>()?;
+        let acts = missing.iter().map(|line| read_act(&self.keys, line));
+        let acts = acts.collect::<Result<Vec<_>, Error>>()?;
         self.change_at(now, |change| {
             for (act, line) in acts.iter().zip(missing) {
                 change.add_stop(line)?;
@@ -575,6 +599,17 @@ impl Store {
             Ok(())
         };
         copy(self).inspect_err(|error| eprintln!("consent-server: {error}")).is_ok()
+    }
+
+    /// The numbers of the acts that name a person.
+    pub(crate) fn acts_naming(&self, person: &str) -> Result<Vec<u64>, Error> {
+        let mut found = Vec::new();
+        for line in read_lines(&self.db, "WHERE act IS NOT NULL")? {
+            if read_act(&self.keys, &line)?.is_some_and(|act| act.names(person)) {
+                found.push(line.number);
+            }
+        }
+        Ok(found)
     }
 
     /// Removes from the stop log what an erasure has blanked here. If it cannot, it is
@@ -1010,13 +1045,16 @@ impl Change<'_> {
                 self.event("delete", &json!({}))?;
                 self.touch(Some(session), None)
             }
-            Act::Erase { person, keep } => {
-                let sql = "SELECT id FROM person UNION SELECT person FROM contact";
+            Act::Erase { person, keep, blanks } => {
+                self.blank_stops(blanks)?;
+                let sql = "SELECT id FROM person UNION SELECT person FROM contact
+                    UNION SELECT person FROM party UNION SELECT person FROM record";
                 let mut statement = self.db.prepare(sql)?;
-                let ids = statement.query_map([], |row| row.get::<_, String>(0))?;
+                let ids = statement.query_map([], |row| row.get::<_, Option<String>>(0))?;
                 let ids = ids.collect::<Result<Vec<_>, _>>()?;
                 drop(statement);
-                match ids.iter().find(|id| person_code(self.keys, id) == *person) {
+                let mut ids = ids.iter().flatten();
+                match ids.find(|id| person_code(self.keys, id) == *person) {
                     Some(id) => self.erase(id, *keep),
                     None => Ok(()),
                 }
@@ -1171,22 +1209,14 @@ impl Change<'_> {
         ] {
             self.db.execute(sql, [person])?;
         }
-        self.blank_stops(person)?;
         self.event("erased", &json!({}))?;
         Ok(())
     }
 
-    /// Removes the text of the acts that name a person. Their place in the chain stays.
-    fn blank_stops(&self, person: &str) -> Result<(), Refusal> {
-        for line in read_lines(&self.db, "WHERE act IS NOT NULL")? {
-            let Some(act) = &line.act else { continue };
-            let text = unseal(&self.keys.fields, "stop", act)?;
-            let act: Act =
-                serde_json::from_slice(&text).map_err(|error| Error::new(error.to_string()))?;
-            if act.names(person) {
-                self.db.execute("UPDATE stop SET act = NULL WHERE number = ?1", [line.number])?;
-            }
-        }
+    /// Removes the text of the acts that named a person. Their place in the chain stays.
+    fn blank_stops(&self, numbers: &[u64]) -> Result<(), Refusal> {
+        let sql = "UPDATE stop SET act = NULL WHERE number IN (SELECT value FROM json_each(?1))";
+        self.db.execute(sql, [json!(numbers).to_string()])?;
         self.db.execute("UPDATE head SET rewrite = 1", [])?;
         Ok(())
     }
@@ -1289,7 +1319,9 @@ mod tests {
         };
         copy(&data, &place.join("backup"));
 
-        let act = Act::Erase { person: person_code(&store.keys, &john), keep: false };
+        let blanks = store.acts_naming(&john).expect("the acts");
+        assert_eq!(blanks.len(), johns.len());
+        let act = Act::Erase { person: person_code(&store.keys, &john), keep: false, blanks };
         store.stop(2000, &[act], |_| Ok(())).expect("done");
         assert!(store.rewrite_stops());
         drop(store);
@@ -1320,6 +1352,18 @@ mod tests {
         assert_eq!(store.closed, None);
         drop(store);
         check("after a restore");
+        // Somebody without a key blanks an act of Jane: the chain holds, and no erasure
+        // says so.
+        let path = stops.join("stops.log");
+        let text = std::fs::read_to_string(&path).expect("the stop log");
+        let line = text.lines().nth(johns.len() + 1).expect("an act of Jane");
+        let mut parts: Vec<_> = line.split(' ').collect();
+        assert!(parts[1].len() > 1, "it is not blank yet");
+        parts[1] = "-";
+        std::fs::write(&path, text.replace(line, &parts.join(" "))).expect("written");
+        let store = Store::open(&data, &stops, 4000).expect("a store");
+        assert!(store.closed.as_ref().is_some_and(|why| why.contains("no erasure")));
+        drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
     }
 

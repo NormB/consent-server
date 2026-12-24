@@ -147,7 +147,8 @@ decision that got a no before.
 | SRV-123 | It MUST sign each record with ML-DSA (FIPS 204), with the names of RFC 9964. If a record in its database does not fit its signature or its conversation, the answer MUST NOT be yes. | `a_changed_database_gives_no_yes_and_verify_names_the_entry` |
 | SRV-124 | An erasure MUST remove what links a record to the person. The journal MUST still verify, and an entry that is kept MUST still open. | `an_erased_person_is_gone_and_a_kept_entry_still_opens` |
 | SRV-125 | Changed rules MUST have a higher version, and each decision names it. | `changed_rules_need_a_higher_version` |
-| SRV-137 | After an erasure no act of the stop log MUST name the person, neither in the database nor in the second file. Its chain MUST still hold. | `an_erased_person_is_in_no_act_any_more` |
+| SRV-137 | After an erasure no act of the stop log MUST name the person, neither in the database nor in the second file. Its chain MUST still hold, and an act that is blank without an erasure MUST close the server. | `an_erased_person_is_in_no_act_any_more` |
+| SRV-141 | An erasure MUST NOT bring back a yes that the person had taken back, also not after a restore. | `an_erasure_brings_no_withdrawn_yes_back` |
 | SRV-138 | A request that is refused MUST NOT write to the stop log, and MUST NOT close the server. | `a_report_that_is_refused_closes_nothing` |
 | SRV-139 | A token that only asks MUST NOT list the calls of others. | `nobody_who_only_asks_can_close_the_server_or_list_the_calls` |
 | SRV-140 | A check of the journal MUST change nothing, and MUST need no secret. | `a_check_of_the_journal_changes_nothing_and_needs_no_private_key` |

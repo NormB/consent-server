@@ -12,8 +12,8 @@ use crate::clock::from_text;
 use crate::crypto::{random, random_name, seal, unseal};
 use crate::error::Refusal;
 use crate::messages::Message;
-use crate::model::{Act, ChannelWord, ContactKind, Proof, from_word, word};
-use crate::store::{person_code, person_key};
+use crate::model::{About, Act, ChannelWord, ContactKind, Proof, from_word, word};
+use crate::store::{Filed, Store, is_yes, person_code, person_key};
 
 const MAX_CONTACTS: usize = 16;
 
@@ -234,10 +234,67 @@ impl Service {
                 });
             }
         }
-        acts.push(Act::Erase { person: person_code(&store.keys, id), keep });
+        acts.extend(stops_of_lines(&store, id, self.clock.now())?);
+        let blanks = store.acts_naming(id)?;
+        acts.push(Act::Erase { person: person_code(&store.keys, id), keep, blanks });
         let ((), copied) = store.stop(self.clock.now(), &acts, |_| Ok(()))?;
         let copied = store.rewrite_stops() && copied;
         store.truncate()?;
         Ok(json!({"second_copy": copied}))
     }
+}
+
+/// What a person took back also stopped the lines that were taken for them, whatever those
+/// had agreed to themselves. The records about the person go with an erasure, so each such
+/// line gets a no of its own. It names nobody. Otherwise "stop, and then delete me" would
+/// end in a yes.
+fn stops_of_lines(store: &Store, person: &str, now: u64) -> Result<Vec<Act>, Refusal> {
+    let sql = "SELECT session, place FROM party WHERE person = ?1 ORDER BY session, place";
+    let mut statement = store.db().prepare(sql)?;
+    let lines = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let lines: Vec<(String, usize)> = lines.collect::<Result<_, _>>()?;
+    let mut acts = Vec::new();
+    for (id, party) in lines {
+        let session = store.session(&id)?;
+        let records = store.records(&session, None)?;
+        let of_line = About::Participant { session: id.clone(), party };
+        // The newest yes of the line for each use and recipient.
+        let is_newest = |yes: &&Filed| {
+            !records.iter().any(|one| {
+                one.seq > yes.seq
+                    && one.about == of_line
+                    && is_yes(one.body.answer)
+                    && one.body.purpose == yes.body.purpose
+                    && one.body.recipient == yes.body.recipient
+            })
+        };
+        let yeses = records
+            .iter()
+            .filter(|one| one.about == of_line && is_yes(one.body.answer))
+            .filter(is_newest);
+        for yes in yeses {
+            // As the library judges it: in doubt a no reaches the yes.
+            let reaches = |no: &&Filed| {
+                let recipients = (&no.body.recipient, &yes.body.recipient);
+                no.seq > yes.seq
+                    && !is_yes(no.body.answer)
+                    && no.about.person() == Some(person)
+                    && no.about.session().is_none_or(|session| session == id)
+                    && no.body.purpose == yes.body.purpose
+                    && !matches!(recipients, (Some(one), Some(other)) if one != other)
+            };
+            let Some(no) = records.iter().rfind(reaches) else { continue };
+            acts.push(Act::No {
+                handle: random_name("rec_")?,
+                time: now.max(store.head.time),
+                about: of_line.clone(),
+                purpose: yes.body.purpose.clone(),
+                recipient: yes.body.recipient.clone(),
+                answer: no.body.answer,
+                prompt: None,
+                by: "erasure".to_owned(),
+            });
+        }
+    }
+    Ok(acts)
 }

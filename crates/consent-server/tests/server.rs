@@ -921,6 +921,43 @@ fn a_dispute_of_an_erased_person_still_holds_for_the_line() {
     assert_eq!(known, Err((404, "unknown-person".to_owned())));
 }
 
+/// "Stop", and then "delete me": that must not end in a yes.
+#[test]
+fn an_erasure_brings_no_withdrawn_yes_back() {
+    let mut server = Server::start("erase-stop");
+    server.john_is_known();
+    let agree = |server: &Server| {
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.press(&call, 0, &yes()).expect("filed");
+        call
+    };
+    let first = agree(&server);
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    let other = server.call(Some(JOHN), JANES_NUMBER);
+    let stop = json!({"session": other, "party": 0});
+    server.post("website", "/v1/withdrawals", &stop).expect("done");
+    assert_eq!(server.why(&first, "record"), ["withdrawn"], "it reaches all calls in his name");
+    // He agrees again in a later call. That yes was not taken back.
+    let later = agree(&server);
+    assert!(server.is_yes(&later, "record"));
+
+    let path = format!("/v1/people/{JOHN}");
+    server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
+    let check = |server: &Server| {
+        assert_eq!(server.why(&first, "record"), ["withdrawn"]);
+        let known = server.send("customers", "DELETE", &path, &Value::Null);
+        assert_eq!(known, Err((404, "unknown-person".to_owned())));
+    };
+    check(&server);
+    assert!(server.is_yes(&later, "record"));
+    server.restart(|_| ());
+    check(&server);
+    server.restart(|files| files.restore(&backup));
+    check(&server);
+}
+
 fn signed_records(server: &Server) -> usize {
     let journal = server.get("staff", "/v1/journal");
     let entries = journal["entries"].as_array().expect("a list").iter();
