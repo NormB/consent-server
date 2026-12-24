@@ -13,7 +13,7 @@ use crate::crypto::{random, random_name, seal, unseal};
 use crate::error::Refusal;
 use crate::messages::Message;
 use crate::model::{Act, ChannelWord, ContactKind, Proof, from_word, word};
-use crate::store::person_key;
+use crate::store::{person_code, person_key};
 
 const MAX_CONTACTS: usize = 16;
 
@@ -206,8 +206,37 @@ impl Service {
     pub(crate) fn erase(&self, id: &str, keep: bool) -> Outcome {
         let mut store = self.store();
         person_key(store.db(), &store.keys, id)?;
-        let act = Act::Erase { person: id.to_owned(), keep };
-        let ((), copied) = store.stop(self.clock.now(), &[act], |_| Ok(()))?;
+        // A dispute that is open still holds for the lines that were taken for them. The
+        // act that opened it names the person and goes, so another one says the same.
+        let mut acts = Vec::new();
+        {
+            let sql = "SELECT DISTINCT x.id, x.time, r.session, r.party FROM dispute x
+                JOIN disputed d ON d.dispute = x.id JOIN record r ON r.seq = d.record
+                WHERE x.person = ?1 AND x.closed IS NULL AND r.person IS NULL ORDER BY x.id";
+            let mut statement = store.db().prepare(sql)?;
+            let mut rows = statement.query([id])?;
+            while let Some(row) = rows.next()? {
+                let (dispute, line): (String, _) = (row.get(0)?, (row.get(2)?, row.get(3)?));
+                if let Some(Act::Dispute { id, lines, .. }) = acts.last_mut()
+                    && *id == dispute
+                {
+                    lines.push(line);
+                    continue;
+                }
+                acts.push(Act::Dispute {
+                    id: dispute,
+                    time: row.get(1)?,
+                    person: None,
+                    session: None,
+                    party: 0,
+                    refused: Vec::new(),
+                    lines: vec![line],
+                });
+            }
+        }
+        acts.push(Act::Erase { person: person_code(&store.keys, id), keep });
+        let ((), copied) = store.stop(self.clock.now(), &acts, |_| Ok(()))?;
+        let copied = store.rewrite_stops() && copied;
         store.truncate()?;
         Ok(json!({"second_copy": copied}))
     }

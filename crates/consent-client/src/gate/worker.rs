@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::ng::Rtpengine;
-use super::stretch::{Handed, Places, Stretch};
+use super::stretch::{Handed, Places, Started, Stretch};
 use super::{BEAT, Options, log};
 
 /// Between two looks at which calls there are.
@@ -58,6 +58,11 @@ struct Worker {
     stopping: Mutex<Vec<Stretch>>,
     /// For calls that are not recorded: at which change it was asked, and when.
     asked: Mutex<BTreeMap<String, (u64, Duration)>>,
+}
+
+/// Tells the supervisor that this process is well.
+fn beat() {
+    let _ = io::stdout().write_all(b".").and_then(|()| io::stdout().flush());
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -114,17 +119,21 @@ impl Worker {
                     }
                 }
             }
-            let stopping = std::mem::take(&mut *lock(&self.stopping));
+            // They stay in the list until rtpengine has said so: nothing new begins for
+            // their calls before.
+            let stopping = lock(&self.stopping).clone();
             for stretch in stopping {
-                if let Err(error) = self.places.stop(&self.rtpengine, stretch.clone()) {
-                    log(&error);
-                    lock(&self.stopping).push(stretch);
+                match self.places.stop(&self.rtpengine, stretch.clone()) {
+                    Ok(_) => lock(&self.stopping).retain(|one| one.id != stretch.id),
+                    Err(error) => log(&error),
                 }
+                // Each one can take a while, and there can be many.
+                beat();
             }
             if is_end {
                 return;
             }
-            let _ = io::stdout().write_all(b".").and_then(|()| io::stdout().flush());
+            beat();
             thread::sleep(BEAT);
         }
     }
@@ -191,6 +200,9 @@ impl Worker {
     }
 
     fn is_due(&self, recording: &Recording, now: Duration) -> bool {
+        if lock(&self.stopping).iter().any(|stretch| stretch.session == recording.session) {
+            return false;
+        }
         if let Some(one) = lock(&self.active).get(&recording.session) {
             return one.changed != recording.changed || one.yes.left(now) < one.max_age / 2;
         }
@@ -227,6 +239,14 @@ impl Worker {
     /// Asks for a call that is not recorded, and records it if the answer is yes.
     fn begin(&self, recording: &Recording) {
         let session = &recording.session;
+        // Each yes is an entry in the journal of the server, so none is asked for that
+        // could not be used.
+        let has = |id: &String| self.rtpengine.has(id).unwrap_or(false);
+        let calls: Vec<_> = recording.call_ids.iter().filter(|id| has(id)).collect();
+        if calls.is_empty() {
+            lock(&self.asked).insert(session.clone(), (recording.changed, boot_time()));
+            return;
+        }
         let used_by = format!("gate/{}", self.options.recorder);
         let question = Question::new(&self.options.purpose, session, &used_by);
         let asked = self.client.ask(&question);
@@ -238,6 +258,7 @@ impl Worker {
             return;
         };
         if given.max_age_s < SHORTEST_S {
+            let _ = self.client.end(&given.decision);
             return log(&format!(
                 "{session}: not recorded: the rule for {} has max_age_s = {}, and a recording \
                  needs {SHORTEST_S} or more",
@@ -248,14 +269,15 @@ impl Worker {
         let decision = given.decision.clone();
         let Some(mut yes) = HeldYes::new(&Answer::Yes(given), sent) else { return };
         let mut stretches = Vec::new();
-        for call_id in &recording.call_ids {
+        for call_id in calls {
             // Right before the act.
             if !yes.may_use(boot_time()) {
                 break;
             }
             match self.places.start(&self.rtpengine, session, call_id) {
-                Ok(Some(stretch)) => stretches.push(stretch),
-                Ok(None) => {}
+                Ok(Started::Yes(stretch)) => stretches.push(stretch),
+                Ok(Started::No) => {}
+                Ok(Started::Unsure(stretch)) => lock(&self.stopping).push(stretch),
                 Err(error) => log(&format!("{session}: {error}")),
             }
         }

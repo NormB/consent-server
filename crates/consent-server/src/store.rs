@@ -36,7 +36,9 @@ const TABLES: &str = "
         only INTEGER PRIMARY KEY CHECK (only = 1),
         epoch TEXT NOT NULL, seq INTEGER NOT NULL, chain BLOB NOT NULL, time INTEGER NOT NULL,
         stops INTEGER NOT NULL, stop_mac BLOB NOT NULL,
-        rules INTEGER, rules_hash BLOB
+        rules INTEGER, rules_hash BLOB,
+        -- An erasure has blanked acts that the stop log still has.
+        rewrite INTEGER NOT NULL DEFAULT 0
     ) STRICT;
     CREATE TABLE epoch (id TEXT PRIMARY KEY, since INTEGER NOT NULL) STRICT;
     -- The journal. An erasure removes salt, body and signed; the code stays.
@@ -45,7 +47,7 @@ const TABLES: &str = "
         salt BLOB, body TEXT, signed TEXT, code BLOB NOT NULL, chain BLOB NOT NULL
     ) STRICT;
     CREATE TABLE stop (
-        number INTEGER PRIMARY KEY, act BLOB NOT NULL, mac BLOB NOT NULL,
+        number INTEGER PRIMARY KEY, act BLOB, hash BLOB NOT NULL, mac BLOB NOT NULL,
         copied INTEGER NOT NULL
     ) STRICT;
     -- Below this line are the working tables.
@@ -243,37 +245,161 @@ pub(crate) struct Change<'a> {
     pub(crate) now: u64,
 }
 
+/// The secret of the store.
+fn store_keys(data: &Path) -> Result<StoreKeys, Error> {
+    let path = data.join(STORE_KEY);
+    let secret = from_base64url(files::read_private(&path)?.trim());
+    let secret = secret.and_then(|bytes| bytes.try_into().ok());
+    let secret =
+        secret.ok_or_else(|| Error::new(format!("{}: this is no store key", path.display())))?;
+    Ok(StoreKeys::new(&secret))
+}
+
+fn check_format(db: &Connection) -> Result<(), Error> {
+    let number = |name| db.pragma_query_value(None, name, |row| row.get::<_, i32>(0));
+    if number("application_id")? != APPLICATION_ID || number("user_version")? != FORMAT {
+        return Err(Error::new("the database is not one of this version of consent-server"));
+    }
+    Ok(())
+}
+
+fn read_head(db: &Connection) -> Result<Head, Error> {
+    let sql = "SELECT epoch, seq, chain, time, stops, stop_mac FROM head";
+    Ok(db.query_row(sql, [], |row| {
+        Ok(Head {
+            epoch: row.get(0)?,
+            seq: row.get(1)?,
+            chain: row.get(2)?,
+            time: row.get(3)?,
+            stops: row.get(4)?,
+            stop_mac: row.get(5)?,
+        })
+    })?)
+}
+
+/// How a database and the files beside it fit together.
+enum Finding {
+    /// They do. With `true` the stop log lacks acts that it could not take earlier.
+    Fits(bool),
+    /// The database lacks these acts, or is an older copy.
+    Behind(Vec<Line>),
+    /// Nobody can tell.
+    Unclear(String),
+}
+
+/// Compares, and changes nothing.
+fn examine(
+    db: &Connection,
+    key: &PublicKey,
+    head: &Head,
+    found: stop_log::Found,
+) -> Result<Finding, Error> {
+    let known = |epoch: &str| {
+        let sql = "SELECT 1 FROM epoch WHERE id = ?1";
+        Ok::<_, Error>(db.query_row(sql, [epoch], |_| Ok(())).optional()?.is_some())
+    };
+    let unclear = |why: &str| Ok(Finding::Unclear(why.to_owned()));
+    let mut restored = false;
+    let mut marks = vec![(found.mark, None)];
+    if let Some(signed) = &found.checkpoint {
+        let Some(text) = key.open(CHECKPOINT, signed) else {
+            return unclear("the last checkpoint is not signed by this server");
+        };
+        let parts = || {
+            let value: Value = serde_json::from_str(&text).ok()?;
+            let mark =
+                Mark { epoch: value["epoch"].as_str()?.to_owned(), seq: value["seq"].as_u64()? };
+            Some((mark, from_base64url(value["chain"].as_str()?)))
+        };
+        let Some((mark, chain)) = parts() else {
+            return unclear("the last checkpoint cannot be read");
+        };
+        marks.push((mark, chain));
+    }
+    for (mark, chain) in marks {
+        if !known(&mark.epoch)? || (mark.epoch == head.epoch && mark.seq > head.seq) {
+            // It comes from a time after the copy that this database is.
+            restored = true;
+        } else if let Some(chain) = chain {
+            let sql = "SELECT chain FROM event WHERE seq = ?1";
+            let ours = db.query_row(sql, [mark.seq], |row| row.get::<_, Vec<u8>>(0));
+            if mark.seq > 0 && ours.optional()? != Some(chain) {
+                return unclear("the journal is not the one of the last checkpoint");
+            }
+        }
+    }
+
+    let count = found.lines.len() as u64;
+    let common = count.min(head.stops);
+    if common > 0 {
+        let sql = "SELECT mac FROM stop WHERE number = ?1";
+        let ours: Vec<u8> = db.query_row(sql, [common], |row| row.get(0))?;
+        let theirs = usize::try_from(common).ok().and_then(|n| found.lines.get(n - 1));
+        if theirs.is_none_or(|line| line.mac[..] != ours) {
+            return unclear("the stop log is not the one of this database");
+        }
+    }
+    if count < head.stops {
+        let sql = "SELECT count(*) FROM stop WHERE number > ?1 AND copied";
+        let lost: u64 = db.query_row(sql, [count], |row| row.get(0))?;
+        if lost > 0 {
+            return unclear(&format!("the stop log lacks {lost} acts that it once had"));
+        }
+    }
+    let missing: Vec<_> = found.lines.into_iter().filter(|line| line.number > head.stops).collect();
+    Ok(if restored || !missing.is_empty() {
+        Finding::Behind(missing)
+    } else {
+        Finding::Fits(count < head.stops)
+    })
+}
+
+/// Checks a journal, and the stop log if its directory is given. It changes nothing. The
+/// key is the public one in the file `key`, or the one beside the database.
+///
+/// # Errors
+///
+/// The first thing that is wrong.
+pub fn verify(data: &Path, stop_log: Option<&Path>, key: Option<&Path>) -> Result<Verified, Error> {
+    let _lock = files::lock(data)?;
+    let path = key.map_or_else(|| data.join(PUBLIC_KEY_FILE), Path::to_owned);
+    let key = PublicKey::from_pem(&files::read(&path)?)
+        .ok_or_else(|| Error::new(format!("{}: this is no key for ML-DSA", path.display())))?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(data.join(DATABASE), flags)?;
+    check_format(&db)?;
+    let head = read_head(&db)?;
+    let verified = verify_journal(&db, &key, &head)?;
+    if let Some(stop_log) = stop_log {
+        let (_log, found) = StopLog::open(stop_log, &store_keys(data)?.stops)?;
+        match examine(&db, &key, &head, found.map_err(Error::new)?)? {
+            Finding::Fits(_) => {}
+            Finding::Behind(missing) => {
+                return Err(Error::new(format!(
+                    "the database is behind the stop log or the last mark: the next start does {} \
+                     acts again and begins a new epoch",
+                    missing.len()
+                )));
+            }
+            Finding::Unclear(why) => return Err(Error::new(why)),
+        }
+    }
+    Ok(verified)
+}
+
 impl Store {
     /// Opens the database and compares it with the stop log, the last checkpoint and
     /// the mark. What it lacks is replayed. What is unclear closes it.
     pub(crate) fn open(data: &Path, stop_log: &Path, now: u64) -> Result<Self, Error> {
         let lock = files::lock(data)?;
-        let path = data.join(STORE_KEY);
-        let secret = from_base64url(files::read_private(&path)?.trim());
-        let secret = secret.and_then(|bytes| bytes.try_into().ok());
-        let secret = secret
-            .ok_or_else(|| Error::new(format!("{}: this is no store key", path.display())))?;
-        let keys = StoreKeys::new(&secret);
+        let keys = store_keys(data)?;
         let path = data.join(SIGNING_KEY);
         let signer = Signer::from_pem(&files::read_private(&path)?)
             .map_err(|error| Error::new(format!("{}: {error}", path.display())))?;
 
         let db = connect(&data.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let number = |name| db.pragma_query_value(None, name, |row| row.get::<_, i32>(0));
-        if number("application_id")? != APPLICATION_ID || number("user_version")? != FORMAT {
-            return Err(Error::new("the database is not one of this version of consent-server"));
-        }
-        let sql = "SELECT epoch, seq, chain, time, stops, stop_mac FROM head";
-        let head = db.query_row(sql, [], |row| {
-            Ok(Head {
-                epoch: row.get(0)?,
-                seq: row.get(1)?,
-                chain: row.get(2)?,
-                time: row.get(3)?,
-                stops: row.get(4)?,
-                stop_mac: row.get(5)?,
-            })
-        })?;
+        check_format(&db)?;
+        let head = read_head(&db)?;
         let (stop_log, found) = StopLog::open(stop_log, &keys.stops)?;
         let mut store =
             Self { db, keys, signer, head, stop_log, closed: None, failed: false, _lock: lock };
@@ -287,88 +413,42 @@ impl Store {
 
     /// The comparison at a start. The inner error is why the server stays closed.
     fn compare(&mut self, found: stop_log::Found, now: u64) -> Result<Result<(), String>, Error> {
-        let known = |epoch: &str| {
-            let sql = "SELECT 1 FROM epoch WHERE id = ?1";
-            Ok::<_, Error>(self.db.query_row(sql, [epoch], |_| Ok(())).optional()?.is_some())
-        };
-        let mut restored = false;
-        let mut marks = vec![(found.mark, None)];
-        if let Some(signed) = &found.checkpoint {
-            let Some(text) = self.signer.public().open(CHECKPOINT, signed) else {
-                return Ok(Err("the last checkpoint is not signed by this server".to_owned()));
-            };
-            let parts = || {
-                let value: Value = serde_json::from_str(&text).ok()?;
-                let mark = Mark {
-                    epoch: value["epoch"].as_str()?.to_owned(),
-                    seq: value["seq"].as_u64()?,
-                };
-                Some((mark, from_base64url(value["chain"].as_str()?)))
-            };
-            let Some((mark, chain)) = parts() else {
-                return Ok(Err("the last checkpoint cannot be read".to_owned()));
-            };
-            marks.push((mark, chain));
+        match examine(&self.db, self.signer.public(), &self.head, found)? {
+            Finding::Fits(false) => {}
+            Finding::Fits(true) => drop(self.copy_stops()),
+            Finding::Unclear(why) => return Ok(Err(why)),
+            Finding::Behind(missing) => self.catch_up(&missing, now)?,
         }
-        for (mark, chain) in marks {
-            if !known(&mark.epoch)? {
-                // It comes from a time after the copy that this database is.
-                restored = true;
-            } else if mark.epoch == self.head.epoch && mark.seq > self.head.seq {
-                restored = true;
-            } else if let Some(chain) = chain {
-                let sql = "SELECT chain FROM event WHERE seq = ?1";
-                let ours = self.db.query_row(sql, [mark.seq], |row| row.get::<_, Vec<u8>>(0));
-                if mark.seq > 0 && ours.optional()? != Some(chain) {
-                    return Ok(Err("the journal is not the one of the last checkpoint".to_owned()));
-                }
-            }
-        }
+        self.rewrite_stops();
+        Ok(Ok(()))
+    }
 
-        let count = found.lines.len() as u64;
-        let common = count.min(self.head.stops);
-        if common > 0 {
-            let sql = "SELECT mac FROM stop WHERE number = ?1";
-            let ours: Vec<u8> = self.db.query_row(sql, [common], |row| row.get(0))?;
-            let theirs = usize::try_from(common).ok().and_then(|n| found.lines.get(n - 1));
-            if theirs.is_none_or(|line| line.mac[..] != ours) {
-                return Ok(Err("the stop log is not the one of this database".to_owned()));
-            }
-        }
-        if count < self.head.stops {
-            let sql = "SELECT count(*) FROM stop WHERE number > ?1 AND copied";
-            let lost: u64 = self.db.query_row(sql, [count], |row| row.get(0))?;
-            if lost > 0 {
-                return Ok(Err(format!("the stop log lacks {lost} acts that it once had")));
-            }
-            self.copy_stops();
-        }
-        let missing: Vec<_> =
-            found.lines.into_iter().filter(|line| line.number > self.head.stops).collect();
-        if restored || !missing.is_empty() {
-            let acts = missing
-                .iter()
-                .map(|line| {
-                    let text = unseal(&self.keys.fields, "stop", &line.act)?;
-                    serde_json::from_slice(&text)
-                        .map_err(|_| Error::new("an act of the stop log cannot be read"))
-                })
-                .collect::<Result<Vec<Act>, Error>>()?;
-            let lines = missing.len();
-            self.change_at(now, |change| {
-                for (act, line) in acts.iter().zip(&missing) {
-                    change.add_stop(line, true)?;
+    /// Does the acts again that the database lacks.
+    fn catch_up(&mut self, missing: &[Line], now: u64) -> Result<(), Error> {
+        let read = |line: &Line| {
+            let Some(act) = &line.act else { return Ok(None) };
+            let text = unseal(&self.keys.fields, "stop", act)?;
+            let act = serde_json::from_slice(&text);
+            act.map(Some).map_err(|_| Error::new("an act of the stop log cannot be read"))
+        };
+        let acts: Vec<Option<Act>> = missing.iter().map(read).collect::<Result<_, Error>>()?;
+        self.change_at(now, |change| {
+            for (act, line) in acts.iter().zip(missing) {
+                change.add_stop(line)?;
+                // One without its text was about somebody who is erased further on.
+                if let Some(act) = act {
                     change.apply(act)?;
                 }
-                change.new_epoch("restore", Some(lines))
-            })
-            .map_err(|refusal| Error::new(refusal.detail))?;
-            eprintln!(
-                "consent-server: the database was behind the stop log or the last mark, as after a \
-                 restore or a crash. {lines} acts were done again, and a new epoch began."
-            );
-        }
-        Ok(Ok(()))
+            }
+            change.new_epoch("restore", Some(missing.len()))
+        })
+        .map_err(|refusal| Error::new(refusal.detail))?;
+        eprintln!(
+            "consent-server: the database was behind the stop log or the last mark, as after a \
+             restore or a crash. {} acts were done again, and a new epoch began.",
+            missing.len()
+        );
+        Ok(())
     }
 
     /// Whether answers can be yes at `now`, or why not.
@@ -402,39 +482,12 @@ impl Store {
         now: u64,
         work: impl FnOnce(&mut Change<'_>) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
-        if self.failed {
-            return Err(Refusal::new(503, "not-ready", "the storage failed"));
-        }
-        let now = now.max(self.head.time);
-        let db = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut change =
-            Change { db, keys: &self.keys, signer: &self.signer, head: self.head.clone(), now };
-        let result = work(&mut change)?;
-        let Change { db, head, .. } = change;
-        if head != self.head {
-            let sql = "UPDATE head SET epoch = ?1, seq = ?2, chain = ?3, time = ?4, stops = ?5,
-                stop_mac = ?6";
-            let Head { epoch, seq, chain, time, stops, stop_mac } = &head;
-            db.execute(sql, params![epoch, seq, chain, time, stops, stop_mac])?;
-        }
-        crash_point("before-commit");
-        if let Err(error) = db.commit() {
-            self.failed = true;
-            return Err(error.into());
-        }
-        crash_point("after-commit");
-        if head != self.head {
-            let new_epoch = head.epoch != self.head.epoch;
-            self.head = head;
-            if let Err(error) = self.stop_log.mark(&self.head.mark(), new_epoch) {
-                eprintln!("consent-server: {error}");
-            }
-        }
-        Ok(result)
+        self.run(now, &[], work).map(|(result, _)| result)
     }
 
-    /// Does acts that end a yes: first in the stop log, then here. What `more` does
-    /// is part of the same change. Returns whether both copies are on the disk.
+    /// Does acts that end a yes: in the stop log before they count here. What `more` does
+    /// is part of the same change, and can still refuse all of it. Returns whether both
+    /// copies are on the disk.
     pub(crate) fn stop<T>(
         &mut self,
         now: u64,
@@ -447,36 +500,74 @@ impl Store {
             let text = serde_json::to_vec(act).map_err(|e| Error::new(e.to_string()))?;
             let act = seal(&self.keys.fields, "stop", &text)?;
             number += 1;
-            let mac = stop_log::chain(&self.keys.stops, &before, number, &act);
-            before = mac;
-            lines.push(Line { number, act, mac });
+            let line = Line::new(&self.keys.stops, &before, number, act);
+            before = line.mac;
+            lines.push(line);
         }
-        // If only this fails, the stop still holds, and the answer says so.
-        let copied = self.copy_stops() && {
-            let added = self.stop_log.add(&lines);
-            added.inspect_err(|error| eprintln!("consent-server: {error}")).is_ok()
-        };
-        crash_point("after-stop-log");
-        let result = self.change_at(now, |change| {
+        self.run(now, &lines, |change| {
             for (act, line) in acts.iter().zip(&lines) {
-                change.add_stop(line, copied)?;
+                change.add_stop(line)?;
                 change.apply(act)?;
             }
             more(change)
-        });
-        if result.is_err() && copied && !lines.is_empty() {
-            // The stop log is ahead of the database. The next start does these acts.
-            self.failed = true;
+        })
+    }
+
+    /// Makes a change. `lines` go to the stop log when nothing can refuse the change any
+    /// more, and before it counts.
+    fn run<T>(
+        &mut self,
+        now: u64,
+        lines: &[Line],
+        work: impl FnOnce(&mut Change<'_>) -> Result<T, Refusal>,
+    ) -> Result<(T, bool), Refusal> {
+        if self.failed {
+            return Err(Refusal::new(503, "not-ready", "the storage failed"));
         }
-        Ok((result?, copied))
+        let has_all = lines.is_empty() || self.copy_stops();
+        let now = now.max(self.head.time);
+        let db = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut change =
+            Change { db, keys: &self.keys, signer: &self.signer, head: self.head.clone(), now };
+        let result = work(&mut change)?;
+        let Change { db, head, .. } = change;
+        if head != self.head {
+            let sql = "UPDATE head SET epoch = ?1, seq = ?2, chain = ?3, time = ?4, stops = ?5,
+                stop_mac = ?6";
+            let Head { epoch, seq, chain, time, stops, stop_mac } = &head;
+            db.execute(sql, params![epoch, seq, chain, time, stops, stop_mac])?;
+        }
+        // If only this fails, the stop still holds, and the answer says so.
+        let copied = has_all && {
+            let added = if lines.is_empty() { Ok(()) } else { self.stop_log.add(lines) };
+            added.inspect_err(|error| eprintln!("consent-server: {error}")).is_ok()
+        };
+        if let (Some(first), false) = (lines.first(), copied) {
+            db.execute("UPDATE stop SET copied = 0 WHERE number >= ?1", [first.number])?;
+        }
+        crash_point("after-stop-log");
+        crash_point("before-commit");
+        if let Err(error) = db.commit() {
+            // The stop log can be ahead of the database. The next start does these acts.
+            self.failed = true;
+            return Err(error.into());
+        }
+        crash_point("after-commit");
+        if head != self.head {
+            let new_epoch = head.epoch != self.head.epoch;
+            self.head = head;
+            if let Err(error) = self.stop_log.mark(&self.head.mark(), new_epoch) {
+                eprintln!("consent-server: {error}");
+            }
+        }
+        Ok((result, copied))
     }
 
     /// Writes the acts to the stop log that it could not take earlier. Returns whether
     /// it has them all.
     fn copy_stops(&mut self) -> bool {
         let copy = |store: &mut Self| -> Result<(), Error> {
-            let sql = "SELECT number, act, mac FROM stop WHERE NOT copied ORDER BY number";
-            let lines = read_lines(&store.db, sql)?;
+            let lines = read_lines(&store.db, "WHERE NOT copied")?;
             if !lines.is_empty() {
                 store.stop_log.add(&lines)?;
                 store.db.execute("UPDATE stop SET copied = 1 WHERE NOT copied", [])?;
@@ -484,6 +575,20 @@ impl Store {
             Ok(())
         };
         copy(self).inspect_err(|error| eprintln!("consent-server: {error}")).is_ok()
+    }
+
+    /// Removes from the stop log what an erasure has blanked here. If it cannot, it is
+    /// tried again at each checkpoint and at each start. Returns whether it is done.
+    pub(crate) fn rewrite_stops(&mut self) -> bool {
+        let rewrite = |store: &mut Self| -> Result<(), Error> {
+            let sql = "SELECT rewrite FROM head";
+            if store.db.query_row(sql, [], |row| row.get::<_, bool>(0))? {
+                store.stop_log.rewrite(&read_lines(&store.db, "WHERE copied")?)?;
+                store.db.execute("UPDATE head SET rewrite = 0", [])?;
+            }
+            Ok(())
+        };
+        rewrite(self).inspect_err(|error| eprintln!("consent-server: {error}")).is_ok()
     }
 
     /// Signs where the journal is, after one random entry, so that nobody sees from
@@ -494,6 +599,7 @@ impl Store {
             change.chain(None, None, None, code)
         })?;
         self.copy_stops();
+        self.rewrite_stops();
         self.write_checkpoint()?;
         Ok(())
     }
@@ -523,7 +629,7 @@ impl Store {
             change.new_epoch("release", None)?;
             change.staff_act(&act)
         })?;
-        let lines = read_lines(&self.db, "SELECT number, act, mac FROM stop ORDER BY number")?;
+        let lines = read_lines(&self.db, "")?;
         let checkpoint = self.signed_checkpoint()?;
         self.stop_log.replace(
             &self.keys.stops,
@@ -533,6 +639,7 @@ impl Store {
             now,
         )?;
         self.db.execute("UPDATE stop SET copied = 1 WHERE NOT copied", [])?;
+        self.rewrite_stops();
         self.closed = None;
         Ok(())
     }
@@ -588,58 +695,60 @@ impl Store {
     ) -> Result<Vec<Filed>, Error> {
         records(&self.db, self.signer.public(), session, purpose)
     }
+}
 
-    /// Checks the whole journal without a network. Returns what it found.
-    pub(crate) fn verify(&self) -> Result<Verified, Error> {
-        let mut seen = Verified::default();
-        let sql = "SELECT seq, salt, body, signed, code, chain FROM event ORDER BY seq";
-        let mut statement = self.db.prepare(sql)?;
-        let mut rows = statement.query([])?;
-        let mut chain: Hash = [0; 48];
-        while let Some(row) = rows.next()? {
-            let seq: u64 = row.get(0)?;
-            let wrong = |what: &str| Error::new(format!("entry {seq} of the journal: {what}"));
-            seen.entries += 1;
-            if seq != seen.entries {
-                return Err(wrong("the one before it is missing"));
-            }
-            let (salt, body): (Option<Vec<u8>>, Option<String>) = (row.get(1)?, row.get(2)?);
-            let code: Hash = row.get(4)?;
-            match (salt, body) {
-                (Some(salt), Some(body)) => {
-                    if mac(&salt, &[body.as_bytes()]) != code {
-                        return Err(wrong("its text was changed"));
-                    }
-                    seen.opened += 1;
-                    if let Some(signed) = row.get::<_, Option<String>>(3)? {
-                        let text = self.signer.public().open(RECORD, &signed);
-                        let value = |text: &str| serde_json::from_str::<Value>(text).ok();
-                        let ours = value(&body).map(|mut whole| whole["record"].take());
-                        if text.as_deref().and_then(value) != ours {
-                            return Err(wrong("its signature is not good"));
-                        }
-                        seen.signed += 1;
-                    }
+/// Checks the whole journal without a network. Returns what it found.
+fn verify_journal(db: &Connection, key: &PublicKey, head: &Head) -> Result<Verified, Error> {
+    let mut seen = Verified { key: key.id(), ..Verified::default() };
+    let sql = "SELECT seq, salt, body, signed, code, chain FROM event ORDER BY seq";
+    let mut statement = db.prepare(sql)?;
+    let mut rows = statement.query([])?;
+    let mut chain: Hash = [0; 48];
+    while let Some(row) = rows.next()? {
+        let seq: u64 = row.get(0)?;
+        let wrong = |what: &str| Error::new(format!("entry {seq} of the journal: {what}"));
+        seen.entries += 1;
+        if seq != seen.entries {
+            return Err(wrong("the one before it is missing"));
+        }
+        let (salt, body): (Option<Vec<u8>>, Option<String>) = (row.get(1)?, row.get(2)?);
+        let code: Hash = row.get(4)?;
+        match (salt, body) {
+            (Some(salt), Some(body)) => {
+                if mac(&salt, &[body.as_bytes()]) != code {
+                    return Err(wrong("its text was changed"));
                 }
-                (None, None) => {}
-                _ => return Err(wrong("only a part of it is there")),
+                seen.opened += 1;
+                if let Some(signed) = row.get::<_, Option<String>>(3)? {
+                    let text = key.open(RECORD, &signed);
+                    let value = |text: &str| serde_json::from_str::<Value>(text).ok();
+                    let ours = value(&body).map(|mut whole| whole["record"].take());
+                    if text.as_deref().and_then(value) != ours {
+                        return Err(wrong("its signature is not good"));
+                    }
+                    seen.signed += 1;
+                }
             }
-            chain = next(&chain, seq, &code);
-            if chain != row.get::<_, Hash>(5)? {
-                return Err(wrong("it does not continue the one before it"));
-            }
+            (None, None) => {}
+            _ => return Err(wrong("only a part of it is there")),
         }
-        if (seen.entries, chain) != (self.head.seq, self.head.chain) {
-            return Err(Error::new("the end of the journal is missing"));
+        chain = next(&chain, seq, &code);
+        if chain != row.get::<_, Hash>(5)? {
+            return Err(wrong("it does not continue the one before it"));
         }
-        Ok(seen)
     }
+    if (seen.entries, chain) != (head.seq, head.chain) {
+        return Err(Error::new("the end of the journal is missing"));
+    }
+    Ok(seen)
 }
 
 /// What [`verify`](crate::verify) found.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Verified {
+    /// The name of the key that signed the records.
+    pub key: String,
     /// The entries of the journal.
     pub entries: u64,
     /// Those with their text. The others are random entries, or were erased.
@@ -667,10 +776,12 @@ fn about_of(
     }
 }
 
-fn read_lines(db: &Connection, sql: &str) -> Result<Vec<Line>, Error> {
-    let mut statement = db.prepare(sql)?;
+/// The acts, all of them or those that `which` finds.
+fn read_lines(db: &Connection, which: &str) -> Result<Vec<Line>, Error> {
+    let sql = format!("SELECT number, act, hash, mac FROM stop {which} ORDER BY number");
+    let mut statement = db.prepare(&sql)?;
     let line = |row: &rusqlite::Row<'_>| {
-        Ok(Line { number: row.get(0)?, act: row.get(1)?, mac: row.get(2)? })
+        Ok(Line { number: row.get(0)?, act: row.get(1)?, hash: row.get(2)?, mac: row.get(3)? })
     };
     Ok(statement.query_map([], line)?.collect::<Result<_, _>>()?)
 }
@@ -852,9 +963,9 @@ impl Change<'_> {
         Ok(())
     }
 
-    fn add_stop(&mut self, line: &Line, copied: bool) -> Result<(), Refusal> {
-        let sql = "INSERT INTO stop (number, act, mac, copied) VALUES (?1, ?2, ?3, ?4)";
-        self.db.execute(sql, params![line.number, line.act, line.mac, copied])?;
+    fn add_stop(&mut self, line: &Line) -> Result<(), Refusal> {
+        let sql = "INSERT INTO stop (number, act, hash, mac, copied) VALUES (?1, ?2, ?3, ?4, 1)";
+        self.db.execute(sql, params![line.number, line.act, line.hash, line.mac])?;
         self.head.stops = line.number;
         self.head.stop_mac = line.mac;
         Ok(())
@@ -880,7 +991,7 @@ impl Change<'_> {
                 };
                 self.file_no(what, about.clone(), *time, *answer, prompt.clone(), by)
             }
-            Act::Dispute { id, time, person, session, party, refused } => {
+            Act::Dispute { id, time, person, session, party, refused, lines } => {
                 if self.exists("SELECT 1 FROM dispute WHERE id = ?1", id)? {
                     return Ok(());
                 }
@@ -892,14 +1003,24 @@ impl Change<'_> {
                         self.file_no(one.clone(), about, *time, refused, None, "contact")?;
                     }
                 }
-                self.dispute(id, *time, person.as_deref(), session.as_deref(), *party)
+                self.dispute(id, *time, person.as_deref(), session.as_deref(), *party, lines)
             }
             Act::Delete { session } => {
                 self.db.execute("UPDATE session SET deleted = 1 WHERE id = ?1", [session])?;
                 self.event("delete", &json!({}))?;
                 self.touch(Some(session), None)
             }
-            Act::Erase { person, keep } => self.erase(person, *keep),
+            Act::Erase { person, keep } => {
+                let sql = "SELECT id FROM person UNION SELECT person FROM contact";
+                let mut statement = self.db.prepare(sql)?;
+                let ids = statement.query_map([], |row| row.get::<_, String>(0))?;
+                let ids = ids.collect::<Result<Vec<_>, _>>()?;
+                drop(statement);
+                match ids.iter().find(|id| person_code(self.keys, id) == *person) {
+                    Some(id) => self.erase(id, *keep),
+                    None => Ok(()),
+                }
+            }
             Act::ContactAdded { id, person, kind, search, time } => {
                 // The one who adds it stores its value too. After a restore that is
                 // lost, and what is left is that somebody has this number.
@@ -1002,6 +1123,7 @@ impl Change<'_> {
         person: Option<&str>,
         session: Option<&str>,
         party: usize,
+        lines: &[(String, usize)],
     ) -> Result<(), Refusal> {
         let sql = "INSERT INTO dispute (id, time, person, session, party)
             VALUES (?1, ?2, ?3, ?4, ?5)";
@@ -1014,6 +1136,12 @@ impl Change<'_> {
                     SELECT 1 FROM party p
                     WHERE p.session = r.session AND p.place = r.party AND p.person = ?2))";
         self.db.execute(sql, params![id, person, session, party])?;
+        for (session, party) in lines {
+            let sql = "INSERT OR IGNORE INTO disputed (dispute, record)
+                SELECT ?1, seq FROM record WHERE person IS NULL AND session = ?2 AND party = ?3";
+            self.db.execute(sql, params![id, session, party])?;
+            self.touch(Some(session), None)?;
+        }
         let records = handles_of(&self.db, id)?;
         self.event("dispute", &json!({"dispute": id, "records": records}))?;
         self.touch(session, person)
@@ -1043,7 +1171,23 @@ impl Change<'_> {
         ] {
             self.db.execute(sql, [person])?;
         }
+        self.blank_stops(person)?;
         self.event("erased", &json!({}))?;
+        Ok(())
+    }
+
+    /// Removes the text of the acts that name a person. Their place in the chain stays.
+    fn blank_stops(&self, person: &str) -> Result<(), Refusal> {
+        for line in read_lines(&self.db, "WHERE act IS NOT NULL")? {
+            let Some(act) = &line.act else { continue };
+            let text = unseal(&self.keys.fields, "stop", act)?;
+            let act: Act =
+                serde_json::from_slice(&text).map_err(|error| Error::new(error.to_string()))?;
+            if act.names(person) {
+                self.db.execute("UPDATE stop SET act = NULL WHERE number = ?1", [line.number])?;
+            }
+        }
+        self.db.execute("UPDATE head SET rewrite = 1", [])?;
         Ok(())
     }
 
@@ -1051,6 +1195,11 @@ impl Change<'_> {
     pub(crate) fn person_key(&self, person: &str) -> Result<SealKey, Refusal> {
         person_key(&self.db, self.keys, person)
     }
+}
+
+/// How the act of an erasure names a person.
+pub(crate) fn person_code(keys: &StoreKeys, person: &str) -> String {
+    base64url(&keys.search("person", &[person]))
 }
 
 /// The key that seals the fields of a person.
@@ -1118,6 +1267,98 @@ mod tests {
     }
 
     #[test]
+    fn an_erased_person_is_in_no_act_any_more() {
+        let place = std::env::temp_dir().join(format!("consent-erase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, 1000).expect("a store");
+        let person = |id: &str| (id.to_owned(), store_person(id));
+        let ((john, johns), (jane, janes)) = (person("per_john"), person("per_jane"));
+        store.stop(1000, &johns, |_| Ok(())).expect("done");
+        store.stop(1000, &janes, |_| Ok(())).expect("done");
+        // As a release leaves it.
+        std::fs::copy(stops.join("stops.log"), stops.join("stops.log-before-7")).expect("copied");
+        std::fs::create_dir(place.join("backup")).expect("a directory");
+        store.truncate().expect("written");
+        let copy = |from: &Path, to: &Path| {
+            for name in [DATABASE, STORE_KEY, SIGNING_KEY] {
+                std::fs::copy(from.join(name), to.join(name)).expect("copied");
+            }
+        };
+        copy(&data, &place.join("backup"));
+
+        let act = Act::Erase { person: person_code(&store.keys, &john), keep: false };
+        store.stop(2000, &[act], |_| Ok(())).expect("done");
+        assert!(store.rewrite_stops());
+        drop(store);
+        let check = |stage: &str| {
+            let keys = store_keys(&data).expect("the keys");
+            let db = Connection::open(data.join(DATABASE)).expect("the database");
+            let ours = read_lines(&db, "").expect("the acts");
+            let (log, found) = StopLog::open(&stops, &keys.stops).expect("the stop log");
+            drop(log);
+            let theirs = found.expect("the chain holds").lines;
+            assert_eq!(ours, theirs, "{stage}");
+            assert_eq!(theirs.len(), johns.len() + janes.len() + 1);
+            let mut texts = String::new();
+            for line in &theirs {
+                let Some(act) = &line.act else { continue };
+                let text = unseal(&keys.fields, "stop", act).expect("an act");
+                texts += &String::from_utf8(text).expect("a text");
+            }
+            assert!(!texts.contains(&john) && !texts.contains("search-per_john"), "{texts}");
+            assert!(texts.contains(&jane) && texts.contains("search-per_jane"), "{texts}");
+            assert!(!stops.join("stops.log-before-7").exists());
+        };
+        check("after the erasure");
+        // An older copy of the database has the acts, and the next start removes them.
+        std::fs::remove_file(data.join(DATABASE)).expect("removed");
+        copy(&place.join("backup"), &data);
+        let store = Store::open(&data, &stops, 3000).expect("a store");
+        assert_eq!(store.closed, None);
+        drop(store);
+        check("after a restore");
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// One act of each kind that names a person.
+    fn store_person(id: &str) -> Vec<Act> {
+        let id = id.to_owned();
+        vec![
+            Act::ContactAdded {
+                id: format!("ctc-{id}"),
+                person: id.clone(),
+                kind: crate::model::ContactKind::PersonalMobile,
+                search: format!("search-{id}"),
+                time: 1000,
+            },
+            Act::No {
+                handle: format!("rec-{}", id.len() + usize::from(id.ends_with('n'))),
+                time: 1000,
+                about: About::Person { person: id.clone(), session: None },
+                purpose: "share".to_owned(),
+                recipient: None,
+                answer: AnswerWord::Withdrawn,
+                prompt: None,
+                by: "line".to_owned(),
+            },
+            Act::Dispute {
+                id: format!("dis-{}", id.len() + usize::from(id.ends_with('n'))),
+                time: 1000,
+                person: Some(id.clone()),
+                session: None,
+                party: 0,
+                refused: Vec::new(),
+                lines: Vec::new(),
+            },
+            Act::TakenFor { session: "ses".to_owned(), party: 0, person: id.clone() },
+            Act::NoStaff { person: id },
+        ]
+    }
+
+    #[test]
     fn two_quiet_intervals_have_different_checkpoints() {
         let place = std::env::temp_dir().join(format!("consent-quiet-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&place);
@@ -1132,7 +1373,8 @@ mod tests {
             })
             .collect();
         assert!(chains[0] != chains[1] && chains[1] != chains[2]);
-        assert_eq!(store.verify().expect("a good journal").entries, 3);
+        let found = verify_journal(&store.db, store.signer.public(), &store.head);
+        assert_eq!(found.expect("a good journal").entries, 3);
         drop(store);
         let store = Store::open(&data, &stops, 9000).expect("a store");
         assert_eq!(store.closed, None);

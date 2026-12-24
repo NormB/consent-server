@@ -268,11 +268,15 @@ pub(crate) enum Act {
         party: usize,
         /// What was asked for in this call, and is refused.
         refused: Vec<Refused>,
+        /// Lines that were taken for somebody who was erased since.
+        #[serde(default)]
+        lines: Vec<(String, usize)>,
     },
     /// Whoever keeps the recordings of this conversation has to delete them.
     Delete {
         session: String,
     },
+    /// `person` is a code over the id: this act stays when the person is gone.
     Erase {
         person: String,
         keep: bool,
@@ -311,6 +315,25 @@ pub(crate) enum Act {
         party: usize,
         person: String,
     },
+}
+
+impl Act {
+    /// Whether it says who somebody is.
+    pub(crate) fn names(&self, id: &str) -> bool {
+        match self {
+            Self::No { about, .. } => about.person() == Some(id),
+            Self::Dispute { person, .. } => person.as_deref() == Some(id),
+            Self::ContactAdded { person, .. }
+            | Self::NoStaff { person }
+            | Self::TakenFor { person, .. } => person == id,
+            Self::Delete { .. }
+            | Self::Erase { .. }
+            | Self::ContactEnded { .. }
+            | Self::ContactStopped { .. }
+            | Self::Joined { .. }
+            | Self::Child { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

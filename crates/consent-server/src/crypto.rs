@@ -24,9 +24,8 @@ pub(crate) type Hash = [u8; HASH_LEN];
 pub(crate) type SealKey = [u8; 32];
 
 pub(crate) fn random<const N: usize>() -> Result<[u8; N], Error> {
-    let mut bytes = [0; N];
-    rand::fill(&mut bytes).map_err(|_| Error::new("there are no random numbers"))?;
-    Ok(bytes)
+    let bytes = rand::generate(&rand::SystemRandom::new());
+    Ok(bytes.map_err(|_| Error::new("there are no random numbers"))?.expose())
 }
 
 /// A number below `end`, each as likely as any other.
@@ -252,10 +251,24 @@ impl PublicKey {
     }
 
     /// The thumbprint of RFC 7638 with the members of RFC 9964, section 6.
-    fn id(&self) -> String {
+    pub(crate) fn id(&self) -> String {
         let (alg, public) = (self.algorithm.name(), base64url(&self.raw));
         let text = format!(r#"{{"alg":"{alg}","kty":"AKP","pub":"{public}"}}"#);
         base64url(digest::digest(&digest::SHA256, text.as_bytes()).as_ref())
+    }
+
+    /// Reads what [`to_pem`](Self::to_pem) wrote. Such a key has one form only: a fixed
+    /// beginning with the name of the algorithm (RFC 9881), and the key.
+    pub(crate) fn from_pem(pem: &str) -> Option<Self> {
+        const START: usize = 22;
+        const NAME: &[u8] = b"\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03";
+        let spki = from_pem("PUBLIC KEY", pem)?;
+        let algorithm = match (spki.len(), spki.get(16)?) {
+            (1974, 0x12) => SigningAlgorithm::MlDsa65,
+            (2614, 0x13) => SigningAlgorithm::MlDsa87,
+            _ => return None,
+        };
+        (spki[4..16] == *NAME).then(|| Self { algorithm, raw: spki[START..].to_vec(), spki })
     }
 
     /// The key as a JWK (RFC 7517, RFC 9964).
@@ -318,6 +331,10 @@ mod tests {
             let (signer, pem) = Signer::generate(algorithm).expect("a key");
             let again = Signer::from_pem(&pem).expect("the same key");
             assert_eq!(again.public(), signer.public());
+            assert_eq!(
+                PublicKey::from_pem(&signer.public().to_pem()).as_ref(),
+                Some(signer.public())
+            );
             let jws = again.sign("record", r#"{"a":1}"#).expect("a signature");
             let public = signer.public();
             assert_eq!(public.open("record", &jws).as_deref(), Some(r#"{"a":1}"#));

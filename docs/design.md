@@ -327,7 +327,8 @@ erased people, and the server cannot see from the file that it is old. So:
 
 1. **A stop log.** Each act that ends a yes is also written to a second file, on another volume
    that is not part of the backup: a refusal, a withdrawal, a dispute, an erasure, a change of a
-   contact, and somebody who joins. It is sealed, and holds random names, no numbers. "Done" is
+   contact, and somebody who joins. It is sealed. An erasure
+   blanks the acts that name the person, and the chain over their hashes still holds. "Done" is
    said when both are on disk. Beside it is a mark that says how far the database had come.
 2. **At each start** the database is compared with the stop log, the mark and the last checkpoint.
    If it is behind, the missing acts are done again before the first answer. A yes that was lost
@@ -373,7 +374,8 @@ switchboard              consent-server              gate                   rtpe
   arrive, and nobody has to do anything.
 - **If the gate dies or hangs**, a supervisor on the same machine stops all open stretches. If both
   are killed in one moment, the recording goes on until the next start of the gate, or until the
-  service manager runs `gate --stop-only`. What was written meanwhile stays in the closed folder.
+  service manager runs `gate --stop-only`. Of what was written meanwhile, only what lies in
+  the intervals leaves the closed folder.
 - **A second lock:** stretches go to a closed folder. The gate hands on only what lies in the
   intervals that the server confirms.
 - **The switchboard reports the key press**, not the AI agent, which can be talked into things.

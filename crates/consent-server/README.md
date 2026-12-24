@@ -55,7 +55,7 @@ it needs. The file of tokens has their hashes:
 umask 077
 token() { name=$1; shift; consent-server token create --tokens tokens.toml --name "$name" "$@" > "$name.token"; }
 token switchboard --right evidence
-token recorder --right ask
+token recorder --right ask --right record
 token website --right stop
 token customers --right contacts
 token staff --right resolve --right audit
@@ -132,12 +132,14 @@ may_i record | grep -o '"code":"[^"]*"' || true
 "code":"withdrawn"
 ```
 
-Every answer is a signed entry of a journal, which can be checked without a network:
+Every record of an answer is a signed entry of a journal, and a signed checkpoint covers the
+other entries. Both can be checked without a network. `--public-key` takes the key from another
+place than beside the database:
 
 ```sh
 kill "$(cat server.pid)"
 while kill -0 "$(cat server.pid)" 2> /dev/null; do sleep 0.1; done
-consent-server verify --data data --stop-log stop-log
+consent-server verify --data data --stop-log stop-log | head -1
 ```
 
 ```text
@@ -195,7 +197,8 @@ were changed need a higher `version`. They hold for old records too.
 |---|---|---|
 | `evidence` | Report calls, who is there, and key presses. Ask for a code | The switchboard |
 | `reply` | Deliver what a contact answered | The program that has the messages |
-| `ask` | Ask "may I?", and for the intervals of a recording | A recorder, and whatever uses a conversation |
+| `ask` | Ask "may I?" | Whatever uses a conversation |
+| `record` | See which calls to record, and when everybody had agreed | The gate, together with `ask` |
 | `stop` | Withdraw and dispute | Everything that talks to people |
 | `contacts` | Change the contacts of a person, erase a person | The customer system |
 | `resolve` | Close a dispute, open the server after a restore | Named staff |
@@ -220,11 +223,11 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `GET /v1/sessions/ID/confirmations/ID` | `evidence` | Whether the contact has confirmed |
 | `POST /v1/sessions/ID/end` | `evidence` | The call is over |
 | `POST /v1/replies` | `reply` | `channel`, `from` and `text` of an answer |
-| `POST /v1/decisions` | `ask` | May I? `purpose`, `session`, `used_by`, and if wanted `recipient`, `detail`, `seen` |
+| `POST /v1/decisions` | `ask` | May I? `purpose`, `session`, `used_by`, and if wanted `recipient`, `detail` |
 | `POST /v1/decisions/ID/renew`, `/end` | `ask` | The same question again; the act is over |
-| `POST /v1/sessions/ID/agreed` | `ask` | The intervals in which everybody present had agreed |
-| `GET /v1/recordings?recorder=NAME` | `ask` | The calls that a gate is to look after |
-| `POST /v1/withdrawals` | `stop` | `session` and `party`, or `reference` and `call_date`, and then `delete` too if wanted; `purpose` for one use only |
+| `POST /v1/sessions/ID/agreed` | `record` | The intervals in which everybody present had agreed |
+| `GET /v1/recordings?recorder=NAME` | `record` | The calls that a gate is to look after |
+| `POST /v1/withdrawals` | `stop` | `session` and `party`, or `reference` and `call_date`, and then `delete` and `client` too if wanted; `purpose` for one use only |
 | `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about` |
 | `GET /v1/disputes/ID` | `audit` | The calls in which the name was claimed, the records, and who relied on them |
 | `POST /v1/disputes/ID/close` | `resolve` | `by`, `reason`, `outcome` (`same-person` or `other-person`), `calls` |
@@ -233,6 +236,10 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `GET /v1/journal?from=N` | `audit` | The entries, which name nobody |
 | `GET /v1/records/HANDLE/decisions` | `audit` | Every program that was told yes because of a record |
 | `GET /v1/keys`, `GET /health` | none | The public key of the records; whether the server is ready |
+
+A reference can be guessed only slowly: after 10 wrong ones in a minute from one `client`, and 30
+from one token, the answer is 429. **A web page has to send `client`,** something that differs for
+each visitor, such as a hash of the address. Without it one visitor can use up the tries of all.
 
 ## A code through a known contact
 
@@ -265,6 +272,8 @@ in the stop log, before the server says that it is done.
   apart from it: whoever has both can read the contacts.
 - At each start the server compares both. If the database is behind, it does again what the
   stop log has, and begins a new epoch. A yes that was lost stays lost.
+- An erasure blanks what named the person in both files. A copy that you keep of the stop log
+  still has it.
 - If the stop log is missing, older or changed, **every answer is no** until a member of staff
   has looked and sent `POST /v1/release`. That is in the journal.
 

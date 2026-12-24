@@ -13,8 +13,11 @@ use crate::error::Refusal;
 use crate::model::{About, Act, AnswerWord, Proof};
 use crate::store::{Session, Store, handles_of};
 
-/// How many wrong references a caller can send in a minute.
-const WRONG_PER_MINUTE: u32 = 10;
+/// How many wrong references one client of a caller can send in a minute, and all of
+/// them together. The second one keeps guessing slow, and a page with many visitors has to
+/// name them, so that one of them cannot use up the first for all.
+const WRONG_PER_CLIENT: u32 = 10;
+const WRONG_PER_CALLER: u32 = 30;
 /// The most entries of the journal in one answer.
 const MAX_ENTRIES: u64 = 1000;
 
@@ -27,6 +30,8 @@ pub(crate) struct Withdraw {
     /// Or somebody with a reference and the day of the call.
     reference: Option<String>,
     call_date: Option<String>,
+    /// Whoever sent the reference to the caller, such as a hash of an address.
+    client: Option<String>,
     /// Only this use. Without it all of them.
     purpose: Option<String>,
     recipient: Option<String>,
@@ -129,7 +134,11 @@ impl Service {
             Withdraw {
                 session: None, reference: Some(reference), call_date: Some(date), ..
             } => {
-                let (id, place) = self.find_reference(&store, caller, reference, date)?;
+                let client = new.client.as_deref().unwrap_or_default();
+                if !client.is_empty() {
+                    name("client", client, 64)?;
+                }
+                let (id, place) = self.find_reference(&store, (caller, client), reference, date)?;
                 (store.session(&id)?, place, false)
             }
             _ => {
@@ -190,17 +199,17 @@ impl Service {
     fn find_reference(
         &self,
         store: &Store,
-        caller: &str,
+        (caller, client): (&str, &str),
         reference: &str,
         date: &str,
     ) -> Result<(String, usize), Refusal> {
         let minute = self.clock.now() / 60_000;
         let mut wrong = lock(&self.wrong);
-        let count = wrong.entry(caller.to_owned()).or_insert((minute, 0));
-        if count.0 != minute {
-            *count = (minute, 0);
-        }
-        if count.1 >= WRONG_PER_MINUTE {
+        wrong.retain(|_, (when, _)| *when == minute);
+        let keys = [(caller.to_owned(), None), (caller.to_owned(), Some(client.to_owned()))];
+        let limits = [WRONG_PER_CALLER, WRONG_PER_CLIENT];
+        let count = |key| wrong.get(key).map_or(0, |(_, count)| *count);
+        if keys.iter().zip(limits).any(|(key, limit)| count(key) >= limit) {
             let text = "there were too many wrong references: wait a minute";
             return Err(Refusal::new(429, "too-many-tries", text));
         }
@@ -220,7 +229,9 @@ impl Service {
                 Ok((session, party))
             }
             _ => {
-                count.1 += 1;
+                for key in keys {
+                    wrong.entry(key).or_insert((minute, 0)).1 += 1;
+                }
                 let text = "there is no call with this reference on this day";
                 Err(Refusal::new(404, "unknown-reference", text))
             }
@@ -254,6 +265,7 @@ impl Service {
             session,
             party: place,
             refused: Vec::new(),
+            lines: Vec::new(),
         };
         let ((), copied) = store.stop(self.clock.now(), &[act], |_| Ok(()))?;
         Ok(json!({"dispute": id, "second_copy": copied}))

@@ -27,6 +27,9 @@ pub enum Right {
     Reply,
     /// Asks "may I?". For a recorder, and for whatever uses a conversation.
     Ask,
+    /// Looks after recordings: sees which calls there are, and when everybody had agreed.
+    /// For the gate.
+    Record,
     /// Withdraws and disputes.
     Stop,
     /// Changes the contacts of people, and erases people. For the customer system.
@@ -43,6 +46,7 @@ impl Right {
             Self::Evidence => "evidence",
             Self::Reply => "reply",
             Self::Ask => "ask",
+            Self::Record => "record",
             Self::Stop => "stop",
             Self::Contacts => "contacts",
             Self::Resolve => "resolve",
@@ -210,9 +214,9 @@ mod tests {
 
     #[test]
     fn an_agent_can_report_no_key_press() {
-        use Right::{Ask, Audit, Contacts, Evidence, Reply, Resolve, Stop};
+        use Right::{Ask, Audit, Contacts, Evidence, Record, Reply, Resolve, Stop};
         assert!(check("x", &[Ask, Stop], true).is_ok());
-        for right in [Evidence, Reply, Contacts, Resolve, Audit] {
+        for right in [Evidence, Record, Reply, Contacts, Resolve, Audit] {
             let error = check("x", &[Ask, right], true).expect_err(right.as_str()).to_string();
             assert!(error.contains(right.as_str()), "{error}");
         }

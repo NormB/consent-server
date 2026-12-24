@@ -132,7 +132,7 @@ decision that got a no before.
 | SRV-108 | A code has six random digits and a word has four characters of 32. They are good once, for 10 minutes and five tries, and only for what the message showed. | `a_code_is_good_once_for_10_minutes_and_five_tries` |
 | SRV-109 | The reply NO MUST open a dispute. STOP, QUIT, END, REVOKE, OPT OUT, CANCEL and UNSUBSCRIBE mean: not confirmed, no more messages to this contact, and it gives no level. They MUST NOT count as a withdrawal. | `no_opens_a_dispute_and_stop_ends_the_messages_only` |
 | SRV-110 | A person MUST NOT get more than 3 messages an hour. | `a_person_gets_3_messages_an_hour` |
-| SRV-111 | A participant who agrees MUST get a reference of ten random digits. With it and the date of the call, that conversation MUST be stopped, and deleted on request, and no other. Tries are limited. | `a_reference_stops_its_conversation_and_no_other` |
+| SRV-111 | A participant who agrees MUST get a reference of ten random digits. With it and the date of the call, that conversation MUST be stopped, and deleted on request, and no other. Tries are limited, and those of one visitor MUST NOT use up those of the others. | `a_reference_stops_its_conversation_and_no_other` |
 | SRV-112 | A stop at level 0 MUST reach only this conversation and the person whom this line was taken for. It MUST NOT reach a member of staff. | `a_stop_reaches_the_line_and_its_person_and_no_staff` |
 | SRV-113 | When a person disputes, the calls in which their name was claimed MUST be found. | `a_dispute_finds_the_calls_in_which_the_name_was_claimed` |
 | SRV-114 | It MUST have stored a withdrawal or dispute durably before it confirms it. After a crash it is either not confirmed or in force. | `a_withdrawal_survives_a_crash_or_was_not_confirmed` |
@@ -147,6 +147,10 @@ decision that got a no before.
 | SRV-123 | It MUST sign each record with ML-DSA (FIPS 204), with the names of RFC 9964. If a record in its database does not fit its signature or its conversation, the answer MUST NOT be yes. | `a_changed_database_gives_no_yes_and_verify_names_the_entry` |
 | SRV-124 | An erasure MUST remove what links a record to the person. The journal MUST still verify, and an entry that is kept MUST still open. | `an_erased_person_is_gone_and_a_kept_entry_still_opens` |
 | SRV-125 | Changed rules MUST have a higher version, and each decision names it. | `changed_rules_need_a_higher_version` |
+| SRV-137 | After an erasure no act of the stop log MUST name the person, neither in the database nor in the second file. Its chain MUST still hold. | `an_erased_person_is_in_no_act_any_more` |
+| SRV-138 | A request that is refused MUST NOT write to the stop log, and MUST NOT close the server. | `a_report_that_is_refused_closes_nothing` |
+| SRV-139 | A token that only asks MUST NOT list the calls of others. | `nobody_who_only_asks_can_close_the_server_or_list_the_calls` |
+| SRV-140 | A check of the journal MUST change nothing, and MUST need no secret. | `a_check_of_the_journal_changes_nothing_and_needs_no_private_key` |
 
 ## 8. The recorder
 
@@ -159,3 +163,4 @@ decision that got a no before.
 | REC-105 | Only what lies in the intervals of SRV-118 may leave the folder of the recorder. | `only_what_everybody_agreed_to_leaves_the_closed_folder` |
 | REC-106 | A key press MUST be reported by the switchboard, not by an AI agent. | `an_agent_can_report_no_key_press` |
 | REC-107 | What a recorder left open because all of it was killed at once MUST be stopped by its next start. | `what_a_gate_left_open_is_stopped_by_whoever_comes_next` |
+| REC-108 | If the media relay does not answer, a recorder MUST take it for one that records, and MUST tell it to stop until it answers. | `a_start_and_a_stop_without_an_answer_are_not_forgotten` |

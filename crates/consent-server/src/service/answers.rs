@@ -16,14 +16,6 @@ use crate::model::{DetailWord, Unit, word};
 use crate::rules_file::RulesFile;
 use crate::store::{Change, Filed, Session, Store};
 
-/// How far a caller has seen the journal.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Position {
-    epoch: String,
-    seq: u64,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ask {
@@ -33,14 +25,11 @@ pub(crate) struct Ask {
     detail: Option<DetailWord>,
     /// The program that will use the yes.
     used_by: String,
-    seen: Option<Position>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Renew {
-    seen: Option<Position>,
-}
+pub(crate) struct Renew {}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,19 +147,12 @@ impl Service {
     /// The answer, before anything of it is stored.
     fn decide(
         &self,
-        store: &mut Store,
+        store: &Store,
         rules: &RulesFile,
         session: &str,
         about: &About<'_>,
-        seen: Option<&Position>,
     ) -> Result<Result<(Yes, Vec<Filed>), Value>, Refusal> {
         let now = self.clock.now();
-        if let Some(seen) = seen
-            && seen.epoch == store.head.epoch
-            && seen.seq > store.head.seq
-        {
-            store.closed = Some("a client has seen a later entry than this journal has".to_owned());
-        }
         if let Err(why) = store.ready(now) {
             return Ok(Err(plain_no(store, rules, "not-ready", &why)));
         }
@@ -194,7 +176,7 @@ impl Service {
         let mut store = self.store();
         let settings = self.settings();
         let rules = &settings.rules;
-        let decided = self.decide(&mut store, rules, &ask.session, &about, ask.seen.as_ref())?;
+        let decided = self.decide(&store, rules, &ask.session, &about)?;
         let (given, records) = match decided {
             Ok(yes) => yes,
             Err(no) => return Ok(no),
@@ -230,7 +212,7 @@ impl Service {
 
     /// The same question again, for a long act. A yes that rests on nothing new is not
     /// stored a second time.
-    pub(crate) fn renew(&self, id: &str, renew: &Renew) -> Outcome {
+    pub(crate) fn renew(&self, id: &str, _: &Renew) -> Outcome {
         let mut store = self.store();
         let settings = self.settings();
         let rules = &settings.rules;
@@ -249,8 +231,7 @@ impl Service {
         }
         let detail = crate::model::from_word(&detail)?;
         let about = About { purpose: &purpose, recipient: recipient.as_deref(), detail };
-        let seen = renew.seen.as_ref();
-        match self.decide(&mut store, rules, &session, &about, seen)? {
+        match self.decide(&store, rules, &session, &about)? {
             Ok((given, records)) => {
                 let known: u64 = store.db().query_row(
                     "SELECT count(*) FROM basis WHERE decision = ?1

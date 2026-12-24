@@ -10,7 +10,7 @@ mod stops;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use consent::{Conversation, ConversationId, Party, PersonId, Purpose};
@@ -34,6 +34,8 @@ struct Settings {
     tokens: Tokens,
 }
 
+type Wrong = HashMap<(String, Option<String>), (u64, u32)>;
+
 /// The server without a network: its database, its rules and its tokens.
 #[derive(Debug)]
 pub struct Service {
@@ -44,8 +46,9 @@ pub struct Service {
     data: PathBuf,
     messages: Option<Box<dyn Messages>>,
     clock: Clock,
-    /// Wrong references for each caller: the minute, and how many.
-    wrong: Mutex<HashMap<String, (u64, u32)>>,
+    /// Wrong references for each caller, and for each client that it named: the minute,
+    /// and how many.
+    wrong: Mutex<Wrong>,
 }
 
 /// Where the files of a server are.
@@ -172,20 +175,6 @@ impl Service {
     }
 }
 
-/// Checks the journal of the server in the directories, which must not be running.
-///
-/// # Errors
-///
-/// The first thing that is wrong.
-pub fn verify(data: &Path, stop_log: &Path) -> Result<Verified, Error> {
-    let store = Store::open(data, stop_log, Clock::default().now())?;
-    let verified = store.verify()?;
-    match store.closed {
-        None => Ok(verified),
-        Some(why) => Err(Error::new(why)),
-    }
-}
-
 /// A conversation as the library takes it. With `then` it is as it was at that time:
 /// who came later is left out.
 fn conversation(session: &Session, then: Option<u64>, unit: Unit) -> Conversation {
@@ -241,7 +230,7 @@ fn number(text: &str) -> Result<String, Refusal> {
 
 impl fmt::Display for Verified {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { entries, opened, signed } = self;
+        let Self { entries, opened, signed, .. } = self;
         write!(f, "{entries} entries, {opened} of them with their text, {signed} signed records")
     }
 }

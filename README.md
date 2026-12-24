@@ -102,7 +102,6 @@ Compared with the sources on 23 December 2026.
 | **EXPIRED** | [The Session Initiation Protocol (SIP) CONSENT Method](https://datatracker.ietf.org/doc/draft-camarillo-sip-consent-method/00/), `draft-camarillo-sip-consent-method-00` | 1 March 2006 |
 | Working group draft | [Personal Assertion Token (PASSporT) Extension for Signature-based Handling of Asserted information using toKENs (SHAKEN)](https://datatracker.ietf.org/doc/draft-ietf-stir-8588bis/04/), `draft-ietf-stir-8588bis-04` | 17 December 2026 |
 | Individual draft | [Post-Quantum Readiness and Cryptographic Agility for PASSporT](https://datatracker.ietf.org/doc/draft-peterson-stir-pq-agility/00/), `draft-peterson-stir-pq-agility-00` | 10 December 2026 |
-| Working group draft | [Supply Chain Integrity, Transparency, and Trust (SCITT) Reference APIs](https://datatracker.ietf.org/doc/draft-ietf-scitt-scrapi/11/), `draft-ietf-scitt-scrapi-11` | 26 June 2026 |
 
 <!-- End of the table. -->
 

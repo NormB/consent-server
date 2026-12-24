@@ -407,6 +407,29 @@ fn a_reference_stops_its_conversation_and_no_other() {
 }
 
 #[test]
+fn wrong_references_of_one_visitor_do_not_stop_the_others() {
+    let server = Server::start("visitors");
+    let call = server.call(None, JANES_NUMBER);
+    let reference = server.press(&call, 0, &yes()).expect("filed")["reference"].clone();
+    let withdraw = |client: &str, reference: &Value| {
+        let day = &server.time()[..10];
+        let body = json!({"reference": reference, "call_date": day, "client": client});
+        server.post("website", "/v1/withdrawals", &body)
+    };
+    for guess in 0..10 {
+        let refused = withdraw("one", &json!(format!("{guess:010}")));
+        assert_eq!(refused, Err((404, "unknown-reference".to_owned())));
+    }
+    assert_eq!(withdraw("one", &reference), Err((429, "too-many-tries".to_owned())));
+    withdraw("two", &reference).expect("done");
+    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+    // All of them together have a limit too: guessing stays slow.
+    let tries = (0..40).map(|guess| withdraw(&format!("v{guess}"), &json!("0000000000")));
+    let wrong = tries.filter(|one| *one == Err((404, "unknown-reference".to_owned())));
+    assert_eq!(wrong.count(), 20);
+}
+
+#[test]
 fn a_stop_reaches_the_line_and_its_person_and_no_staff() {
     let server = Server::start("reach");
     server.john_is_known();
@@ -602,6 +625,89 @@ fn an_interval_begins_with_the_yes_and_ends_with_the_no() {
 }
 
 #[test]
+fn a_report_that_is_refused_closes_nothing() {
+    let server = Server::start("refused-report");
+    server.put("somebody", &json!([]));
+    let call = server.call_of(&json!([{"kind": "human"}, {"kind": "unknown"}]));
+    let stops = server.files.place.join("stop-log").join("stops.log");
+    let before = std::fs::read(&stops).expect("the stop log");
+    let wrong = [
+        json!({"kind": "human", "number": "anonymous"}),
+        json!({"kind": "human", "number": "12025550123"}),
+        json!({"kind": "human", "taken_for": "nobody"}),
+        json!({"kind": "human", "staff_login": true}),
+        json!({"kind": "human", "taken_for": "somebody", "staff_login": true, "child": true}),
+    ];
+    for place in ["", "/1"] {
+        for body in &wrong {
+            let mut body = body.clone();
+            if !place.is_empty() {
+                body.as_object_mut().expect("an object").remove("number");
+            }
+            if body.as_object().expect("an object").len() == 1 {
+                continue;
+            }
+            let path = format!("/v1/sessions/{call}/parties{place}");
+            let refused = server.post("switchboard", &path, &body).expect_err("refused");
+            assert!((400..500).contains(&refused.0), "{path} {body} {refused:?}");
+            assert_eq!(server.get("recorder", "/health")["ready"], true, "{path} {body}");
+            assert_eq!(std::fs::read(&stops).expect("the stop log"), before, "{path} {body}");
+        }
+    }
+    assert_eq!(server.why(&call, "record"), ["parties-not-known"], "nothing has changed");
+}
+
+#[test]
+fn nobody_who_only_asks_can_close_the_server_or_list_the_calls() {
+    let server = Server::start("only-asks");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    let position = server.ask(&call, "record")["position"].clone();
+    let seen = json!({"epoch": position["epoch"], "seq": 1_000_000});
+    let ask = json!({"purpose": "record", "session": call, "used_by": "x", "seen": seen});
+    let refused = server.post("asker", "/v1/decisions", &ask);
+    assert_eq!(refused, Err((400, "bad-request".to_owned())));
+    assert!(server.is_yes(&call, "record"));
+    let no_right = Err((403, "no-right".to_owned()));
+    let list = server.send("asker", "GET", "/v1/recordings?recorder=x", &Value::Null);
+    assert_eq!(list, no_right);
+    let path = format!("/v1/sessions/{call}/agreed");
+    assert_eq!(server.post("asker", &path, &json!({"purpose": "record"})), no_right);
+}
+
+#[test]
+fn a_check_of_the_journal_changes_nothing_and_needs_no_private_key() {
+    let mut server = Server::start("verify");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    server.press(&call, 0, &json!({"record": false})).expect("filed");
+    server.stop();
+    server.files.restore(&backup);
+    let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
+    let read = || {
+        [data.join("consent.sqlite"), stop_log.join("stops.log"), stop_log.join("position")]
+            .map(|path| std::fs::read(path).expect("a file"))
+    };
+    let before = read();
+    let error = verify(&data, Some(&stop_log), None).expect_err("it is an older copy").to_string();
+    assert!(error.contains("1 acts again"), "{error}");
+    // The journal alone is good, and an auditor has no secret.
+    for secret in ["signing-key.pem", "store-key"] {
+        std::fs::rename(data.join(secret), server.files.place.join(secret)).expect("moved");
+    }
+    let found = verify(&data, None, None).expect("a good journal");
+    assert_eq!((found.signed, found.key.len()), (1, 43), "{found}");
+    assert_eq!(read(), before);
+    // Somebody with another key could have signed all of it anew.
+    let other = common::Files::new("verify-other", RULES);
+    let key = other.place.join("data").join("signing-public-key.pem");
+    assert!(verify(&data, None, Some(&key)).is_err());
+}
+
+#[test]
 fn a_restore_begins_a_new_epoch() {
     let mut server = Server::start("restore");
     server.john_is_known();
@@ -717,13 +823,6 @@ fn a_start_compares_everything_and_stays_closed_if_in_doubt() {
         server.restart(|_| ());
         assert!(server.is_yes(&call, "record"), "{what}: the new stop log fits");
     }
-    // A client that has seen more than the server.
-    let position = server.ask(&call, "record")["position"].clone();
-    let seen = json!({"epoch": position["epoch"], "seq": position["seq"].as_u64().map(|s| s + 9)});
-    let ask = json!({"purpose": "record", "session": call, "used_by": "x", "seen": seen});
-    let answer = server.post("recorder", "/v1/decisions", &ask).expect("an answer");
-    assert_eq!(why(&answer), ["not-ready"]);
-    assert_eq!(server.why(&call, "record"), ["not-ready"]);
 }
 
 #[test]
@@ -766,7 +865,7 @@ fn the_journal_names_nobody() {
     assert!(!journal.contains("Clerk"));
     server.stop();
     let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
-    let found = verify(&data, &stop_log).expect("a good journal");
+    let found = verify(&data, Some(&stop_log), None).expect("a good journal");
     assert!(found.signed >= 3 && found.entries == found.opened, "{found}");
 }
 
@@ -791,7 +890,7 @@ fn an_erased_person_is_gone_and_a_kept_entry_still_opens() {
     }
     server.stop();
     let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
-    let found = verify(&data, &stop_log).expect("the chain holds");
+    let found = verify(&data, Some(&stop_log), None).expect("the chain holds");
     assert_eq!((found.signed, found.entries - found.opened), (1, 1), "{found}");
     // Nothing of them is left in the file.
     let database = std::fs::read(data.join("consent.sqlite")).expect("the database");
@@ -799,6 +898,27 @@ fn an_erased_person_is_gone_and_a_kept_entry_still_opens() {
         let is_there = database.windows(name.len()).any(|bytes| bytes == name.as_bytes());
         assert!(!is_there, "{name}");
     }
+}
+
+#[test]
+fn a_dispute_of_an_erased_person_still_holds_for_the_line() {
+    let mut server = Server::start("erase-dispute");
+    server.john_is_known();
+    let janes = server.call(Some(JOHN), JANES_NUMBER);
+    server.press(&janes, 0, &yes()).expect("filed");
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    let dispute = json!({"session": his, "party": 0});
+    server.post("website", "/v1/disputes", &dispute).expect("a dispute");
+    let path = format!("/v1/people/{JOHN}");
+    server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
+    assert_eq!(server.why(&janes, "record"), ["disputed"]);
+    server.restart(|files| files.restore(&backup));
+    assert_eq!(server.why(&janes, "record"), ["disputed"]);
+    let known = server.send("customers", "DELETE", &path, &Value::Null);
+    assert_eq!(known, Err((404, "unknown-person".to_owned())));
 }
 
 fn signed_records(server: &Server) -> usize {
@@ -831,7 +951,7 @@ fn a_changed_database_gives_no_yes_and_verify_names_the_entry() {
     });
     server.stop();
     let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
-    let error = verify(&data, &stop_log).expect_err("it was changed").to_string();
+    let error = verify(&data, Some(&stop_log), None).expect_err("it was changed").to_string();
     assert!(error.contains("entry 4"), "{error}");
 }
 

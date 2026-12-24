@@ -214,18 +214,6 @@ authors = ["Jon Peterson", "Chris Wendt"]
 says = "Describes how the signatures on calling numbers could move to post-quantum algorithms."
 used = "reading only. Today these signatures are classical, and we cannot change that."
 
-[[entry]]
-group = "related"
-label = "Working group draft"
-name = "draft-ietf-scitt-scrapi"
-revision = "11"
-date = "2026-06-26"
-title = "Supply Chain Integrity, Transparency, and Trust (SCITT) Reference APIs"
-authors = ["Henk Birkholz", "Jon Geater", "Antoine Delignat-Lavaud"]
-note = "Approved, and with the RFC Editor for publication."
-says = "Defines how a program registers a signed statement in a log and gets a receipt."
-used = "The planned way of a checkpoint into a log, through scitt-server."
-
 # -- RFCs --
 
 [[entry]]
@@ -341,6 +329,17 @@ title = "An Architecture for Trustworthy and Transparent Digital Supply Chains"
 authors = ["H. Birkholz", "A. Delignat-Lavaud", "C. Fournet", "Y. Deshpande", "S. Lasker"]
 says = "Describes logs of signed statements that can only grow: SCITT."
 used = "The planned way to show later that the list of consents was not changed. Its section 8 warns of personal data in such a log."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
+name = "RFC 10103"
+standing = "Proposed Standard"
+date = "2026-12"
+title = "Supply Chain Integrity, Transparency, and Trust (SCITT) Reference APIs"
+authors = ["H. Birkholz", "J. Geater", "A. Delignat-Lavaud"]
+says = "Defines how a program registers a signed statement in a log and gets a receipt."
+used = "The planned way of a checkpoint into a log, through scitt-server."
 
 [[entry]]
 group = "rfc"

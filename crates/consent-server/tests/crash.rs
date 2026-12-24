@@ -140,6 +140,7 @@ fn a_withdrawal_survives_a_crash_or_was_not_confirmed() {
         }
         process.kill();
     }
-    verify(&files.place.join("data"), &files.place.join("stop-log")).expect("a good journal");
+    verify(&files.place.join("data"), Some(&files.place.join("stop-log")), None)
+        .expect("a good journal");
     std::fs::remove_dir_all(&files.place).expect("removed");
 }

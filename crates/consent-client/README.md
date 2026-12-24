@@ -56,8 +56,8 @@ consent-client gate --url https://consent.example:8445 --token-file recorder.tok
 
 - If both processes are killed in the same moment, rtpengine records on until somebody stops it.
   The next start of the gate does that, and so does `gate --stop-only`: let the service manager run
-  it after the gate has ended, with systemd as `ExecStopPost=`. What was written meanwhile stays in the
-  closed folder.
+  it after the gate has ended, with systemd as `ExecStopPost=`. Of what was written meanwhile,
+  only the packets of the intervals in which everybody had agreed leave the closed folder.
 - Between a no and the end of the recording lies up to about a second. These packets do not leave the
   closed folder either.
 - A dispute keeps a stretch in the closed folder until a member of staff has closed it.

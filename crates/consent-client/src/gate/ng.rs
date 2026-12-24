@@ -52,6 +52,15 @@ impl Rtpengine {
         self.command("stop recording", call_id)
     }
 
+    /// Whether it has this call.
+    pub(super) fn has(&self, call_id: &str) -> Result<bool, NgError> {
+        match self.command("query", call_id) {
+            Ok(()) => Ok(true),
+            Err(NgError::UnknownCall) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Whether it answers at all.
     pub(super) fn ping(&self) -> Result<(), NgError> {
         self.send("d7:command4:pinge").map(|_| ())

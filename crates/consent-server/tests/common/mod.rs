@@ -96,10 +96,11 @@ pub struct Files {
 }
 
 /// Who has which rights.
-const ROLES: [(&str, &[Right]); 6] = [
+const ROLES: [(&str, &[Right]); 7] = [
     ("switchboard", &[Right::Evidence, Right::Stop]),
     ("messages", &[Right::Reply]),
-    ("recorder", &[Right::Ask]),
+    ("recorder", &[Right::Ask, Right::Record]),
+    ("asker", &[Right::Ask]),
     ("website", &[Right::Stop]),
     ("customers", &[Right::Contacts]),
     ("staff", &[Right::Resolve, Right::Audit]),

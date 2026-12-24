@@ -25,21 +25,31 @@ pub struct Relay {
     threads: Vec<JoinHandle<()>>,
     /// The calls of the small relay, with the file of each that is recorded.
     calls: Arc<Mutex<BTreeMap<String, Option<File>>>>,
-    /// The IP address at which the real one takes media.
-    real: bool,
+    pub real: bool,
+    /// The small one does what it is told to start, says nothing, and ignores the rest.
+    pub silent: Arc<AtomicBool>,
 }
 
 impl Relay {
     /// `place` is for the files of the small one.
     pub fn new(place: &Path) -> Self {
         let (end, calls) = (Arc::new(AtomicBool::new(false)), Arc::default());
+        let silent = Arc::default();
         if let Ok(real) = std::env::var("CONSENT_TEST_RTPENGINE") {
             // Its address and its recording-dir.
             let (address, directory) = real.split_once(' ').expect("an address and a directory");
             let address = address.parse().expect("an address");
             let recording_dir = PathBuf::from(directory);
             let _ = fs::remove_dir_all(recording_dir.join("consent-gate"));
-            return Self { address, recording_dir, end, threads: Vec::new(), calls, real: true };
+            return Self {
+                address,
+                recording_dir,
+                end,
+                threads: Vec::new(),
+                calls,
+                real: true,
+                silent,
+            };
         }
         let recording_dir = place.join("recordings");
         for name in ["pcaps", "metadata"] {
@@ -48,7 +58,7 @@ impl Relay {
         let socket = UdpSocket::bind("127.0.0.1:0").expect("a port");
         let address = socket.local_addr().expect("an address");
         let mut relay =
-            Self { address, recording_dir, end, threads: Vec::new(), calls, real: false };
+            Self { address, recording_dir, end, threads: Vec::new(), calls, real: false, silent };
         relay.answer(socket);
         relay.write();
         relay
@@ -58,6 +68,7 @@ impl Relay {
     fn answer(&mut self, socket: UdpSocket) {
         socket.set_read_timeout(Some(PACKET)).expect("a time");
         let (end, calls) = (Arc::clone(&self.end), Arc::clone(&self.calls));
+        let silent = Arc::clone(&self.silent);
         let directory = self.recording_dir.join("pcaps");
         self.threads.push(std::thread::spawn(move || {
             let mut buffer = [0; 4096];
@@ -70,6 +81,13 @@ impl Relay {
                     let (len, rest) = rest.split_once(':')?;
                     rest.get(..len.parse().ok()?)
                 };
+                let is_silent = silent.load(SeqCst);
+                if is_silent && field("7:command") != Some("start recording") {
+                    // But for the question whether it has the call.
+                    if field("7:command") != Some("query") {
+                        continue;
+                    }
+                }
                 let mut calls = calls.lock().expect("the calls");
                 let answer = match (field("7:command"), field("7:call-id")) {
                     (Some("ping"), _) => "d6:result4:ponge",
@@ -87,6 +105,9 @@ impl Relay {
                     _ => "d12:error-reason15:Unknown call-id6:result5:errore",
                 };
                 drop(calls);
+                if is_silent && field("7:command") == Some("start recording") {
+                    continue;
+                }
                 let answer = format!("{cookie} {answer}");
                 socket.send_to(answer.as_bytes(), from).expect("sent");
             }

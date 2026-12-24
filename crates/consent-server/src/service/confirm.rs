@@ -398,7 +398,15 @@ impl Service {
                         }
                     }
                     let person = Some(person);
-                    acts.push(Act::Dispute { id, time: now, person, session, party, refused });
+                    acts.push(Act::Dispute {
+                        id,
+                        time: now,
+                        person,
+                        session,
+                        party,
+                        refused,
+                        lines: Vec::new(),
+                    });
                 }
                 store.stop(now, &acts, |change| {
                     let sql = "UPDATE asked SET state = 'no' WHERE time > ?2 AND contact IN

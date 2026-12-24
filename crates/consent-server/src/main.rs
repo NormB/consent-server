@@ -52,10 +52,19 @@ enum Command {
     /// Answer questions until the process gets SIGINT or SIGTERM. At a SIGHUP the
     /// certificates, the rules and the tokens are read again.
     Serve(ServeOptions),
-    /// Check the journal, its signatures and the stop log. The server must be stopped.
+    /// Check the journal and its signatures, and change nothing. The server must be
+    /// stopped.
     Verify {
-        #[command(flatten)]
-        directories: Directories,
+        /// The directory with the database.
+        #[arg(long, value_name = "DIR")]
+        data: PathBuf,
+        /// The directory of the stop log, to compare it too. This needs the store key.
+        #[arg(long, value_name = "DIR")]
+        stop_log: Option<PathBuf>,
+        /// The public key of the server in PEM, from another place than beside the
+        /// database: whoever can change both could sign everything anew.
+        #[arg(long, value_name = "PEM")]
+        public_key: Option<PathBuf>,
     },
     /// Make tokens for the programs that talk to the server.
     #[command(subcommand)]
@@ -150,6 +159,8 @@ enum RightName {
     Reply,
     /// Asks "may I?".
     Ask,
+    /// Sees which calls a gate is to record, and when everybody had agreed.
+    Record,
     /// Withdraws and disputes.
     Stop,
     /// Changes contacts, and erases people.
@@ -166,6 +177,7 @@ impl From<RightName> for Right {
             RightName::Evidence => Self::Evidence,
             RightName::Reply => Self::Reply,
             RightName::Ask => Self::Ask,
+            RightName::Record => Self::Record,
             RightName::Stop => Self::Stop,
             RightName::Contacts => Self::Contacts,
             RightName::Resolve => Self::Resolve,
@@ -229,8 +241,10 @@ fn main() -> ExitCode {
             init(&data, &stop_log, algorithm).map_err(Into::into)
         }
         Command::Serve(options) => run(options),
-        Command::Verify { directories: Directories { data, stop_log } } => {
-            verify(&data, &stop_log).map(|found| println!("ok: {found}")).map_err(Into::into)
+        Command::Verify { data, stop_log, public_key } => {
+            verify(&data, stop_log.as_deref(), public_key.as_deref())
+                .map(|found| println!("ok: {found}\nkey: {}", found.key))
+                .map_err(Into::into)
         }
         Command::Token(TokenCommand::Create { tokens, name, right, agent }) => {
             let rights: Vec<_> = right.into_iter().map(Right::from).collect();

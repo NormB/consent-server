@@ -9,37 +9,60 @@ use std::io::Read as _;
 use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
-use crate::crypto::{Hash, base64url, from_base64url, is_equal, mac};
+use crate::crypto::{Hash, base64url, from_base64url, hash, is_equal, mac};
 use crate::{Error, files};
 
 const STOPS: &str = "stops.log";
 const CHECKPOINTS: &str = "checkpoints.log";
 const POSITION: &str = "position";
 
-/// One act, sealed, with the code that chains it to those before it.
+/// One act, sealed, with the code that chains it to those before it. The chain is over a
+/// hash of the act, so that an erasure can blank the act and the chain still holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Line {
     pub(crate) number: u64,
-    pub(crate) act: Vec<u8>,
+    /// `None`: it named somebody who was erased.
+    pub(crate) act: Option<Vec<u8>>,
+    pub(crate) hash: Hash,
     pub(crate) mac: Hash,
 }
 
 /// The code of the line after the one with the code `before`.
-pub(crate) fn chain(key: &Hash, before: &Hash, number: u64, act: &[u8]) -> Hash {
-    mac(key, &[before, &number.to_be_bytes(), act])
+fn chain(key: &Hash, before: &Hash, number: u64, hash: &Hash) -> Hash {
+    mac(key, &[before, &number.to_be_bytes(), hash])
 }
 
 impl Line {
+    /// The line after the one with the code `before`.
+    pub(crate) fn new(key: &Hash, before: &Hash, number: u64, act: Vec<u8>) -> Self {
+        let hash = hash(&[&act]);
+        Self { number, act: Some(act), hash, mac: chain(key, before, number, &hash) }
+    }
+
     fn to_text(&self) -> String {
-        format!("{} {} {}\n", self.number, base64url(&self.act), base64url(&self.mac))
+        let act = self.act.as_ref().map_or("-".to_owned(), |act| base64url(act));
+        format!("{} {act} {} {}\n", self.number, base64url(&self.hash), base64url(&self.mac))
     }
 
     fn read(text: &str) -> Option<Self> {
         let mut parts = text.split(' ');
         let number = parts.next()?.parse().ok()?;
-        let act = from_base64url(parts.next()?)?;
-        let mac = from_base64url(parts.next()?)?.try_into().ok()?;
-        parts.next().is_none().then_some(Self { number, act, mac })
+        let act = match parts.next()? {
+            "-" => None,
+            act => Some(from_base64url(act)?),
+        };
+        let found = Self {
+            number,
+            act,
+            hash: from_base64url(parts.next()?)?.try_into().ok()?,
+            mac: from_base64url(parts.next()?)?.try_into().ok()?,
+        };
+        let fits = found.act.as_ref().is_none_or(|act| hash(&[act]) == found.hash);
+        (parts.next().is_none() && fits).then_some(found)
+    }
+
+    fn follows(&self, key: &Hash, before: &Hash, number: u64) -> bool {
+        self.number == number && is_equal(&self.mac, &chain(key, before, number, &self.hash))
     }
 }
 
@@ -143,8 +166,7 @@ impl StopLog {
         for one in text.split_inclusive('\n').filter(|one| one.ends_with('\n')) {
             let number = lines.len() as u64 + 1;
             let line = Line::read(one.trim_end_matches('\n'))
-                .filter(|line| line.number == number)
-                .filter(|line| is_equal(&line.mac, &chain(key, &before, number, &line.act)))
+                .filter(|line| line.follows(key, &before, number))
                 .ok_or_else(|| format!("{STOPS}: line {number} is damaged"))?;
             before = line.mac;
             len += one.len() as u64;
@@ -224,6 +246,29 @@ impl StopLog {
         self.read(key).map(|_| ()).map_err(Error::new)
     }
 
+    /// Writes the acts anew, after an erasure has blanked some, and removes older copies
+    /// of them.
+    pub(crate) fn rewrite(&mut self, lines: &[Line]) -> Result<(), Error> {
+        let path = self.directory.join(STOPS);
+        let Some(open) = &mut self.open else {
+            return Err(Error::new(format!("{}: it cannot be used", path.display())));
+        };
+        let text: String = lines.iter().map(Line::to_text).collect();
+        let new = self.directory.join("stops.new");
+        let _ = std::fs::remove_file(&new);
+        files::write_new(&new, &text, 0o600)?;
+        std::fs::rename(&new, &path).map_err(Error::file(&path))?;
+        open.stops = append(&path, false)?;
+        open.len = text.len() as u64;
+        for entry in self.directory.read_dir().map_err(Error::file(&self.directory))? {
+            let entry = entry.map_err(Error::file(&self.directory))?;
+            if entry.file_name().to_string_lossy().starts_with("stops.log-before-") {
+                std::fs::remove_file(entry.path()).map_err(Error::file(&entry.path()))?;
+            }
+        }
+        files::sync_directory(&self.directory)
+    }
+
     /// Whether both directories are on one volume, so that one broken disk or one
     /// restored backup takes both.
     pub(crate) fn shares_volume(&self, data: &Path) -> Result<bool, Error> {
@@ -251,11 +296,8 @@ mod tests {
         let mark = Mark { epoch: "e".to_owned(), seq: 7 };
         let key = [1; 48];
         StopLog::create(&place, &mark).expect("a stop log");
-        let line = |number, before: &Hash, act: &[u8]| Line {
-            number,
-            act: act.to_vec(),
-            mac: chain(&key, before, number, act),
-        };
+        let line =
+            |number, before: &Hash, act: &[u8]| Line::new(&key, before, number, act.to_vec());
         let first = line(1, &[0; 48], b"one");
         let second = line(2, &first.mac, b"two");
         let (mut log, found) = StopLog::open(&place, &key).expect("the directory");
@@ -273,7 +315,20 @@ mod tests {
         log.add(std::slice::from_ref(&third)).expect("written");
         drop(log);
         let (log, found) = StopLog::open(&place, &key).expect("the directory");
-        assert_eq!(found.expect("good").lines.last(), Some(&third));
+        let found = found.expect("good");
+        assert_eq!(found.lines.last(), Some(&third));
+
+        // One act is blanked, and the chain still holds.
+        let mut lines = found.lines;
+        lines[1].act = None;
+        let mut log = log;
+        log.rewrite(&lines).expect("written");
+        let fourth = line(4, &third.mac, b"four");
+        log.add(std::slice::from_ref(&fourth)).expect("written");
+        drop(log);
+        lines.push(fourth);
+        let (log, found) = StopLog::open(&place, &key).expect("the directory");
+        assert_eq!(found.expect("good").lines, lines);
         drop(log);
 
         // One without its first line, and one with a changed act.

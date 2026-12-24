@@ -297,6 +297,30 @@ fn what_a_gate_left_open_is_stopped_by_whoever_comes_next() {
     scene.until("the next one stops it", Duration::from_secs(4), stopped);
 }
 
+/// Only with the small relay: a real one cannot be told to be silent.
+#[test]
+fn a_start_and_a_stop_without_an_answer_are_not_forgotten() {
+    let mut scene = Scene::new("gate-silent");
+    if scene.relay.real {
+        return;
+    }
+    scene.start_gate();
+    let call = scene.call("silent");
+    scene.relay.silent.store(true, std::sync::atomic::Ordering::SeqCst);
+    scene.press(&call, true);
+    scene.until("it records", Duration::from_secs(5), Scene::is_recording);
+    let first = scene.open_stretches();
+    assert_eq!(first.len(), 1);
+    // rtpengine records, and has said nothing. Now it answers again, and nobody agrees any
+    // more.
+    std::thread::sleep(Duration::from_secs(4));
+    scene.press(&call, false);
+    assert_eq!(scene.open_stretches(), first);
+    scene.relay.silent.store(false, std::sync::atomic::Ordering::SeqCst);
+    scene.until("it stops", Duration::from_secs(4), |scene| !scene.is_recording());
+    scene.until("it is closed", Duration::from_secs(2), |scene| scene.open_stretches().is_empty());
+}
+
 #[test]
 fn a_gate_that_is_told_to_end_stops_first() {
     let mut scene = Scene::new("gate-term");
@@ -356,8 +380,11 @@ fn a_recording_begins_when_the_relay_has_the_call() {
     let body = json!({"call_ids": [id], "recorder": "relay-1", "parties": [{"kind": "human"}]});
     let answer = scene.server.post("switchboard", "/v1/sessions", &body).expect("a session");
     scene.press(answer["session"].as_str().expect("a name"), true);
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_secs(3));
     assert!(!scene.is_recording());
+    // No yes was asked for that nobody could use.
+    let journal = scene.server.get("staff", "/v1/journal").to_string();
+    assert!(!journal.contains("dec_"), "{journal}");
     scene.relay.call(&id);
     scene.recorded();
     let path = format!("/v1/sessions/{}/end", answer["session"].as_str().expect("a name"));

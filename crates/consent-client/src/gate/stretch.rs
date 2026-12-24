@@ -33,6 +33,16 @@ pub(super) struct Stretch {
     files: Vec<String>,
 }
 
+/// What became of the beginning of a stretch.
+pub(super) enum Started {
+    Yes(Stretch),
+    /// rtpengine has no such call, or does not record it.
+    No,
+    /// It did not answer, not even to the order to stop. Perhaps it records, so it has to
+    /// be told to stop until it answers.
+    Unsure(Stretch),
+}
+
 /// What became of a stretch.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Handed {
@@ -156,13 +166,13 @@ impl Places {
     }
 
     /// Begins to record. It is on the disk first, so that whoever comes after a crash
-    /// knows what to stop. `Ok(None)`: rtpengine has no such call.
+    /// knows what to stop.
     pub(super) fn start(
         &self,
         rtpengine: &Rtpengine,
         session: &str,
         call_id: &str,
-    ) -> Result<Option<Stretch>, String> {
+    ) -> Result<Started, String> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
         let stretch = Stretch {
             id: format!("{session}-{now}-{}", boot_time().as_nanos() % 1_000_000),
@@ -173,19 +183,25 @@ impl Places {
         };
         self.store(&stretch).map_err(of_file(&self.path(&stretch.id)))?;
         match rtpengine.start(call_id) {
-            Ok(()) => Ok(Some(stretch)),
+            Ok(()) => Ok(Started::Yes(stretch)),
             Err(error) => {
                 if !matches!(error, NgError::NoAnswer(_)) {
                     let _ = fs::remove_file(self.path(&stretch.id));
                     return if matches!(error, NgError::UnknownCall) {
-                        Ok(None)
+                        Ok(Started::No)
                     } else {
                         Err(error.to_string())
                     };
                 }
                 // Perhaps it records and only its answer was lost.
                 log(&format!("{error}. The recording is stopped again"));
-                self.stop(rtpengine, stretch).map(|_| None)
+                Ok(match self.stop(rtpengine, stretch.clone()) {
+                    Ok(_) => Started::No,
+                    Err(error) => {
+                        log(&error);
+                        Started::Unsure(stretch)
+                    }
+                })
             }
         }
     }
@@ -202,7 +218,10 @@ impl Places {
             Ok(()) | Err(NgError::UnknownCall) => {}
             Err(error) => return Err(format!("{}: {error}", stretch.session)),
         }
-        let failed = |error: io::Error| format!("{}: {error}", stretch.id);
+        let id = stretch.id.clone();
+        let failed = |error: io::Error| format!("{id}: {error}");
+        // Somebody who was ended in the middle of this may have moved some already.
+        stretch.files = self.moved(&stretch.id).map_err(failed)?;
         for (from, name) in self.written(&stretch).map_err(failed)? {
             fs::rename(from, self.closed.join(&name)).map_err(failed)?;
             stretch.files.push(name);
@@ -211,6 +230,23 @@ impl Places {
         stretch.stopped = true;
         self.store(&stretch).map_err(failed)?;
         Ok(stretch)
+    }
+
+    /// The files of a stretch that are in the closed folder.
+    fn moved(&self, id: &str) -> io::Result<Vec<String>> {
+        let mut found = Vec::new();
+        for entry in self.closed.read_dir()? {
+            let name = entry?.file_name();
+            let number = |name: &str| {
+                let rest = name.strip_prefix(id)?.strip_prefix('-')?;
+                rest.strip_suffix(".pcap")?.parse::<usize>().ok()
+            };
+            if let Some(name) = name.to_str().filter(|name| number(name).is_some()) {
+                found.push(name.to_owned());
+            }
+        }
+        found.sort_unstable();
+        Ok(found)
     }
 
     /// What rtpengine wrote for the call of a stretch, and its names in the closed
@@ -222,7 +258,8 @@ impl Places {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             if call_id_of(name).is_some_and(|id| id == stretch.call_id.as_bytes()) {
-                found.push((entry.path(), format!("{}-{}.pcap", stretch.id, found.len())));
+                let number = stretch.files.len() + found.len();
+                found.push((entry.path(), format!("{}-{number}.pcap", stretch.id)));
                 let about = name.replace(".pcap", ".txt");
                 let _ = fs::remove_file(self.metadata.join(format!("rtpengine-meta-{about}")));
             }
@@ -382,6 +419,49 @@ mod tests {
         for other in ["a-b.pcap", "a-cc2a7b20788e111e.txt", "a%2-cc2a7b20788e111e.pcap"] {
             assert_eq!(id(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_stop_that_was_broken_off_leaves_no_file_behind() {
+        let place = std::env::temp_dir().join(format!("consent-stretch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&place);
+        for name in ["pcaps", "metadata", "out"] {
+            fs::create_dir_all(place.join(name)).expect("a directory");
+        }
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("a port");
+        let rtpengine = socket.local_addr().expect("an address");
+        std::thread::spawn(move || {
+            let mut buffer = [0; 1024];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer) {
+                let cookie = buffer[..len].split(|byte| *byte == b' ').next().expect("a cookie");
+                let answer = [cookie, b" d6:result2:oke"].concat();
+                socket.send_to(&answer, from).expect("sent");
+            }
+        });
+        let options = Options {
+            rtpengine,
+            recording_dir: place.clone(),
+            out: place.join("out"),
+            recorder: "x".to_owned(),
+            purpose: "record".to_owned(),
+        };
+        let places = Places::open(&options).expect("the directories");
+        let rtpengine = Rtpengine::new(rtpengine);
+        let started = places.start(&rtpengine, "ses_1", "call").expect("an answer");
+        let Started::Yes(stretch) = started else { panic!("it answered") };
+        // The file was moved, and then the process was ended.
+        let first = format!("{}-0.pcap", stretch.id);
+        fs::write(places.closed.join(&first), "one").expect("written");
+        fs::write(places.closed.join("ses_1-other-0.pcap"), "not mine").expect("written");
+        fs::write(places.pcaps.join("call-cc2a7b20788e111e.pcap"), "two").expect("written");
+        assert_eq!(places.open_stretches().len(), 1);
+        let stopped = places.stop(&rtpengine, stretch).expect("stopped");
+        assert_eq!(stopped.files, [first, format!("{}-1.pcap", stopped.id)]);
+        assert_eq!(places.waiting()[0].files, stopped.files);
+        for (name, text) in stopped.files.iter().zip(["one", "two"]) {
+            assert_eq!(fs::read_to_string(places.closed.join(name)).expect("a file"), text);
+        }
+        fs::remove_dir_all(&place).expect("removed");
     }
 
     #[test]

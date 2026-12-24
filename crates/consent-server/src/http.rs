@@ -399,11 +399,11 @@ impl Asked<'_> {
                 service.end_decision(id)
             }
             ["v1", "sessions", id, "agreed"] if post => {
-                self.by(Right::Ask)?;
+                self.by(Right::Record)?;
                 service.agreed(id, &self.read()?)
             }
             ["v1", "recordings"] if get => {
-                self.by(Right::Ask)?;
+                self.by(Right::Record)?;
                 service.recordings(self.parameter("recorder").unwrap_or_default())
             }
 
