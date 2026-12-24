@@ -10,10 +10,9 @@
 
 Before a program records, uses, shares or keeps a conversation, it asks: "May I?"
 
-**State: in design. There is no server yet.** Version 0.0.1 of the three crates holds
-the names and the first code: the model, the decision, and how long a yes may be used.
-This repository also has the [design](docs/design.md) and a
-[specification](docs/spec.md) with numbered rules.
+**State: first version.** The server, a client, and a gate that lets the media relay
+rtpengine record only while there is a yes. It is new, and no independent audit has been
+made. [Try it](crates/consent-server/README.md#try-it) goes through a call step by step.
 
 > [!IMPORTANT]
 > **A yes from this project will not make a recording lawful.** It says that consent
@@ -23,7 +22,7 @@ This repository also has the [design](docs/design.md) and a
 
 ## The question
 
-The server will say yes only if everybody who has to agree has agreed to that use, it
+The server says yes only if everybody who has to agree has agreed to that use, it
 was checked well enough who they are, and nobody has taken it back. If it does not
 know, the answer is no.
 
@@ -47,19 +46,17 @@ never counts.
 | Part | Today |
 |---|---|
 | [`consent`](crates/consent/README.md) | The model and the decision, without network, files or clock |
-| [`consent-client`](crates/consent-client/README.md) | How long a yes may be used. Nothing sends the question yet |
-| [`consent-server`](crates/consent-server/README.md) | A command that checks a file of rules. No server |
+| [`consent-client`](crates/consent-client/README.md) | A command and a library that ask, and the [gate for rtpengine](crates/consent-client/README.md#the-gate-for-rtpengine) |
+| [`consent-server`](crates/consent-server/README.md) | The server, with levels 0 and 2: one program and one SQLite file |
 
-What comes next:
+Connections need a post-quantum key exchange (ML-KEM, FIPS 203), and each record is signed
+with ML-DSA (FIPS 204). [Status](https://consent-server.com/docs/status/) says what is not
+built.
 
-1. **0.1:** the server with levels 0 and 2, withdrawal and dispute, and one recorder
-   that really stops when the answer is no.
-2. **0.2, directly after:** level 1, the check of the telephone companies' signatures
-   (STIR/SHAKEN).
+**Next is 0.2:** level 1, the check of the telephone companies' signatures (STIR/SHAKEN).
+No date is promised.
 
-No dates are promised.
-
-## What it will not be
+## What it is not
 
 - **Not a judge of the law.** No means that consent is not on file. It does not mean
   that the act is unlawful.
@@ -71,8 +68,8 @@ No dates are promised.
 
 ## Documents
 
-- [Design](docs/design.md): how it is meant to work, the threats, and what it cannot do
-- [Specification](docs/spec.md): the exact rules for version 1, and which are built
+- [Design](docs/design.md): how it works and why, the threats, and what it cannot do
+- [Specification](docs/spec.md): the exact rules for version 1, each with its test
 - [Changelog](CHANGELOG.md)
 - The same as a site: [consent-server.com](https://consent-server.com/)
 
@@ -105,7 +102,6 @@ Compared with the sources on 23 December 2026.
 | **EXPIRED** | [The Session Initiation Protocol (SIP) CONSENT Method](https://datatracker.ietf.org/doc/draft-camarillo-sip-consent-method/00/), `draft-camarillo-sip-consent-method-00` | 1 March 2006 |
 | Working group draft | [Personal Assertion Token (PASSporT) Extension for Signature-based Handling of Asserted information using toKENs (SHAKEN)](https://datatracker.ietf.org/doc/draft-ietf-stir-8588bis/04/), `draft-ietf-stir-8588bis-04` | 17 December 2026 |
 | Individual draft | [Post-Quantum Readiness and Cryptographic Agility for PASSporT](https://datatracker.ietf.org/doc/draft-peterson-stir-pq-agility/00/), `draft-peterson-stir-pq-agility-00` | 10 December 2026 |
-| Working group draft | [Supply Chain Integrity, Transparency, and Trust (SCITT) Reference APIs](https://datatracker.ietf.org/doc/draft-ietf-scitt-scrapi/11/), `draft-ietf-scitt-scrapi-11` | 26 June 2026 |
 
 <!-- End of the table. -->
 
@@ -115,14 +111,15 @@ The toolchain is pinned in `rust-toolchain.toml`.
 
 ```sh
 cargo build
-scripts/check-rust.sh   # format, clippy, documentation, tests
+scripts/check-rust.sh        # format, clippy, documentation, tests
+scripts/check-rtpengine.sh   # the gate with a real rtpengine, in a container
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md#setting-up) says which tools the checks need.
 
 ## Contributing
 
-- A flaw in the design is the most useful thing to report now: in an issue, or,
+- A flaw in the design or in the server is the most useful thing to report now: in an issue, or,
   if it is a security problem, as [SECURITY.md](SECURITY.md) describes.
 - [CONTRIBUTING.md](CONTRIBUTING.md) says how to propose a change. Every commit
   is signed and carries a DCO sign-off.

@@ -4,8 +4,7 @@ Changes that somebody who uses the project would notice. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions will
 follow [Semantic Versioning](https://semver.org/). Each crate has its own
 versions. An entry says what changed, then the effect, what to do, the limits and
-where to read more. Version 0.0.1 of the crates holds the names and the first code:
-there is no server yet.
+where to read more.
 
 ## [Unreleased]
 
@@ -14,6 +13,69 @@ there is no server yet.
 - **Website: a page lists the standards and drafts, each with its status.**
   - Effect: It says who wrote a document, whether it has expired, and what is used here. A weekly check reports what changed.
   - Docs: [Standards and drafts](https://consent-server.com/docs/standards/)
+
+- **Website: the pages describe the first version instead of a plan.**
+  - Effect: [Status](https://consent-server.com/docs/status/) lists what is built and what is not.
+
+## [consent-server 0.1.0] - 2026-12-23
+
+### Added
+
+- **`consent-server`: `serve` answers "may I?" over HTTPS.**
+  - Effect: A yes needs a rule, everybody's consent at the level of the rule, and no withdrawal or dispute. In doubt it is a no.
+  - Limit: It has levels 0 and 2. Signed numbers come with 0.2. A yes does not make an act lawful.
+  - Docs: [Try it](crates/consent-server/README.md#try-it)
+- **`consent-server`: a code through a known contact gives level 2.**
+  - Effect: The code of the call and the word of the message have to come back from a contact that was known for 7 days.
+  - Do: Name a program that sends messages with `--message-command`.
+  - Limit: The texts are in English. After the first import of contacts nobody reaches level 2 for a week.
+  - Docs: [A code through a known contact](crates/consent-server/README.md#a-code-through-a-known-contact)
+- **`consent-server`: consent can be withdrawn and disputed, by callers without a name too.**
+  - Effect: Ten digits stop one conversation later. A dispute finds the calls in somebody's name, and who relied on them.
+  - Docs: [The interface](crates/consent-server/README.md#the-interface)
+- **`consent-server`: a restored backup does not bring back what was withdrawn.**
+  - Effect: A second file has each act that ends a yes. A start does what the database lacks, or stays closed.
+  - Do: Put `--stop-log` on another volume, outside of the backup.
+  - Limit: Whoever restores both to one old moment is not noticed.
+  - Docs: [Backups](crates/consent-server/README.md#backups-and-a-restored-database)
+- **`consent-server`: connections and signatures are post-quantum by default.**
+  - Effect: TLS 1.3 with ML-KEM (FIPS 203) only, and each record is signed with ML-DSA-65 (FIPS 204).
+  - Do: For other clients, start with `--allow-classical-tls`.
+  - Limit: The database file as a whole is not encrypted.
+  - Docs: [What is protected](crates/consent-server/README.md#what-is-protected-and-how)
+
+### Changed
+
+- **`consent-server`: it needs Rust 1.89 to build, and a C compiler.**
+  - Was: Rust 1.85.
+
+## [consent-client 0.1.0] - 2026-12-23
+
+### Added
+
+- **`consent-client`: `gate` lets rtpengine record only while there is a yes.**
+  - Effect: Nothing is recorded before the yes. Recording stops when the yes ends, and when the gate ends or hangs.
+  - Limit: If both of its processes are killed at once, recording goes on until the next start, or `gate --stop-only`.
+  - Docs: [The gate for rtpengine](crates/consent-client/README.md#the-gate-for-rtpengine)
+- **`consent-client`: a command asks, and starts a program only after a yes.**
+  - Effect: `ask`, `run`, `withdraw` and `request` talk to the server over TLS with ML-KEM (FIPS 203).
+  - Docs: [The command](crates/consent-client/README.md#the-command)
+- **`consent-client`: the library sends the question.**
+  - Effect: `Client::ask` and `renew` give an answer with the time at which it was asked, and `boot_time` reads the clock.
+  - Docs: [The library](crates/consent-client/README.md#the-library)
+
+### Changed
+
+- **`consent-client`: `HeldYes` takes the new type `Answer`.**
+  - Was: It took a `Decision` of the crate `consent`.
+  - Effect: A yes of another epoch, after the server was restored, ends every yes that is held.
+
+## [consent 0.1.0] - 2026-12-23
+
+### Changed
+
+- **`consent`: the version that the first server uses.**
+  - Effect: Nothing is different from 0.0.1. From now on a change that breaks a caller needs 0.2.0.
 
 ## [consent 0.0.1] - 2026-12-23
 

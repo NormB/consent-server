@@ -1,6 +1,6 @@
 [package]
 name = "consent-client"
-description = "For programs that ask consent-server: how long a yes may be used. The part that sends the question is not built yet."
+description = "For programs that ask consent-server: the question, how long a yes may be used, and a gate that lets rtpengine record only with a yes."
 version.workspace = true
 edition.workspace = true
 rust-version = "1.85"
@@ -9,11 +9,36 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 keywords = ["consent", "privacy", "vcon", "telephony"]
-categories = ["authentication"]
+categories = ["command-line-utilities", "authentication"]
 include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
+[features]
+default = ["cli"]
+# The command. Without it the crate is the library alone.
+cli = ["dep:clap", "dep:signal-hook", "rustix/fs", "rustix/process"]
+
+[[bin]]
+name = "consent-client"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
-consent = { path = "../consent", version = "0.0.1" }
+clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "usage"], optional = true }
+rustix = { version = "1.1.7", features = ["time"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+signal-hook = { version = "0.4.6", default-features = false, optional = true }
+# The provider and the certificates that it trusts are given to it, so none of its
+# own are built in.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
+
+[dev-dependencies]
+# By path only, so it is left out of what is published.
+consent-server = { path = "../consent-server" }
+time = { version = "0.3.47", default-features = false, features = ["formatting", "std"] }
+tokio = { version = "1.54.2", default-features = false, features = ["sync"] }
 
 [lints]
 workspace = true

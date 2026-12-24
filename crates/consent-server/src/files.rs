@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! Files with secrets, and the directory of the server.
+
+use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{Read as _, Write as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::path::Path;
+
+use crate::Error;
+
+/// The most bytes of a file with a secret or with settings.
+const MAX_LEN: u64 = 1 << 20;
+
+/// Makes a directory that only this user can enter. One that is there must be
+/// empty, and is made private too.
+pub(crate) fn create_directory(path: &Path) -> Result<(), Error> {
+    if path.is_dir() {
+        if path.read_dir().map_err(Error::file(path))?.next().is_some() {
+            return Err(Error::new(format!("{}: the directory is not empty", path.display())));
+        }
+        let private = std::fs::Permissions::from_mode(0o700);
+        return std::fs::set_permissions(path, private).map_err(Error::file(path));
+    }
+    DirBuilder::new().mode(0o700).create(path).map_err(Error::file(path))?;
+    sync_directory(parent(path))
+}
+
+/// The directory that has the name of `path` in it.
+pub(crate) fn parent(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if parent != Path::new("") => parent,
+        _ => Path::new("."),
+    }
+}
+
+/// Writes the names in a directory to the disk.
+pub(crate) fn sync_directory(path: &Path) -> Result<(), Error> {
+    File::open(path).and_then(|directory| directory.sync_all()).map_err(Error::file(path))
+}
+
+/// Writes a new file with these rights. A file that is there stays.
+pub(crate) fn write_new(path: &Path, text: &str, mode: u32) -> Result<(), Error> {
+    let mut options = OpenOptions::new();
+    let options = options.write(true).create_new(true).mode(mode);
+    let written = options.open(path).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    written.map_err(Error::file(path))
+}
+
+pub(crate) fn read(path: &Path) -> Result<String, Error> {
+    let mut text = String::new();
+    let file = File::open(path).map_err(Error::file(path))?;
+    file.take(MAX_LEN).read_to_string(&mut text).map_err(Error::file(path))?;
+    Ok(text)
+}
+
+/// Reads a file that nobody but its owner can read or write.
+pub(crate) fn read_private(path: &Path) -> Result<String, Error> {
+    let mode = path.metadata().map_err(Error::file(path))?.permissions().mode();
+    if mode & 0o077 != 0 {
+        let path = path.display();
+        return Err(Error::new(format!(
+            "{path}: others than its owner can use this secret: chmod 600 {path}"
+        )));
+    }
+    read(path)
+}
+
+/// Takes the right to write to a directory, which one process has at a time. The
+/// system takes it back when the process ends, however that happens.
+pub(crate) fn lock(directory: &Path) -> Result<File, Error> {
+    let path = directory.join("lock");
+    let mut options = OpenOptions::new();
+    let options = options.write(true).create(true).truncate(false).mode(0o600);
+    let file = options.open(&path).map_err(Error::file(&path))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => {
+            Err(Error::new(format!("{}: another process uses it", directory.display())))
+        }
+        Err(TryLockError::Error(error)) => Err(Error::file(&path)(error)),
+    }
+}

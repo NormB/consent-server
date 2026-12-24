@@ -7,33 +7,35 @@ weight = 51
 group = "project"
 +++
 
-**In design. There is no server yet.** Version 0.0.1 of the three crates holds the names and the
-first code. No independent audit of the design or the code has been made.
+**First version.** 0.1 is the server with levels 0 and 2 and one recorder that stops. It is new:
+nobody outside the project has used it, and no independent audit has been made.
 
 ## Built
 
 | Part | What works |
 |---|---|
-| [`consent`](https://github.com/NormB/consent-server/blob/main/crates/consent/README.md) | The model and the decision: rules, records, evidence, levels, and the answer with its reasons. It has no network, no files and no clock |
-| [`consent-client`](https://github.com/NormB/consent-server/blob/main/crates/consent-client/README.md) | How long a yes may be used, counted from when the question was sent |
-| [`consent-server`](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md) | A command that reads a file of rules, says what each use asks for, and refuses what cannot work |
+| [`consent-server`](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md) | The server: HTTPS with post-quantum key exchange, one SQLite file, records signed with ML-DSA, a code through a known contact, withdrawal, a reference for callers without a name, dispute, the list of who relied on a yes, and a stop log against restored backups |
+| [`consent-client`](https://github.com/NormB/consent-server/blob/main/crates/consent-client/README.md) | A command and a library that ask, and that let a yes end in time. A gate that lets the media relay rtpengine record only while there is a yes |
+| [`consent`](https://github.com/NormB/consent-server/blob/main/crates/consent/README.md) | The model and the decision, without network, files or clock |
 
-Each rule of the [specification](@/docs/spec.md) that is built names its test.
+Each rule of the [specification](@/docs/spec.md) that is built names its test. The tests of the gate run
+with a real rtpengine, 12.5.1 of Debian 13. The calls are made by the tests.
 
 ## Not built
 
 | Part | What that means today |
 |---|---|
-| The server | Nothing can be asked over the network |
-| The store | No consent is kept anywhere |
-| Messages with a code | Nothing can reach level 2 by itself |
-| The check of signed numbers (STIR/SHAKEN) | Nothing can reach level 1 |
-| The recorder | Nothing is stopped |
+| The check of signed numbers (STIR/SHAKEN) | Nothing reaches level 1, and no rule can ask for it. It is next |
+| A login or an identity document | Nothing reaches level 3 |
+| A program that sends messages | You name one. Without it, only staff with a login reach level 2 |
+| Texts to contacts in other languages than English | They cannot be changed yet |
+| A gate for other recorders | rtpengine only. For other uses `consent-client run` starts a command after a yes |
+| A second server | If the server is down, each answer is no, and recordings end within their age limit |
+| Encryption of the whole database file | Contacts and Call-IDs are sealed. Ids of people, times and purposes are not |
+| Metrics | There is a page that says whether the server is ready |
 
 ## Next
 
-1. **0.1:** the server with levels 0 and 2, withdrawal and dispute, and one recorder that really
-   stops.
-2. **0.2, directly after:** level 1, the check of the signatures of the telephone companies.
+**0.2:** level 1, the check of the signatures of the telephone companies.
 
 The [design](@/docs/design.md#10-versions) has what comes after that. No dates are promised.

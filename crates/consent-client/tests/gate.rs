@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! The rules for a recorder in docs/spec.md, with the program as an operator runs it.
+#![cfg(target_os = "linux")]
+
+#[path = "../../consent-server/tests/common/mod.rs"]
+mod common;
+mod relay;
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use common::{Files, Server};
+use relay::{Relay, times};
+use serde_json::{Value, json};
+
+/// A yes that lives 6 seconds, so that a test can wait for its end.
+const LIFE: Duration = Duration::from_secs(6);
+const RULES: &str = "
+version = 1
+[purpose.record]
+about = 'participant'
+max_age_s = 6
+[purpose.share]
+about = 'participant'
+max_age_s = 0
+";
+
+struct Scene {
+    server: Server,
+    relay: Relay,
+    out: PathBuf,
+    gate: Option<Child>,
+}
+
+impl Scene {
+    fn new(name: &str) -> Self {
+        let server = Server::on(Files::new(name, RULES), 0);
+        let relay = Relay::new(&server.files.place);
+        let out = server.files.place.join("out");
+        fs::create_dir(&out).expect("a directory");
+        for (role, token) in &server.files.tokens {
+            let path = server.files.place.join(format!("{role}.token"));
+            fs::write(&path, token).expect("a token");
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+            fs::set_permissions(&path, mode).expect("the rights");
+        }
+        Self { server, relay, out, gate: None }
+    }
+
+    /// The program, with how to reach the server.
+    fn command(&self, name: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_consent-client"));
+        command.args([name, "--url", &self.server.url]);
+        command.arg("--token-file").arg(self.server.files.place.join("recorder.token"));
+        command.arg("--ca").arg(common::certificates().join("ca.pem"));
+        command
+    }
+
+    fn gate_command(&self) -> Command {
+        let mut command = self.command("gate");
+        command.args(["--recorder", "relay-1"]);
+        command.args(["--rtpengine", &self.relay.address.to_string()]);
+        command.arg("--recording-dir").arg(&self.relay.recording_dir);
+        command.arg("--out").arg(&self.out);
+        command
+    }
+
+    fn start_gate(&mut self) {
+        self.gate = Some(self.gate_command().spawn().expect("the gate runs"));
+    }
+
+    /// Two people talk, and the switchboard tells the server. Returns the session.
+    fn call(&mut self, id: &str) -> String {
+        // The same rtpengine can have calls of an earlier test.
+        let id = format!("{id}-{}@192.0.2.1", std::process::id());
+        self.relay.call(&id);
+        let parties = json!([{"kind": "human"}, {"kind": "machine"}]);
+        let body = json!({"call_ids": [id], "recorder": "relay-1", "parties": parties});
+        let answer = self.server.post("switchboard", "/v1/sessions", &body).expect("a session");
+        answer["session"].as_str().expect("a name").to_owned()
+    }
+
+    fn press(&self, call: &str, yes: bool) {
+        self.server.press(call, 0, &json!({"record": yes})).expect("filed");
+    }
+
+    fn is_recording(&self) -> bool {
+        !self.relay.files().is_empty()
+    }
+
+    /// Waits until this is so, and says how long that took.
+    fn until(&self, what: &str, longest: Duration, is_so: impl Fn(&Self) -> bool) -> Duration {
+        let start = Instant::now();
+        while !is_so(self) {
+            assert!(start.elapsed() < longest, "{what}: not after {longest:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        start.elapsed()
+    }
+
+    fn recorded(&self) {
+        self.until("it records", Duration::from_secs(8), Self::is_recording);
+        // Some packets.
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+
+    /// What has left the closed folder, in the order of time.
+    fn handed_on(&self) -> Vec<PathBuf> {
+        let entries = self.out.read_dir().expect("a directory");
+        let mut files: Vec<_> = entries.map(|entry| entry.expect("an entry").path()).collect();
+        files.retain(|path| path.extension().is_some_and(|end| end == "pcap"));
+        files.sort();
+        files
+    }
+
+    fn closed(&self) -> usize {
+        let place = self.relay.recording_dir.join("consent-gate").join("closed");
+        place.read_dir().map_or(0, Iterator::count)
+    }
+
+    /// The names of the stretches that are being recorded.
+    fn open_stretches(&self) -> Vec<String> {
+        let place = self.relay.recording_dir.join("consent-gate").join("stretches");
+        let Ok(entries) = place.read_dir() else { return Vec::new() };
+        let texts = entries.filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok());
+        let stretches = texts.filter_map(|text| serde_json::from_str::<Value>(&text).ok());
+        let open = stretches.filter(|stretch| stretch["stopped"] == false);
+        open.map(|stretch| stretch["id"].to_string()).collect()
+    }
+
+    fn supervisor(&self) -> u32 {
+        self.gate.as_ref().expect("a gate").id()
+    }
+
+    fn worker(&self) -> u32 {
+        let supervisor = self.supervisor().to_string();
+        let is_child = |id: &u32| {
+            // After the name, which is in brackets: the state and the parent.
+            let text = fs::read_to_string(format!("/proc/{id}/stat")).unwrap_or_default();
+            let rest = text.rsplit_once(") ").map(|(_, rest)| rest.to_owned());
+            rest.is_some_and(|rest| rest.split(' ').nth(1) == Some(supervisor.as_str()))
+        };
+        let entries = fs::read_dir("/proc").expect("the processes");
+        let mut ids =
+            entries.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok());
+        ids.find(is_child).expect("a worker")
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        if let Some(mut gate) = self.gate.take() {
+            signal("TERM", gate.id());
+            let _ = gate.wait();
+        }
+    }
+}
+
+fn signal(name: &str, process: u32) {
+    let done = Command::new("kill").args(["-s", name, &process.to_string()]).status();
+    assert!(done.expect("kill runs").success() || name == "TERM", "{name} {process}");
+}
+
+#[test]
+fn nothing_is_recorded_before_the_yes() {
+    let mut scene = Scene::new("gate-before");
+    scene.start_gate();
+    let call = scene.call("before");
+    let watch = Instant::now();
+    while watch.elapsed() < Duration::from_secs(2) {
+        assert!(!scene.is_recording(), "nobody has agreed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let before = scene.server.now();
+    scene.press(&call, true);
+    scene.recorded();
+    scene.press(&call, false);
+    let after = scene.server.now();
+    let took = scene.until("it stops", Duration::from_secs(4), |scene| !scene.is_recording());
+    eprintln!("stopped {took:?} after the no");
+    scene.until("it is handed on", Duration::from_secs(4), |scene| scene.closed() == 0);
+    let files = scene.handed_on();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let times = times(&files[0]);
+    assert!(times.len() > 10, "{}", times.len());
+    // Not a packet from before the yes, and none from after the no.
+    assert!(times.iter().all(|time| (before..=after).contains(time)), "{before} {after} {times:?}");
+}
+
+#[test]
+fn a_recording_stops_by_itself_when_the_yes_has_ended() {
+    let mut scene = Scene::new("gate-lease");
+    scene.start_gate();
+    let call = scene.call("lease");
+    scene.press(&call, true);
+    scene.recorded();
+    // It is renewed for as long as the server answers.
+    std::thread::sleep(LIFE);
+    assert!(scene.is_recording());
+    // Nobody tells the gate anything any more.
+    scene.server.stop();
+    let longest = LIFE + Duration::from_secs(1);
+    let took = scene.until("it stops", longest, |scene| !scene.is_recording());
+    eprintln!("stopped {took:?} after the server was gone");
+    assert!(scene.handed_on().is_empty(), "nobody has said that it may leave");
+    assert_eq!(scene.closed(), 1);
+}
+
+#[test]
+fn each_stretch_is_a_file_of_its_own() {
+    let mut scene = Scene::new("gate-stretches");
+    scene.start_gate();
+    let call = scene.call("stretches");
+    for number in 1..=2 {
+        scene.press(&call, true);
+        scene.recorded();
+        scene.press(&call, false);
+        scene.until("it stops", Duration::from_secs(4), |scene| !scene.is_recording());
+        let handed_on = |scene: &Scene| scene.handed_on().len() == number;
+        scene.until("it is handed on", Duration::from_secs(4), handed_on);
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    let files = scene.handed_on();
+    let (first, second) = (times(&files[0]), times(&files[1]));
+    assert!(first.len() > 10 && second.len() > 10);
+    assert!(first.last() < second.first(), "the first one was not written over");
+}
+
+#[test]
+fn a_gate_that_ends_or_hangs_records_nothing() {
+    let mut scene = Scene::new("gate-dies");
+    scene.start_gate();
+    let call = scene.call("dies");
+    scene.press(&call, true);
+    scene.recorded();
+    // The worker is ended, and then another one hangs. The supervisor stops what was
+    // open, and a new worker begins a new stretch.
+    for (name, longest) in [("KILL", 2), ("STOP", 5)] {
+        let (worker, open) = (scene.worker(), scene.open_stretches());
+        assert_eq!(open.len(), 1, "{open:?}");
+        signal(name, worker);
+        let stopped = |scene: &Scene| !scene.open_stretches().contains(&open[0]);
+        let took = scene.until(name, Duration::from_secs(longest), stopped);
+        eprintln!("{name}: stopped after {took:?}");
+        scene.until("another worker records", Duration::from_secs(8), |scene| {
+            scene.open_stretches().len() == 1 && scene.is_recording()
+        });
+        assert_ne!(scene.worker(), worker);
+    }
+    // The supervisor is ended: the worker stops everything and ends too.
+    let worker = scene.worker();
+    signal("KILL", scene.supervisor());
+    scene.gate.take().expect("a gate").wait().expect("it ends");
+    let took = scene.until("KILL", Duration::from_secs(2), |scene| !scene.is_recording());
+    eprintln!("supervisor: stopped after {took:?}");
+    let gone = |_: &Scene| {
+        let status = fs::read_to_string(format!("/proc/{worker}/status"));
+        status.is_ok_and(|text| text.contains("Z (zombie)"))
+            || !fs::exists(format!("/proc/{worker}")).expect("known")
+    };
+    scene.until("the worker ends", Duration::from_secs(5), gone);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!scene.is_recording());
+}
+
+#[test]
+fn what_a_gate_left_open_is_stopped_by_whoever_comes_next() {
+    let mut scene = Scene::new("gate-both");
+    scene.start_gate();
+    let call = scene.call("both");
+    scene.press(&call, true);
+    scene.recorded();
+    // Both processes at once, as if the machine had no memory left.
+    let kill_both = |scene: &mut Scene| {
+        let (worker, supervisor) = (scene.worker(), scene.supervisor());
+        signal("STOP", supervisor);
+        signal("KILL", worker);
+        signal("KILL", supervisor);
+        scene.gate.take().expect("a gate").wait().expect("it ends");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(scene.is_recording(), "nobody is left who could stop it");
+    };
+    kill_both(&mut scene);
+    // What a service manager runs after the gate.
+    let done = scene.gate_command().arg("--stop-only").status().expect("the program runs");
+    assert!(done.success() && !scene.is_recording());
+    // Or the next start.
+    scene.start_gate();
+    scene.recorded();
+    kill_both(&mut scene);
+    let open = scene.open_stretches();
+    scene.start_gate();
+    let stopped = |scene: &Scene| !scene.open_stretches().contains(&open[0]);
+    scene.until("the next one stops it", Duration::from_secs(4), stopped);
+}
+
+/// Only with the small relay: a real one cannot be told to be silent.
+#[test]
+fn a_start_and_a_stop_without_an_answer_are_not_forgotten() {
+    let mut scene = Scene::new("gate-silent");
+    if scene.relay.real {
+        return;
+    }
+    scene.start_gate();
+    let call = scene.call("silent");
+    scene.relay.silent.store(true, std::sync::atomic::Ordering::SeqCst);
+    scene.press(&call, true);
+    scene.until("it records", Duration::from_secs(5), Scene::is_recording);
+    let first = scene.open_stretches();
+    assert_eq!(first.len(), 1);
+    // rtpengine records, and has said nothing. Now it answers again, and nobody agrees any
+    // more.
+    std::thread::sleep(Duration::from_secs(4));
+    scene.press(&call, false);
+    assert_eq!(scene.open_stretches(), first);
+    scene.relay.silent.store(false, std::sync::atomic::Ordering::SeqCst);
+    scene.until("it stops", Duration::from_secs(4), |scene| !scene.is_recording());
+    scene.until("it is closed", Duration::from_secs(2), |scene| scene.open_stretches().is_empty());
+}
+
+#[test]
+fn a_gate_that_is_told_to_end_stops_first() {
+    let mut scene = Scene::new("gate-term");
+    scene.start_gate();
+    let call = scene.call("term");
+    scene.press(&call, true);
+    scene.recorded();
+    let mut gate = scene.gate.take().expect("a gate");
+    signal("TERM", gate.id());
+    assert!(gate.wait().expect("it ends").success());
+    assert!(!scene.is_recording());
+}
+
+#[test]
+fn only_what_everybody_agreed_to_leaves_the_closed_folder() {
+    let mut scene = Scene::new("gate-closed");
+    scene.start_gate();
+    let call = scene.call("closed");
+    scene.press(&call, true);
+    scene.recorded();
+    // Somebody joins. Until the gate hears of it the recording goes on.
+    let path = format!("/v1/sessions/{call}/parties");
+    scene.server.post("switchboard", &path, &json!({"kind": "human"})).expect("joined");
+    let joined = scene.server.now();
+    scene.until("it stops", Duration::from_secs(4), |scene| !scene.is_recording());
+    scene.until("it is handed on", Duration::from_secs(4), |scene| scene.handed_on().len() == 1);
+    let times = times(&scene.handed_on()[0]);
+    assert!(times.iter().all(|time| *time <= joined), "{joined} {times:?}");
+
+    // A dispute: it stays until somebody has looked.
+    scene.server.press(&call, 2, &json!({"record": true})).expect("filed");
+    scene.recorded();
+    let dispute = json!({"session": call, "party": 0});
+    let opened = scene.server.post("website", "/v1/disputes", &dispute).expect("a dispute");
+    scene.until("it stops", Duration::from_secs(4), |scene| !scene.is_recording());
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!((scene.closed(), scene.handed_on().len()), (1, 1), "{opened}");
+
+    // Somebody asks for the deletion of another call.
+    let other = scene.call("deleted");
+    let filed = scene.server.press(&other, 0, &json!({"record": true})).expect("filed");
+    scene.recorded();
+    let day = &scene.server.time()[..10];
+    let body = json!({"reference": filed["reference"], "call_date": day, "delete": true});
+    scene.server.post("website", "/v1/withdrawals", &body).expect("done");
+    scene.until("it is deleted", Duration::from_secs(5), |scene| {
+        !scene.is_recording() && scene.closed() == 1
+    });
+    assert_eq!(scene.handed_on().len(), 1);
+}
+
+#[test]
+fn a_recording_begins_when_the_relay_has_the_call() {
+    let mut scene = Scene::new("gate-early");
+    scene.start_gate();
+    let id = format!("early-{}@192.0.2.1", std::process::id());
+    let body = json!({"call_ids": [id], "recorder": "relay-1", "parties": [{"kind": "human"}]});
+    let answer = scene.server.post("switchboard", "/v1/sessions", &body).expect("a session");
+    scene.press(answer["session"].as_str().expect("a name"), true);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!scene.is_recording());
+    // No yes was asked for that nobody could use.
+    let journal = scene.server.get("staff", "/v1/journal").to_string();
+    assert!(!journal.contains("dec_"), "{journal}");
+    scene.relay.call(&id);
+    scene.recorded();
+    let path = format!("/v1/sessions/{}/end", answer["session"].as_str().expect("a name"));
+    scene.server.post("switchboard", &path, &json!({})).expect("ended");
+    scene.until("the call is over", Duration::from_secs(4), |scene| !scene.is_recording());
+    scene.until("it is handed on", Duration::from_secs(4), |scene| scene.handed_on().len() == 1);
+}
+
+#[test]
+fn without_the_server_a_yes_lives_to_its_end_and_no_longer() {
+    let mut scene = Scene::new("run");
+    let call = scene.call("run");
+    let run = |scene: &Scene, purpose: &str, command: &[&str]| {
+        let mut run = scene.command("run");
+        run.args(["--purpose", purpose, "--session", &call, "--"]).args(command);
+        run.stdout(Stdio::piped()).spawn().expect("the program runs")
+    };
+    // Without a yes the command does not start.
+    let done = run(&scene, "record", &["echo", "started"]).wait_with_output().expect("it ends");
+    assert_eq!((done.status.code(), done.stdout.len()), (Some(1), 0));
+    scene.server.press(&call, 0, &json!({"record": true, "share": true})).expect("filed");
+    for purpose in ["record", "share"] {
+        let done = run(&scene, purpose, &["echo", "started"]).wait_with_output().expect("it ends");
+        assert_eq!((done.status.code(), &done.stdout[..]), (Some(0), &b"started\n"[..]));
+    }
+    // A long one is ended when the yes ends, and no answer is a no then.
+    let start = Instant::now();
+    let mut long = run(&scene, "record", &["sleep", "60"]);
+    std::thread::sleep(LIFE + Duration::from_secs(1));
+    assert!(long.try_wait().expect("known").is_none(), "it was renewed");
+    scene.server.stop();
+    let stopped = Instant::now();
+    assert_eq!(long.wait().expect("it ends").code(), Some(1));
+    assert!(stopped.elapsed() < LIFE + Duration::from_secs(1), "{:?}", start.elapsed());
+    // Without a server nothing begins.
+    let done = run(&scene, "record", &["echo", "started"]).wait_with_output().expect("it ends");
+    assert_eq!((done.status.code(), done.stdout.len()), (Some(3), 0));
+}

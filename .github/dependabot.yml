@@ -24,3 +24,10 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: ci
+  - package-ecosystem: docker
+    directory: "/crates/consent-client/tests/rtpengine"
+    schedule:
+      interval: weekly
+    rebase-strategy: "disabled"
+    commit-message:
+      prefix: ci

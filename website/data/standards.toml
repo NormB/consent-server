@@ -214,18 +214,6 @@ authors = ["Jon Peterson", "Chris Wendt"]
 says = "Describes how the signatures on calling numbers could move to post-quantum algorithms."
 used = "reading only. Today these signatures are classical, and we cannot change that."
 
-[[entry]]
-group = "related"
-label = "Working group draft"
-name = "draft-ietf-scitt-scrapi"
-revision = "11"
-date = "2026-06-26"
-title = "Supply Chain Integrity, Transparency, and Trust (SCITT) Reference APIs"
-authors = ["Henk Birkholz", "Jon Geater", "Antoine Delignat-Lavaud"]
-note = "Approved, and with the RFC Editor for publication."
-says = "Defines how a program registers a signed statement in a log and gets a receipt."
-used = "The planned way of a checkpoint into a log, through scitt-server."
-
 # -- RFCs --
 
 [[entry]]
@@ -345,6 +333,17 @@ used = "The planned way to show later that the list of consents was not changed.
 [[entry]]
 group = "rfc"
 label = "RFC"
+name = "RFC 10103"
+standing = "Proposed Standard"
+date = "2026-12"
+title = "Supply Chain Integrity, Transparency, and Trust (SCITT) Reference APIs"
+authors = ["H. Birkholz", "J. Geater", "A. Delignat-Lavaud"]
+says = "Defines how a program registers a signed statement in a log and gets a receipt."
+used = "The planned way of a checkpoint into a log, through scitt-server."
+
+[[entry]]
+group = "rfc"
+label = "RFC"
 name = "RFC 9942"
 standing = "Proposed Standard"
 date = "2026-06"
@@ -362,7 +361,7 @@ date = "2026-05"
 title = "ML-DSA for JSON Object Signing and Encryption (JOSE) and CBOR Object Signing and Encryption (COSE)"
 authors = ["M. Prorock", "O. Steele"]
 says = "Defines how post-quantum signatures with ML-DSA are written in these formats."
-used = "The planned signatures of the server."
+used = "The signatures of the server on each record and each checkpoint: the names, the form of the key and its thumbprint."
 
 [[entry]]
 group = "rfc"
@@ -373,7 +372,7 @@ date = "2020-06"
 title = "JSON Canonicalization Scheme (JCS)"
 authors = ["A. Rundgren", "B. Jordan", "S. Erdtman"]
 says = "Defines one way to write JSON, so that the same content always has the same hash."
-used = "The planned entries of the journal."
+used = "The entries of the journal. Their text is in this form before a code is made over it."
 
 # -- Others --
 
@@ -445,7 +444,7 @@ title = "Module-Lattice-Based Key-Encapsulation Mechanism Standard"
 authors = ["NIST"]
 url = "https://csrc.nist.gov/pubs/fips/203/final"
 says = "Defines ML-KEM, with which two sides agree on a key, meant to resist quantum computers."
-used = "The planned default for all connections."
+used = "The key exchange of all connections: ML-KEM. Less needs an option with a name."
 
 [[entry]]
 group = "other"
@@ -456,7 +455,7 @@ title = "Module-Lattice-Based Digital Signature Standard"
 authors = ["NIST"]
 url = "https://csrc.nist.gov/pubs/fips/204/final"
 says = "Defines ML-DSA, a signature meant to resist quantum computers."
-used = "The planned signatures of the server."
+used = "The signatures of the server, and certificates for TLS: ML-DSA."
 
 [[entry]]
 group = "other"

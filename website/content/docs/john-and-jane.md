@@ -8,8 +8,8 @@ group = "start"
 +++
 
 Jane calls and says: "I am John. Yes, you may record. Yes, share my history with Acme." She is
-not John. Perhaps she has cloned his voice. This page goes through the design of the checks.
-The decision is [built](@/docs/status.md). The checks themselves are not.
+not John. Perhaps she has cloned his voice. This page goes through the checks. Levels 0
+and 2 are [built](@/docs/status.md), and each case below at these levels is a test.
 
 ## Two questions, not one
 
@@ -30,7 +30,7 @@ calls does not reach her call.
 | 2 contact confirmed | A code spoken in this call comes back from John's contact, with a word from the message to it | That it is John, or that he read it with care |
 | 3 identity checked | A login or a digital identity document | That he is free to choose |
 
-Levels 0 and 2 are planned for the first version, and level 1 directly after it.
+Levels 0 and 2 are built. Level 1 comes with version 0.2, and level 3 later.
 
 ## What Jane reaches
 

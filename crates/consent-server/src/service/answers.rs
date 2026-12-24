@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! "May I?"
+
+use consent::{Code, Decision, No, Question, Recipient, Yes, may_i};
+use rusqlite::{OptionalExtension as _, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Outcome, Service, conversation, name, purpose, recipient};
+use crate::Error;
+use crate::clock::to_text;
+use crate::crypto::random_name;
+use crate::error::Refusal;
+use crate::model::{DetailWord, Unit, word};
+use crate::rules_file::RulesFile;
+use crate::store::{Change, Filed, Session, Store};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Ask {
+    purpose: String,
+    session: String,
+    recipient: Option<String>,
+    detail: Option<DetailWord>,
+    /// The program that will use the yes.
+    used_by: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Renew {}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Intervals {
+    purpose: String,
+    recipient: Option<String>,
+    detail: Option<DetailWord>,
+}
+
+/// What is asked about a conversation.
+struct About<'a> {
+    purpose: &'a str,
+    recipient: Option<&'a str>,
+    detail: DetailWord,
+}
+
+/// The answer of the library to a question at the time `now`. With `then` the
+/// conversation is as it was then, and times are counted in milliseconds.
+fn judge(
+    rules: &RulesFile,
+    session: &Session,
+    records: &[Filed],
+    about: &About<'_>,
+    now: u64,
+    then: bool,
+) -> Result<Decision, Refusal> {
+    let unit = if then { Unit::Milliseconds } else { Unit::Seconds };
+    let purpose = purpose(about.purpose)?;
+    let recipient = about.recipient.map(Recipient::new);
+    let conversation = conversation(session, then.then_some(now), unit);
+    let mut question = Question::new(&purpose, &conversation);
+    question.recipient = recipient.as_ref();
+    question.detail = about.detail.into();
+    let records = records
+        .iter()
+        .map(|one| one.body.record(one.seq, &one.about, one.replaces, one.disputed, unit))
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(may_i(&rules.rules, &question, &records, unit.from(now)))
+}
+
+fn position(store: &Store) -> Value {
+    json!({"epoch": store.head.epoch, "seq": store.head.seq})
+}
+
+/// A no that is not about consent.
+fn plain_no(store: &Store, rules: &RulesFile, code: &str, detail: &str) -> Value {
+    json!({
+        "allow": false,
+        "reasons": [{"code": code, "detail": detail}],
+        "rules": rules.rules.version(),
+        "position": position(store),
+    })
+}
+
+fn no(store: &Store, no: &No) -> Value {
+    let reasons = no.reasons.iter().map(|reason| {
+        let mut value = json!({"code": reason.code.as_str()});
+        if let Some(party) = reason.party {
+            value["party"] = party.into();
+        }
+        if let Code::LevelTooLow { has, needs } = reason.code {
+            value["has"] = has.number().into();
+            value["needs"] = needs.number().into();
+        }
+        value
+    });
+    json!({
+        "allow": false,
+        "reasons": reasons.collect::<Vec<_>>(),
+        "rules": no.rules,
+        "position": position(store),
+    })
+}
+
+fn yes(store: &Store, yes: &Yes, decision: &str, records: &[Filed]) -> Value {
+    let basis = yes.basis.iter().map(|basis| {
+        let record = records.iter().find(|one| one.seq == basis.record);
+        json!({
+            "party": basis.party,
+            "record": record.map(|one| &one.body.handle),
+            "level": basis.level.number(),
+            "method": basis.method,
+        })
+    });
+    json!({
+        "allow": true,
+        "decision": decision,
+        "agreed_since": to_text(yes.agreed_since.unix() * 1000),
+        "max_age_s": yes.max_age_s,
+        "basis": basis.collect::<Vec<_>>(),
+        "rules": yes.rules,
+        "position": position(store),
+    })
+}
+
+impl Change<'_> {
+    /// Stores which records a decision rests on. Returns whether one is new.
+    fn rests_on(&self, decision: &str, yes: &Yes) -> Result<bool, Refusal> {
+        let mut is_new = false;
+        for basis in &yes.basis {
+            let sql = "INSERT OR IGNORE INTO basis (decision, record) VALUES (?1, ?2)";
+            is_new |= self.db.prepare_cached(sql)?.execute(params![decision, basis.record])? == 1;
+        }
+        Ok(is_new)
+    }
+}
+
+/// The handles of the records that a yes rests on.
+fn handles<'a>(yes: &Yes, records: &'a [Filed]) -> Vec<&'a str> {
+    let rests = |one: &&Filed| yes.basis.iter().any(|basis| basis.record == one.seq);
+    records.iter().filter(rests).map(|one| one.body.handle.as_str()).collect()
+}
+
+impl Service {
+    /// The answer, before anything of it is stored.
+    fn decide(
+        &self,
+        store: &Store,
+        rules: &RulesFile,
+        session: &str,
+        about: &About<'_>,
+    ) -> Result<Result<(Yes, Vec<Filed>), Value>, Refusal> {
+        let now = self.clock.now();
+        if let Err(why) = store.ready(now) {
+            return Ok(Err(plain_no(store, rules, "not-ready", &why)));
+        }
+        let session = store.session(session)?;
+        if session.deleted {
+            let text = "somebody of this conversation asked for its deletion";
+            return Ok(Err(plain_no(store, rules, "deleted", text)));
+        }
+        let records = store.records(&session, Some(about.purpose))?;
+        Ok(match judge(rules, &session, &records, about, now, false)? {
+            Decision::Yes(yes) => Ok((yes, records)),
+            Decision::No(reasons) => Err(no(store, &reasons)),
+        })
+    }
+
+    pub(crate) fn ask(&self, caller: &str, ask: &Ask) -> Outcome {
+        recipient(ask.recipient.as_deref())?;
+        name("used_by", &ask.used_by, 128)?;
+        let detail = ask.detail.unwrap_or(DetailWord::Full);
+        let about = About { purpose: &ask.purpose, recipient: ask.recipient.as_deref(), detail };
+        let mut store = self.store();
+        let settings = self.settings();
+        let rules = &settings.rules;
+        let decided = self.decide(&store, rules, &ask.session, &about)?;
+        let (given, records) = match decided {
+            Ok(yes) => yes,
+            Err(no) => return Ok(no),
+        };
+        // On the disk before anybody hears of it, so that nothing that relied on a
+        // record is missing in the list.
+        let id = random_name("dec_")?;
+        store.change(self.clock.now(), |change| {
+            let sql =
+                "INSERT INTO decision (id, time, session, purpose, recipient, detail, used_by)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+            let used_by = format!("{caller}: {}", ask.used_by);
+            let (recipient, detail) = (&ask.recipient, word(&detail));
+            change.db.prepare_cached(sql)?.execute(params![
+                id,
+                change.now,
+                ask.session,
+                ask.purpose,
+                recipient,
+                detail,
+                used_by
+            ])?;
+            change.rests_on(&id, &given)?;
+            let text = json!({
+                "decision": id, "purpose": ask.purpose, "recipient": ask.recipient,
+                "records": handles(&given, &records), "rules": given.rules,
+            });
+            change.event("decision", &text)?;
+            Ok(())
+        })?;
+        Ok(yes(&store, &given, &id, &records))
+    }
+
+    /// The same question again, for a long act. A yes that rests on nothing new is not
+    /// stored a second time.
+    pub(crate) fn renew(&self, id: &str, _: &Renew) -> Outcome {
+        let mut store = self.store();
+        let settings = self.settings();
+        let rules = &settings.rules;
+        let sql = "SELECT session, purpose, recipient, detail, ended FROM decision WHERE id = ?1";
+        let found = store.db().query_row(sql, [id], |row| {
+            let ended: Option<u64> = row.get(4)?;
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, ended.is_some()))
+        });
+        let found: Option<(String, String, Option<String>, String, bool)> = found.optional()?;
+        let Some((session, purpose, recipient, detail, ended)) = found else {
+            return Err(Refusal::new(404, "unknown-decision", "there is no such decision"));
+        };
+        if ended {
+            let text = "this decision has ended: ask anew";
+            return Ok(plain_no(&store, rules, "ended", text));
+        }
+        let detail = crate::model::from_word(&detail)?;
+        let about = About { purpose: &purpose, recipient: recipient.as_deref(), detail };
+        match self.decide(&store, rules, &session, &about)? {
+            Ok((given, records)) => {
+                let known: u64 = store.db().query_row(
+                    "SELECT count(*) FROM basis WHERE decision = ?1
+                        AND record IN (SELECT value FROM json_each(?2))",
+                    params![
+                        id,
+                        json!(given.basis.iter().map(|b| b.record).collect::<Vec<_>>()).to_string()
+                    ],
+                    |row| row.get(0),
+                )?;
+                if known != given.basis.len() as u64 {
+                    store.change(self.clock.now(), |change| {
+                        change.rests_on(id, &given)?;
+                        let records = handles(&given, &records);
+                        change.event("decision", &json!({"decision": id, "records": records}))
+                    })?;
+                }
+                Ok(yes(&store, &given, id, &records))
+            }
+            Err(no) => {
+                if store.ready(self.clock.now()).is_ok() {
+                    self.end(&mut store, id)?;
+                }
+                Ok(no)
+            }
+        }
+    }
+
+    fn end(&self, store: &mut Store, id: &str) -> Result<(), Refusal> {
+        store.change(self.clock.now(), |change| {
+            let sql = "UPDATE decision SET ended = ?2 WHERE id = ?1 AND ended IS NULL";
+            change.db.execute(sql, params![id, change.now])?;
+            Ok(())
+        })
+    }
+
+    /// The program says that it uses the yes no more.
+    pub(crate) fn end_decision(&self, id: &str) -> Outcome {
+        self.end(&mut self.store(), id)?;
+        Ok(json!({}))
+    }
+
+    /// When everybody who was there had agreed. Only what lies in these intervals may be
+    /// kept of a recording.
+    pub(crate) fn agreed(&self, id: &str, asked: &Intervals) -> Outcome {
+        recipient(asked.recipient.as_deref())?;
+        let about = About {
+            purpose: &asked.purpose,
+            recipient: asked.recipient.as_deref(),
+            detail: asked.detail.unwrap_or(DetailWord::Full),
+        };
+        let store = self.store();
+        let settings = self.settings();
+        let now = self.clock.now();
+        let answer = |state: &str, intervals: &[Value]| {
+            json!({
+                "session": id, "purpose": asked.purpose, "now": to_text(now), "state": state,
+                "intervals": intervals, "position": position(&store),
+            })
+        };
+        if store.ready(now).is_err() {
+            return Ok(answer("not-ready", &[]));
+        }
+        let session = store.session(id)?;
+        if session.deleted {
+            return Ok(answer("deleted", &[]));
+        }
+        let records = store.records(&session, Some(&asked.purpose))?;
+        if records.iter().any(|one| one.disputed) {
+            return Ok(answer("disputed", &[]));
+        }
+        // Every moment at which the answer can change.
+        let mut times = vec![session.began];
+        times.extend(session.parties.iter().map(|party| party.joined));
+        for one in &records {
+            times.push(one.body.time);
+            times.extend(one.body.until);
+        }
+        times.retain(|time| (session.began..=now).contains(time));
+        times.sort_unstable();
+        times.dedup();
+        let mut intervals: Vec<(u64, Option<u64>)> = Vec::new();
+        for time in times {
+            let counted: Vec<Filed> =
+                records.iter().filter(|one| one.body.time <= time).cloned().collect();
+            let answer = judge(&settings.rules, &session, &counted, &about, time, true)?;
+            match intervals.last_mut() {
+                Some((_, last @ None)) if !answer.is_yes() => *last = Some(time),
+                Some((_, None)) => {}
+                _ if answer.is_yes() => intervals.push((time, None)),
+                _ => {}
+            }
+        }
+        let intervals: Vec<_> = intervals
+            .into_iter()
+            .map(|(from, until)| json!({"from": to_text(from), "until": until.map(to_text)}))
+            .collect();
+        Ok(answer("ok", &intervals))
+    }
+}

@@ -1,0 +1,1099 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! The rules for the server in docs/spec.md, which names these tests.
+
+mod common;
+
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use common::{
+    DAY, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, MINUTE, RULES, SECOND, Server, share, text, why,
+};
+use consent_client::{Client, Error};
+use consent_server::{Clock, Options, Service, verify};
+use rustls::crypto::CryptoProvider;
+use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, ServerName};
+use serde_json::{Value, json};
+
+fn yes() -> Value {
+    json!({"record": true})
+}
+
+fn port(server: &Server) -> u16 {
+    server.url.rsplit_once(':').expect("a port").1.parse().expect("a port")
+}
+
+#[test]
+fn only_https_is_spoken_on_this_machine_too() {
+    let server = Server::start("https");
+    let mut stream = TcpStream::connect(("127.0.0.1", port(&server))).expect("a connection");
+    stream.write_all(b"GET /health HTTP/1.1\r\nhost: localhost\r\n\r\n").expect("sent");
+    let mut answer = Vec::new();
+    // It can end the connection in any way, but it says nothing in HTTP.
+    let _ = stream.read_to_end(&mut answer);
+    assert!(!answer.starts_with(b"HTTP"), "{}", String::from_utf8_lossy(&answer));
+
+    // The option for plain HTTP is for this machine only.
+    let files = common::Files::new("plain", RULES);
+    let service = Service::open(&files.places(), None, Clock::default()).expect("a service");
+    let everywhere = TcpListener::bind("0.0.0.0:0").expect("a port");
+    let error = consent_server::serve(service, everywhere, Options::plain_http());
+    assert!(error.expect_err("refused").to_string().contains("loopback"));
+}
+
+/// How a handshake with these key exchanges ends: with the one that was chosen, or not.
+fn shake_hands(port: u16, groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>) -> bool {
+    let mut roots = rustls::RootCertStore::empty();
+    for one in CertificateDer::pem_file_iter(common::certificates().join("ca.pem")).expect("a file")
+    {
+        roots.add(one.expect("a certificate")).expect("an authority");
+    }
+    let provider = CryptoProvider { kx_groups: groups, ..default_provider() };
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = ServerName::try_from("localhost").expect("a name");
+    let mut connection = rustls::ClientConnection::new(Arc::new(config), name).expect("a client");
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
+    while connection.is_handshaking() {
+        if connection.complete_io(&mut stream).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+fn tls_needs_ml_kem_unless_an_option_allows_less() {
+    let server = Server::start("ml-kem");
+    assert!(shake_hands(port(&server), vec![kx_group::X25519MLKEM768]));
+    assert!(!shake_hands(port(&server), vec![kx_group::X25519, kx_group::SECP256R1]));
+
+    let files = common::Files::new("classical", RULES);
+    let service = Service::open(&files.places(), None, Clock::default()).expect("a service");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("a port").port();
+    let (stop, stopped) = tokio::sync::watch::channel(());
+    let options = Options::https(common::tls().allow_classical()).until(stopped);
+    let running = std::thread::spawn(move || consent_server::serve(service, listener, options));
+    assert!(shake_hands(port, vec![kx_group::X25519]));
+    drop(stop);
+    running.join().expect("no panic").expect("a good end");
+}
+
+#[test]
+fn a_client_can_demand_a_certificate_with_ml_dsa() {
+    let server = Server::start("ml-dsa");
+    let mut settings = common::settings();
+    settings.require_post_quantum_certificate = true;
+    let client = Client::new(&server.url, "none", &settings).expect("a client");
+    let health = client.request("GET", "/health", &Value::Null).expect("an answer");
+    assert_eq!(health, json!({"ready": true}));
+
+    // A server that has a classical one only.
+    let place = common::directory("es256").join("made");
+    let which = consent_server::MadeCertificates::Classical;
+    let names = ["localhost".to_owned()];
+    consent_server::make_certificate(&place, &names, 2, which).expect("a certificate");
+    let files = common::Files::new("es256-server", RULES);
+    let service = Service::open(&files.places(), None, Clock::default()).expect("a service");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let url = format!("https://localhost:{}", listener.local_addr().expect("a port").port());
+    let (stop, stopped) = tokio::sync::watch::channel(());
+    let tls = consent_server::Tls::new(vec![(place.join("cert.pem"), place.join("key.pem"))]);
+    let options = Options::https(tls).until(stopped);
+    let running = std::thread::spawn(move || consent_server::serve(service, listener, options));
+    settings.ca = Some(std::fs::read_to_string(place.join("ca.pem")).expect("the authority"));
+    let strict = Client::new(&url, "none", &settings).expect("a client");
+    let refused = strict.request("GET", "/health", &Value::Null).expect_err("refused");
+    assert!(matches!(refused, Error::NoAnswer(_)), "{refused}");
+    settings.require_post_quantum_certificate = false;
+    let client = Client::new(&url, "none", &settings).expect("a client");
+    assert!(client.request("GET", "/health", &Value::Null).is_ok());
+    drop(stop);
+    running.join().expect("no panic").expect("a good end");
+}
+
+#[test]
+fn a_request_that_states_a_level_is_refused() {
+    let server = Server::start("level");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    let evidence = json!({
+        "party": 0, "answers": {"share": true}, "by": "key-press", "at": server.time(),
+        "prompt": {"id": "x", "version": 1, "language": "en"},
+    });
+    let bad = Err((400, "bad-request".to_owned()));
+    let evidence_path = format!("/v1/sessions/{call}/evidence");
+    let confirm_path = format!("/v1/sessions/{call}/confirmations");
+    let party = json!({"kind": "human", "level": 2});
+    let with_level = |mut body: Value| {
+        body["level"] = 2.into();
+        body
+    };
+    for (path, body) in [
+        (evidence_path.as_str(), with_level(evidence)),
+        (&confirm_path, with_level(share())),
+        ("/v1/sessions", json!({"parties": [party]})),
+        ("/v1/sessions", with_level(json!({"parties": []}))),
+    ] {
+        assert_eq!(server.post("switchboard", path, &body), bad, "{path} {body}");
+    }
+    let ask = with_level(json!({"purpose": "share", "session": call, "used_by": "x"}));
+    assert_eq!(server.post("recorder", "/v1/decisions", &ask), bad);
+}
+
+#[test]
+fn late_evidence_starts_no_recording_and_a_late_no_counts() {
+    let server = Server::start("late");
+    let call = server.call(None, JANES_NUMBER);
+    let press = |answers: Value, at: u64| {
+        server.post(
+            "switchboard",
+            &format!("/v1/sessions/{call}/evidence"),
+            &json!({
+                "party": 0, "answers": answers, "by": "key-press", "at": text(at),
+                "prompt": {"id": "x", "version": 1, "language": "en"},
+            }),
+        )
+    };
+    let late = Err((409, "late".to_owned()));
+    assert_eq!(press(yes(), server.now() - 11_000), late);
+    assert_eq!(press(yes(), server.now() + 11_500), late);
+    assert_eq!(server.why(&call, "record"), ["no-record"]);
+    press(yes(), server.now() - 5_000).expect("in time");
+    assert!(server.is_yes(&call, "record"));
+    press(json!({"record": false}), server.now() - 60_000).expect("a no is never late");
+    assert_eq!(server.why(&call, "record"), ["refused"]);
+}
+
+#[test]
+fn with_a_clock_before_the_last_entry_every_answer_is_no() {
+    let server = Server::start("clock");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&call, "record"));
+    server.advance(-HOUR);
+    assert_eq!(server.why(&call, "record"), ["not-ready"]);
+    assert_eq!(server.get("recorder", "/health")["ready"], false);
+    assert_eq!(server.press(&call, 0, &yes()), Err((503, "not-ready".to_owned())));
+    // Somebody can still stop.
+    let stop = json!({"session": call, "party": 0});
+    server.post("website", "/v1/withdrawals", &stop).expect("done");
+    server.advance(HOUR + SECOND);
+    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+}
+
+#[test]
+fn each_token_does_what_it_is_for_and_nothing_else() {
+    let server = Server::start("rights");
+    let call = server.call(None, JANES_NUMBER);
+    let ask = json!({"purpose": "record", "session": call, "used_by": "x"});
+    let stop = json!({"session": call, "party": 0});
+    for (role, method, path, body) in [
+        ("recorder", "POST", "/v1/sessions", json!({"parties": []})),
+        ("switchboard", "POST", "/v1/replies", json!({})),
+        ("messages", "POST", "/v1/decisions", ask.clone()),
+        ("recorder", "POST", "/v1/withdrawals", stop),
+        ("switchboard", "PUT", "/v1/people/x", json!({"contacts": []})),
+        ("customers", "POST", "/v1/release", json!({})),
+        ("customers", "GET", "/v1/journal", json!({})),
+    ] {
+        let refused = Err((403, "no-right".to_owned()));
+        assert_eq!(server.send(role, method, path, &body), refused, "{role} {path}");
+    }
+    let nobody = Client::new(&server.url, "cst_none", &common::settings()).expect("a client");
+    let refused = nobody.request("POST", "/v1/decisions", &ask).expect_err("refused");
+    assert!(matches!(refused, Error::Refused { status: 401, .. }), "{refused}");
+}
+
+#[test]
+fn whoever_asks_for_a_confirmation_gets_the_code_and_nothing_else() {
+    let server = Server::start("nothing-else");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    let path = format!("/v1/sessions/{call}/confirmations");
+    let answer = server.post("switchboard", &path, &share()).expect("a code");
+    let names: Vec<_> = answer.as_object().expect("an object").keys().collect();
+    assert_eq!(names, ["code", "confirmation", "ends"]);
+    let (all, message) = (answer.to_string(), server.last_message());
+    let code = answer["code"].as_str().expect("a code");
+    assert!(!all.contains(JOHNS_NUMBER) && !all.contains(&server.word()), "{all}");
+    assert!(!message.text.contains(code), "the code is spoken, and never written");
+    // It cannot choose the contact either.
+    let mut chosen = share();
+    chosen["contact"] = JANES_NUMBER.into();
+    assert_eq!(server.confirm(&call, &chosen), Err((400, "bad-request".to_owned())));
+    // It hears whether the contact confirmed, and not what it answered.
+    let one = answer["confirmation"].as_str().expect("a name");
+    let path = format!("{path}/{one}");
+    assert_eq!(server.get("switchboard", &path), json!({"confirmed": false}));
+    server.reply(JOHNS_NUMBER, "NO");
+    assert_eq!(server.get("switchboard", &path), json!({"confirmed": false}));
+}
+
+#[test]
+fn a_code_is_good_once_for_10_minutes_and_five_tries() {
+    let server = Server::start("code");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    let allowed = || server.ask_for(&call, "share", Some("acme"))["allow"] == true;
+    let send = |text: &str| server.reply(JOHNS_NUMBER, text);
+
+    let code = server.confirm(&call, &share()).expect("a code");
+    let word = server.word();
+    assert!(code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit()), "{code}");
+    assert!(word.bytes().all(|b| b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(&b)), "{word}");
+    server.advance(10 * MINUTE + SECOND);
+    assert_eq!(send(&format!("{word} {code}")), "not-confirmed", "too late");
+
+    let code = server.confirm(&call, &share()).expect("a code");
+    let word = server.word();
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for _ in 0..5 {
+        assert_eq!(send(&format!("{word} {wrong}")), "not-confirmed");
+    }
+    assert_eq!(send(&format!("{word} {code}")), "not-confirmed", "a sixth try");
+    assert!(!allowed());
+
+    server.advance(HOUR);
+    let code = server.confirm(&call, &share()).expect("a code");
+    let text = format!("{} {code}", server.word());
+    // From another number, on another way, and then in the order that John likes.
+    assert_eq!(server.reply(JANES_NUMBER, &text), "not-confirmed");
+    let app = json!({"channel": "app", "from": JOHNS_NUMBER, "text": text});
+    let app = server.post("messages", "/v1/replies", &app).expect("an answer");
+    assert_eq!(app["result"], "not-confirmed");
+    assert!(!allowed());
+    let turned = format!("{} {}", code, server.word().to_lowercase());
+    assert_eq!(send(&turned), "confirmed");
+    assert!(allowed());
+    assert_eq!(send(&turned), "not-confirmed", "it is good once");
+}
+
+#[test]
+fn a_call_to_the_contact_needs_the_code_alone() {
+    let server = Server::start("new-call");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    let mut body = share();
+    body["channel"] = "new-call".into();
+    let code = server.confirm(&call, &body).expect("a code");
+    let message = server.last_message();
+    assert_eq!((message.channel, message.contact.as_str()), ("new-call", JOHNS_NUMBER));
+    let keys = json!({"channel": "new-call", "from": JOHNS_NUMBER, "text": code});
+    let answer = server.post("messages", "/v1/replies", &keys).expect("an answer");
+    assert_eq!(answer["result"], "confirmed");
+    let yes = server.ask_for(&call, "share", Some("acme"));
+    assert_eq!(yes["basis"][0]["method"], "new-call");
+}
+
+#[test]
+fn a_contact_that_is_new_gives_no_level() {
+    let server = Server::start("new-contact");
+    server.put(JOHN, &json!([{"kind": "personal-mobile", "value": JANES_NUMBER}]));
+    for (days, known) in [(0, false), (6, false), (2, true)] {
+        server.advance(days * DAY);
+        let call = server.call(Some(JOHN), JANES_NUMBER);
+        assert_eq!(server.confirm(&call, &share()).is_ok(), known, "{days}");
+    }
+    // The one who had the old contact hears of a new one, and can say "not me".
+    let phones = server.phones.0.lock().expect("the messages").len();
+    server.advance(2 * HOUR);
+    server.put(JOHN, &json!([{"kind": "personal-mobile", "value": "+12025550178"}]));
+    let message = server.last_message();
+    assert_eq!(server.phones.0.lock().expect("the messages").len(), phones + 1);
+    assert_eq!(message.contact, JANES_NUMBER);
+    assert_eq!(server.reply(JANES_NUMBER, "no"), "disputed");
+}
+
+#[test]
+fn no_opens_a_dispute_and_stop_ends_the_messages_only() {
+    let server = Server::start("stop-words");
+    server.john_is_known();
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.john_confirms(&his, &share());
+    let words = ["STOP", "quit", "End", "REVOKE", "opt out", "CANCEL", "Unsubscribe."];
+    for (place, word) in words.into_iter().enumerate() {
+        let person = format!("person-{place}");
+        let number =
+            format!("+1202555{:04}", 1000 + word.len() * 7 + usize::from(word.as_bytes()[0]));
+        server.put(&person, &json!([{"kind": "personal-mobile", "value": number}]));
+        server.advance(8 * DAY);
+        let call = server.call(Some(&person), JANES_NUMBER);
+        server.press(&call, 0, &yes()).expect("filed");
+        let code = server.confirm(&call, &share()).expect("a code");
+        let shown = server.word();
+        assert_eq!(server.reply(&number, word), "stopped", "{word}");
+        let text = format!("{shown} {code}");
+        assert_eq!(server.reply(&number, &text), "not-confirmed", "{word}");
+        assert!(server.is_yes(&call, "record"), "{word}: this is no withdrawal");
+        let refused = server.confirm(&call, &share());
+        assert_eq!(refused, Err((409, "no-contact".to_owned())), "{word}: no more messages");
+    }
+    assert_eq!(server.ask_for(&his, "share", Some("acme"))["allow"], true);
+    // Nobody asked this number anything.
+    assert_eq!(server.reply("+12025550179", "NO"), "nothing-asked");
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    server.confirm(&call, &share()).expect("a code");
+    assert_eq!(server.reply(JOHNS_NUMBER, "NO"), "disputed");
+    // A yes after that does not count before somebody has looked.
+    server.john_confirms(&call, &share());
+    assert_eq!(why(&server.ask_for(&call, "share", Some("acme"))), ["disputed"]);
+}
+
+#[test]
+fn a_person_gets_3_messages_an_hour() {
+    let server = Server::start("flood");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    for _ in 0..3 {
+        server.confirm(&call, &share()).expect("a code");
+    }
+    let too_many = Err((429, "too-many-messages".to_owned()));
+    assert_eq!(server.confirm(&call, &share()), too_many);
+    let other = server.call(Some(JOHN), JANES_NUMBER);
+    assert_eq!(server.confirm(&other, &share()), too_many, "another call changes nothing");
+    assert_eq!(server.phones.0.lock().expect("the messages").len(), 3);
+    server.advance(HOUR);
+    server.confirm(&call, &share()).expect("a code");
+}
+
+#[test]
+fn a_reference_stops_its_conversation_and_no_other() {
+    let server = Server::start("reference");
+    let (one, other) = (server.call(None, JANES_NUMBER), server.call(None, JANES_NUMBER));
+    let reference = |call: &str| {
+        let answer = server.press(call, 0, &yes()).expect("filed");
+        answer["reference"].as_str().expect("a reference").to_owned()
+    };
+    let (mine, _) = (reference(&one), reference(&other));
+    assert!(mine.len() == 10 && mine.bytes().all(|byte| byte.is_ascii_digit()), "{mine}");
+    let withdraw = |reference: &str, day: &str| {
+        let body = json!({"reference": reference, "call_date": day, "delete": true});
+        server.post("website", "/v1/withdrawals", &body)
+    };
+    // Whoever is on a line can stop, and deletes nothing.
+    let line = json!({"session": one, "party": 0, "delete": true});
+    let refused = server.post("website", "/v1/withdrawals", &line);
+    assert_eq!(refused, Err((400, "bad-withdrawal".to_owned())));
+    let (today, unknown) = (&server.time()[..10], Err((404, "unknown-reference".to_owned())));
+    assert_eq!(withdraw(&mine, "2020-01-01"), unknown);
+    // As people read it out.
+    let spoken = format!("{} {} {}", &mine[..4], &mine[4..7], &mine[7..]);
+    let done = withdraw(&spoken, today).expect("done");
+    assert_eq!(done, json!({"done": true, "reached": "conversation", "second_copy": true}));
+    assert_eq!(server.why(&one, "record"), ["deleted"]);
+    let agreed = json!({"purpose": "record"});
+    let path = format!("/v1/sessions/{one}/agreed");
+    assert_eq!(server.post("recorder", &path, &agreed).expect("an answer")["state"], "deleted");
+    assert!(server.is_yes(&other, "record"));
+
+    // Guessing is slowed.
+    let guesses = (0..12).map(|guess| withdraw(&format!("{guess:010}"), today));
+    let codes: Vec<_> = guesses.map(|guess| guess.expect_err("no such call").1).collect();
+    assert!(codes.contains(&"too-many-tries".to_owned()), "{codes:?}");
+    assert_eq!(withdraw(&mine, today), Err((429, "too-many-tries".to_owned())));
+    server.advance(MINUTE);
+    withdraw(&mine, today).expect("done");
+}
+
+#[test]
+fn wrong_references_of_one_visitor_do_not_stop_the_others() {
+    let server = Server::start("visitors");
+    let call = server.call(None, JANES_NUMBER);
+    let reference = server.press(&call, 0, &yes()).expect("filed")["reference"].clone();
+    let withdraw = |client: &str, reference: &Value| {
+        let day = &server.time()[..10];
+        let body = json!({"reference": reference, "call_date": day, "client": client});
+        server.post("website", "/v1/withdrawals", &body)
+    };
+    for guess in 0..10 {
+        let refused = withdraw("one", &json!(format!("{guess:010}")));
+        assert_eq!(refused, Err((404, "unknown-reference".to_owned())));
+    }
+    assert_eq!(withdraw("one", &reference), Err((429, "too-many-tries".to_owned())));
+    withdraw("two", &reference).expect("done");
+    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+    // All of them together have a limit too: guessing stays slow.
+    let tries = (0..40).map(|guess| withdraw(&format!("v{guess}"), &json!("0000000000")));
+    let wrong = tries.filter(|one| *one == Err((404, "unknown-reference".to_owned())));
+    assert_eq!(wrong.count(), 20);
+}
+
+#[test]
+fn a_stop_reaches_the_line_and_its_person_and_no_staff() {
+    let server = Server::start("reach");
+    server.john_is_known();
+    let confirm_all = json!({"party": 0, "items": [{"purpose": "train", "scope": "all"}]});
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.john_confirms(&his, &confirm_all);
+    // An agent has agreed to the recording of all calls, after a login.
+    let staff = json!({"staff": true, "contacts": []});
+    server.send("customers", "PUT", "/v1/people/agent", &staff).expect("a member of staff");
+    let customer = json!({"kind": "human", "taken_for": JOHN, "number": JANES_NUMBER});
+    let agent = json!({"kind": "human", "taken_for": "agent", "staff_login": true});
+    let call = server.call_of(&json!([customer, agent]));
+    let path = format!("/v1/sessions/{call}/evidence");
+    server
+        .post(
+            "switchboard",
+            &path,
+            &json!({
+                "party": 1, "answers": {"record": true}, "by": "staff-login", "scope": "all",
+                "at": server.time(), "prompt": {"id": "staff", "version": 1, "language": "en"},
+            }),
+        )
+        .expect("filed");
+    server.press(&call, 0, &yes()).expect("filed");
+    let answer = server.ask(&call, "record");
+    assert_eq!(answer["basis"][1]["method"], "staff-login", "{answer}");
+
+    // Jane says "I am the agent, stop": that reaches her line and nobody else.
+    let liar = server.call(Some("agent"), JANES_NUMBER);
+    let done = server.post("website", "/v1/withdrawals", &json!({"session": liar, "party": 0}));
+    assert_eq!(done.expect("done")["reached"], "conversation");
+    assert!(server.is_yes(&call, "record"));
+    // Jane says "I am John, stop": his consents are paused.
+    let jane = server.call(Some(JOHN), JANES_NUMBER);
+    let done = server.post("website", "/v1/withdrawals", &json!({"session": jane, "party": 0}));
+    assert_eq!(done.expect("done")["reached"], "person");
+    assert_eq!(server.why(&his, "train"), ["withdrawn"]);
+    assert_eq!(server.why(&call, "record"), ["withdrawn"], "a call in his name too");
+    server.press(&call, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&call, "record"), "until a new yes of this line");
+    // The agent stops their own after the login.
+    let stop = json!({"session": call, "party": 1});
+    let done = server.post("switchboard", "/v1/withdrawals", &stop).expect("done");
+    assert_eq!(done["reached"], "person");
+    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+}
+
+#[test]
+fn a_dispute_finds_the_calls_in_which_the_name_was_claimed() {
+    let server = Server::start("dispute");
+    server.john_is_known();
+    let janes = server.call(Some(JOHN), JANES_NUMBER);
+    server.press(&janes, 0, &yes()).expect("filed");
+    let decision = server.ask(&janes, "record")["decision"].clone();
+    let stranger = server.call(None, JANES_NUMBER);
+    server.press(&stranger, 0, &yes()).expect("filed");
+    // Weeks later John calls: "that was not me".
+    server.advance(21 * DAY);
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    let dispute = json!({"session": his, "party": 0});
+    let opened = server.post("website", "/v1/disputes", &dispute).expect("a dispute");
+    let path = format!("/v1/disputes/{}", opened["dispute"].as_str().expect("a name"));
+    let found = server.get("staff", &path);
+    let calls: Vec<_> = found["calls"].as_array().expect("calls").iter().collect();
+    assert!(calls.iter().any(|call| call["session"] == json!(janes)), "{found}");
+    assert!(!found.to_string().contains(&stranger), "{found}");
+    assert_eq!(found["decisions"][0]["decision"], decision);
+    assert_eq!(found["decisions"][0]["doubtful"], true);
+    assert_eq!(server.why(&janes, "record"), ["disputed"]);
+    assert!(server.is_yes(&stranger, "record"));
+
+    // A member of staff finds that it was somebody else.
+    let mut close = json!({
+        "by": "A. Clerk", "reason": "John was abroad", "outcome": "other-person",
+    });
+    let close_path = format!("{path}/close");
+    let refused = server.post("staff", &close_path, &close);
+    assert_eq!(refused, Err((400, "no-calls".to_owned())));
+    close["calls"] = json!([janes]);
+    server.post("staff", &close_path, &close).expect("closed");
+    assert!(server.is_yes(&janes, "record"), "the line had agreed for itself");
+    let again = server.post("website", "/v1/disputes", &dispute).expect("a dispute");
+    let path = format!("/v1/disputes/{}", again["dispute"].as_str().expect("a name"));
+    assert!(!server.get("staff", &path).to_string().contains(&janes), "it is no call of his");
+}
+
+#[test]
+fn who_relied_on_a_record_is_listed_and_a_renewal_adds_nothing() {
+    let mut server = Server::start("relied");
+    let call = server.call(None, JANES_NUMBER);
+    let filed = server.press(&call, 0, &yes()).expect("filed");
+    let handle = filed["records"][0]["handle"].as_str().expect("a handle").to_owned();
+    let decision = server.ask(&call, "record");
+    let id = decision["decision"].as_str().expect("a name").to_owned();
+    let entries = |server: &Server| server.get("staff", "/v1/journal")["position"]["seq"].clone();
+    let before = entries(&server);
+    for _ in 0..3 {
+        let path = format!("/v1/decisions/{id}/renew");
+        let again = server.post("recorder", &path, &json!({})).expect("an answer");
+        assert_eq!((&again["allow"], &again["decision"]), (&json!(true), &json!(id)));
+    }
+    assert_eq!(entries(&server), before);
+    // It is on the disk, also after the process is gone.
+    server.restart(|_| ());
+    let path = format!("/v1/records/{handle}/decisions");
+    let list = server.get("staff", &path);
+    assert_eq!(list["decisions"].as_array().expect("a list").len(), 1);
+    assert_eq!(list["decisions"][0]["used_by"], "recorder: a test");
+    assert_eq!(list["decisions"][0]["ended"], Value::Null);
+
+    // Somebody joins and agrees: the decision rests on one record more.
+    let joined = json!({"kind": "human"});
+    let path = format!("/v1/sessions/{call}/parties");
+    server.post("switchboard", &path, &joined).expect("joined");
+    let renew = format!("/v1/decisions/{id}/renew");
+    let no = server.post("recorder", &renew, &json!({})).expect("an answer");
+    assert_eq!(why(&no), ["no-record"]);
+    let ended = server.post("recorder", &renew, &json!({})).expect("an answer");
+    assert_eq!(why(&ended), ["ended"], "a no ends it for good");
+}
+
+/// The parts of an answer about the intervals, in milliseconds after `start`.
+fn intervals(server: &Server, call: &str, start: u64) -> Vec<(i64, Option<i64>)> {
+    let path = format!("/v1/sessions/{call}/agreed");
+    let answer = server.post("recorder", &path, &json!({"purpose": "record"}));
+    let answer = answer.expect("an answer");
+    assert_eq!(answer["state"], "ok", "{answer}");
+    let format = &time::format_description::well_known::Rfc3339;
+    let start = i64::try_from(start).expect("a time");
+    let after = |value: &Value| {
+        let time = time::OffsetDateTime::parse(value.as_str()?, format).expect("a time");
+        let ms = i64::try_from(time.unix_timestamp_nanos() / 1_000_000).expect("a time");
+        Some(ms - start)
+    };
+    let list = answer["intervals"].as_array().expect("a list").iter();
+    list.map(|one| (after(&one["from"]).expect("a time"), after(&one["until"]))).collect()
+}
+
+#[test]
+fn the_intervals_are_those_in_which_everybody_had_agreed() {
+    let server = Server::start("intervals");
+    let start = server.now();
+    let call = server.call(None, JANES_NUMBER);
+    assert_eq!(intervals(&server, &call, start), []);
+    // The expected times are in seconds, and the test itself takes some time.
+    let near = |found: Vec<(i64, Option<i64>)>, expected: &[(i64, Option<i64>)]| {
+        let close = |a: i64, b: i64| (0..10_000).contains(&(a - b * 1000));
+        let same = found.len() == expected.len()
+            && found.iter().zip(expected).all(|(a, b)| {
+                close(a.0, b.0)
+                    && a.1.is_some() == b.1.is_some()
+                    && a.1.zip(b.1).is_none_or(|(a, b)| close(a, b))
+            });
+        assert!(same, "{found:?} {expected:?}");
+    };
+    server.advance(100 * SECOND);
+    server.press(&call, 0, &yes()).expect("filed");
+    server.advance(100 * SECOND);
+    near(intervals(&server, &call, start), &[(100, None)]);
+    let path = format!("/v1/sessions/{call}/parties");
+    server.post("switchboard", &path, &json!({"kind": "human"})).expect("joined");
+    server.advance(100 * SECOND);
+    near(intervals(&server, &call, start), &[(100, Some(200))]);
+    server.press(&call, 2, &yes()).expect("filed");
+    server.advance(100 * SECOND);
+    let stop = json!({"session": call, "party": 0});
+    server.post("switchboard", "/v1/withdrawals", &stop).expect("done");
+    server.advance(100 * SECOND);
+    near(intervals(&server, &call, start), &[(100, Some(200)), (300, Some(400))]);
+    server.post("switchboard", &format!("/v1/sessions/{call}/end"), &json!({})).expect("ended");
+    // Years later, when the yes has ended, it still says what was agreed to then.
+    server.advance(400 * DAY);
+    near(intervals(&server, &call, start), &[(100, Some(200)), (300, Some(400))]);
+}
+
+#[test]
+fn an_interval_begins_with_the_yes_and_ends_with_the_no() {
+    let server = Server::start("exact");
+    let call = server.call(None, JANES_NUMBER);
+    let before = server.now();
+    server.press(&call, 0, &yes()).expect("filed");
+    let given = server.now();
+    server.advance(5 * SECOND);
+    let refused = server.now();
+    server.press(&call, 0, &json!({"record": false})).expect("filed");
+    let after = server.now();
+    server.advance(5 * SECOND);
+    let found = intervals(&server, &call, 0);
+    let [(from, Some(until))] = found[..] else { panic!("{found:?}") };
+    let time = |ms: i64| u64::try_from(ms).expect("a time");
+    assert!((before..=given).contains(&time(from)), "{before} {from} {given}");
+    assert!((refused..=after).contains(&time(until)), "{refused} {until} {after}");
+}
+
+#[test]
+fn a_report_that_is_refused_closes_nothing() {
+    let server = Server::start("refused-report");
+    server.put("somebody", &json!([]));
+    let call = server.call_of(&json!([{"kind": "human"}, {"kind": "unknown"}]));
+    let stops = server.files.place.join("stop-log").join("stops.log");
+    let before = std::fs::read(&stops).expect("the stop log");
+    let wrong = [
+        json!({"kind": "human", "number": "anonymous"}),
+        json!({"kind": "human", "number": "12025550123"}),
+        json!({"kind": "human", "taken_for": "nobody"}),
+        json!({"kind": "human", "staff_login": true}),
+        json!({"kind": "human", "taken_for": "somebody", "staff_login": true, "child": true}),
+    ];
+    for place in ["", "/1"] {
+        for body in &wrong {
+            let mut body = body.clone();
+            if !place.is_empty() {
+                body.as_object_mut().expect("an object").remove("number");
+            }
+            if body.as_object().expect("an object").len() == 1 {
+                continue;
+            }
+            let path = format!("/v1/sessions/{call}/parties{place}");
+            let refused = server.post("switchboard", &path, &body).expect_err("refused");
+            assert!((400..500).contains(&refused.0), "{path} {body} {refused:?}");
+            assert_eq!(server.get("recorder", "/health")["ready"], true, "{path} {body}");
+            assert_eq!(std::fs::read(&stops).expect("the stop log"), before, "{path} {body}");
+        }
+    }
+    assert_eq!(server.why(&call, "record"), ["parties-not-known"], "nothing has changed");
+}
+
+#[test]
+fn nobody_who_only_asks_can_close_the_server_or_list_the_calls() {
+    let server = Server::start("only-asks");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    let position = server.ask(&call, "record")["position"].clone();
+    let seen = json!({"epoch": position["epoch"], "seq": 1_000_000});
+    let ask = json!({"purpose": "record", "session": call, "used_by": "x", "seen": seen});
+    let refused = server.post("asker", "/v1/decisions", &ask);
+    assert_eq!(refused, Err((400, "bad-request".to_owned())));
+    assert!(server.is_yes(&call, "record"));
+    let no_right = Err((403, "no-right".to_owned()));
+    let list = server.send("asker", "GET", "/v1/recordings?recorder=x", &Value::Null);
+    assert_eq!(list, no_right);
+    let path = format!("/v1/sessions/{call}/agreed");
+    assert_eq!(server.post("asker", &path, &json!({"purpose": "record"})), no_right);
+}
+
+#[test]
+fn a_check_of_the_journal_changes_nothing_and_needs_no_private_key() {
+    let mut server = Server::start("verify");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    server.press(&call, 0, &json!({"record": false})).expect("filed");
+    server.stop();
+    server.files.restore(&backup);
+    let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
+    let read = || {
+        [data.join("consent.sqlite"), stop_log.join("stops.log"), stop_log.join("position")]
+            .map(|path| std::fs::read(path).expect("a file"))
+    };
+    let before = read();
+    let error = verify(&data, Some(&stop_log), None).expect_err("it is an older copy").to_string();
+    assert!(error.contains("1 acts again"), "{error}");
+    // The journal alone is good, and an auditor has no secret.
+    for secret in ["signing-key.pem", "store-key"] {
+        std::fs::rename(data.join(secret), server.files.place.join(secret)).expect("moved");
+    }
+    let found = verify(&data, None, None).expect("a good journal");
+    assert_eq!((found.signed, found.key.len()), (1, 43), "{found}");
+    assert_eq!(read(), before);
+    // Somebody with another key could have signed all of it anew.
+    let other = common::Files::new("verify-other", RULES);
+    let key = other.place.join("data").join("signing-public-key.pem");
+    assert!(verify(&data, None, Some(&key)).is_err());
+}
+
+#[test]
+fn a_restore_begins_a_new_epoch() {
+    let mut server = Server::start("restore");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    let reference = server.press(&call, 0, &yes()).expect("filed")["reference"].clone();
+    server.john_confirms(&call, &share());
+    let other = server.call(None, JANES_NUMBER);
+    server.press(&other, 0, &yes()).expect("filed");
+    server.put("erased", &json!([{"kind": "app", "value": "device-7"}]));
+    let late = server.call(None, JANES_NUMBER);
+    server.press(&late, 0, &yes()).expect("filed");
+    let stopped = server.call(Some(JOHN), JOHNS_NUMBER);
+    let stop = json!({"session": stopped, "party": 0, "purpose": "record"});
+    server.post("website", "/v1/withdrawals", &stop).expect("done");
+    let share_ = |server: &Server| server.ask_for(&call, "share", Some("acme"));
+    let position = share_(&server)["position"].clone();
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+
+    // All of this comes after the backup.
+    server.advance(HOUR);
+    let mut stop = json!({"reference": reference, "call_date": &server.time()[..10]});
+    stop["purpose"] = "record".into();
+    server.post("website", "/v1/withdrawals", &stop).expect("done");
+    server.confirm(&call, &share()).expect("a code");
+    assert_eq!(server.reply(JOHNS_NUMBER, "NO"), "disputed");
+    server.send("customers", "DELETE", "/v1/people/erased", &Value::Null).expect("erased");
+    server.put(JOHN, &json!([{"kind": "personal-mobile", "value": "+12025550124"}]));
+    let path = format!("/v1/sessions/{other}/parties");
+    server.post("switchboard", &path, &json!({"kind": "human"})).expect("joined");
+    // Somebody on a line says who they are, and this person had taken everything back.
+    let named = json!({"taken_for": JOHN});
+    server.post("switchboard", &format!("/v1/sessions/{late}/parties/0"), &named).expect("known");
+    assert_eq!(server.why(&late, "record"), ["withdrawn"]);
+    let lost = server.call(None, JANES_NUMBER);
+    server.press(&lost, 0, &yes()).expect("filed");
+
+    server.restart(|files| files.restore(&backup));
+    assert_eq!(server.why(&call, "record"), ["disputed"]);
+    assert_eq!(why(&share_(&server)), ["disputed"]);
+    assert_eq!(server.why(&other, "record"), ["no-record"], "somebody joined");
+    assert_eq!(server.why(&late, "record"), ["withdrawn"], "it is his line");
+    let erased = server.send("customers", "DELETE", "/v1/people/erased", &Value::Null);
+    assert_eq!(erased, Err((404, "unknown-person".to_owned())));
+    // The old number is no contact any more.
+    server.advance(HOUR);
+    assert_eq!(server.confirm(&call, &share()), Err((409, "no-contact".to_owned())));
+    // A yes that was lost stays lost.
+    let ask = json!({"purpose": "record", "session": lost, "used_by": "x"});
+    let gone = server.post("recorder", "/v1/decisions", &ask);
+    assert_eq!(gone, Err((404, "unknown-session".to_owned())));
+    let now = share_(&server)["position"].clone();
+    assert_ne!(now["epoch"], position["epoch"]);
+    assert!(now["seq"].as_u64() > position["seq"].as_u64());
+
+    // And a restore that lost nothing but time has a new one too.
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    server.call(None, JANES_NUMBER);
+    server.restart(|files| files.restore(&backup));
+    assert_ne!(share_(&server)["position"]["epoch"], now["epoch"]);
+    // A start without a restore has the same.
+    let now = share_(&server)["position"]["epoch"].clone();
+    server.restart(|_| ());
+    assert_eq!(share_(&server)["position"]["epoch"], now);
+}
+
+/// What somebody does to the stop log. The second argument is how it was at first.
+type Damage = fn(&std::path::Path, &[u8]);
+
+#[test]
+fn a_start_compares_everything_and_stays_closed_if_in_doubt() {
+    let mut server = Server::start("closed");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    let stops = |server: &Server| server.files.place.join("stop-log").join("stops.log");
+    let first = std::fs::read(stops(&server)).expect("the stop log");
+    let stopped = server.call(None, JANES_NUMBER);
+    server.press(&stopped, 0, &json!({"record": false})).expect("filed");
+    let release = json!({"by": "A. Clerk", "reason": "looked at it"});
+    let refused = server.post("staff", "/v1/release", &release);
+    assert_eq!(refused, Err((409, "not-closed".to_owned())));
+
+    let damages: [(&str, Damage); 4] = [
+        ("an older stop log", |path, first| std::fs::write(path, first).expect("written")),
+        ("no stop log", |path, _| std::fs::remove_file(path).expect("removed")),
+        ("a changed one", |path, _| {
+            let text = std::fs::read_to_string(path).expect("the file");
+            std::fs::write(path, text.replacen("1 ", "1 A", 1)).expect("written");
+        }),
+        ("no mark", |path, _| {
+            std::fs::remove_file(path.with_file_name("position")).expect("removed");
+        }),
+    ];
+    for (what, damage) in damages {
+        let path = stops(&server);
+        server.restart(|_| damage(&path, &first));
+        assert_eq!(server.why(&call, "record"), ["not-ready"], "{what}");
+        let path = format!("/v1/sessions/{call}/agreed");
+        let agreed = server.post("recorder", &path, &json!({"purpose": "record"}));
+        assert_eq!(agreed.expect("an answer")["state"], "not-ready", "{what}");
+        // A restart does not open it.
+        server.restart(|_| ());
+        assert_eq!(server.why(&call, "record"), ["not-ready"], "{what}");
+        // A stop is taken, and the answer says that the second copy is missing.
+        let stop = json!({"session": stopped, "party": 0});
+        let done = server.post("website", "/v1/withdrawals", &stop).expect("done");
+        assert_eq!(done["second_copy"], what == "an older stop log", "{what}");
+        server.post("staff", "/v1/release", &release).expect("released");
+        assert!(server.is_yes(&call, "record"), "{what}");
+        server.restart(|_| ());
+        assert!(server.is_yes(&call, "record"), "{what}: the new stop log fits");
+    }
+}
+
+#[test]
+fn the_journal_names_nobody() {
+    let mut server = Server::start("journal");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    server.john_confirms(&call, &share());
+    server.ask(&call, "record");
+    server.confirm(&call, &share()).expect("a code");
+    server.reply(JOHNS_NUMBER, "NO");
+    let dispute = json!({"session": call, "party": 0});
+    let opened = server.post("website", "/v1/disputes", &dispute).expect("a dispute");
+    let path = format!("/v1/disputes/{}/close", opened["dispute"].as_str().expect("a name"));
+    let close = json!({"by": "A. Clerk", "reason": "John told me", "outcome": "same-person"});
+    server.post("staff", &path, &close).expect("closed");
+    let journal = server.get("staff", "/v1/journal").to_string();
+    let hashes = |text: &str| {
+        let digest = |algorithm| aws_lc_rs::digest::digest(algorithm, text.as_bytes());
+        let encode = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
+        [&aws_lc_rs::digest::SHA256, &aws_lc_rs::digest::SHA384].map(|a| encode(digest(a).as_ref()))
+    };
+    for name in [JOHN, JOHNS_NUMBER, JANES_NUMBER, "a84b4c76e66710@192.0.2.1", &call] {
+        assert!(!journal.contains(name), "{name}");
+        // Not even in the signed text, or as a plain hash.
+        for hash in hashes(name) {
+            assert!(!journal.contains(&hash), "{name}");
+        }
+    }
+    for entry in server.get("staff", "/v1/journal")["entries"].as_array().expect("a list") {
+        let signed = entry["signed"].as_str().unwrap_or_default();
+        let text = signed.split('.').nth(1).unwrap_or_default();
+        let text = URL_SAFE_NO_PAD.decode(text).expect("base64");
+        let text = String::from_utf8(text).expect("a text");
+        for name in [JOHN, "+1202", "Clerk", "192.0.2.1", &call] {
+            assert!(!text.contains(name), "{name} {text}");
+        }
+    }
+    assert!(!journal.contains("Clerk"));
+    server.stop();
+    let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
+    let found = verify(&data, Some(&stop_log), None).expect("a good journal");
+    assert!(found.signed >= 3 && found.entries == found.opened, "{found}");
+}
+
+#[test]
+fn an_erased_person_is_gone_and_a_kept_entry_still_opens() {
+    let mut server = Server::start("erase");
+    for (person, number, keep) in
+        [("per_first", "+12025550131", ""), ("per_second", "+12025550132", "?keep=entries")]
+    {
+        server.put(person, &json!([{"kind": "personal-mobile", "value": number}]));
+        server.advance(8 * DAY);
+        let call = server.call(Some(person), number);
+        let code = server.confirm(&call, &share()).expect("a code");
+        let text = format!("{} {code}", server.word());
+        assert_eq!(server.reply(number, &text), "confirmed");
+        let before = signed_records(&server);
+        let path = format!("/v1/people/{person}{keep}");
+        server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
+        assert_eq!(why(&server.ask_for(&call, "share", Some("acme"))), ["no-person"]);
+        let kept = signed_records(&server);
+        assert_eq!(kept, if keep.is_empty() { before - 1 } else { before }, "{person}");
+    }
+    server.stop();
+    let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
+    let found = verify(&data, Some(&stop_log), None).expect("the chain holds");
+    assert_eq!((found.signed, found.entries - found.opened), (1, 1), "{found}");
+    // Nothing of them is left in the file.
+    let database = std::fs::read(data.join("consent.sqlite")).expect("the database");
+    for name in ["per_first", "per_second", "+12025550131", "+12025550132"] {
+        let is_there = database.windows(name.len()).any(|bytes| bytes == name.as_bytes());
+        assert!(!is_there, "{name}");
+    }
+}
+
+#[test]
+fn a_dispute_of_an_erased_person_still_holds_for_the_line() {
+    let mut server = Server::start("erase-dispute");
+    server.john_is_known();
+    let janes = server.call(Some(JOHN), JANES_NUMBER);
+    server.press(&janes, 0, &yes()).expect("filed");
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    let dispute = json!({"session": his, "party": 0});
+    server.post("website", "/v1/disputes", &dispute).expect("a dispute");
+    let path = format!("/v1/people/{JOHN}");
+    server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
+    assert_eq!(server.why(&janes, "record"), ["disputed"]);
+    server.restart(|files| files.restore(&backup));
+    assert_eq!(server.why(&janes, "record"), ["disputed"]);
+    let known = server.send("customers", "DELETE", &path, &Value::Null);
+    assert_eq!(known, Err((404, "unknown-person".to_owned())));
+}
+
+/// "Stop", and then "delete me": that must not end in a yes.
+#[test]
+fn an_erasure_brings_no_withdrawn_yes_back() {
+    let mut server = Server::start("erase-stop");
+    server.john_is_known();
+    let agree = |server: &Server| {
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.press(&call, 0, &yes()).expect("filed");
+        call
+    };
+    let first = agree(&server);
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    let other = server.call(Some(JOHN), JANES_NUMBER);
+    let stop = json!({"session": other, "party": 0});
+    server.post("website", "/v1/withdrawals", &stop).expect("done");
+    assert_eq!(server.why(&first, "record"), ["withdrawn"], "it reaches all calls in his name");
+    // He agrees again in a later call. That yes was not taken back.
+    let later = agree(&server);
+    assert!(server.is_yes(&later, "record"));
+
+    let path = format!("/v1/people/{JOHN}");
+    server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
+    let check = |server: &Server| {
+        assert_eq!(server.why(&first, "record"), ["withdrawn"]);
+        let known = server.send("customers", "DELETE", &path, &Value::Null);
+        assert_eq!(known, Err((404, "unknown-person".to_owned())));
+    };
+    check(&server);
+    assert!(server.is_yes(&later, "record"));
+    server.restart(|_| ());
+    check(&server);
+    server.restart(|files| files.restore(&backup));
+    check(&server);
+}
+
+fn signed_records(server: &Server) -> usize {
+    let journal = server.get("staff", "/v1/journal");
+    let entries = journal["entries"].as_array().expect("a list").iter();
+    entries.filter(|entry| entry["signed"].is_string()).count()
+}
+
+#[test]
+fn a_changed_database_gives_no_yes_and_verify_names_the_entry() {
+    let mut server = Server::start("changed");
+    let (one, other) = (server.call(None, JANES_NUMBER), server.call(None, JANES_NUMBER));
+    server.press(&one, 0, &yes()).expect("filed");
+    assert!(!server.is_yes(&other, "record"));
+    // Somebody with the database gives the yes of one call to another one.
+    server.restart(|files| {
+        let path = files.place.join("data").join("consent.sqlite");
+        let database = rusqlite::Connection::open(path).expect("the database");
+        database.execute("UPDATE record SET session = ?1", [&other]).expect("changed");
+    });
+    let ask = json!({"purpose": "record", "session": other, "used_by": "x"});
+    let answer = server.post("recorder", "/v1/decisions", &ask);
+    assert_eq!(answer, Err((500, "storage-failed".to_owned())));
+
+    server.restart(|files| {
+        let path = files.place.join("data").join("consent.sqlite");
+        let database = rusqlite::Connection::open(path).expect("the database");
+        let sql = "UPDATE event SET body = replace(body, 'record', 'share') WHERE seq = 4";
+        database.execute(sql, []).expect("changed");
+    });
+    server.stop();
+    let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
+    let error = verify(&data, Some(&stop_log), None).expect_err("it was changed").to_string();
+    assert!(error.contains("entry 4"), "{error}");
+}
+
+#[test]
+fn the_yes_of_a_line_lasts_90_days_and_a_year_at_most() {
+    let server = Server::start("days");
+    let press = |call: &str, days: Option<u64>| {
+        let mut body = json!({
+            "party": 0, "answers": yes(), "by": "key-press", "at": server.time(),
+            "prompt": {"id": "x", "version": 1, "language": "en"},
+        });
+        if let Some(days) = days {
+            body["days"] = days.into();
+        }
+        server.post("switchboard", &format!("/v1/sessions/{call}/evidence"), &body)
+    };
+    let (usual, longest) = (server.call(None, JANES_NUMBER), server.call(None, JANES_NUMBER));
+    press(&usual, None).expect("filed");
+    assert_eq!(press(&longest, Some(366)), Err((400, "bad-days".to_owned())));
+    press(&longest, Some(365)).expect("filed");
+    server.advance(90 * DAY - MINUTE);
+    assert!(server.is_yes(&usual, "record"));
+    server.advance(2 * MINUTE);
+    assert_eq!(server.why(&usual, "record"), ["expired"]);
+    server.advance(275 * DAY - 10 * MINUTE);
+    assert!(server.is_yes(&longest, "record"));
+    server.advance(20 * MINUTE);
+    assert_eq!(server.why(&longest, "record"), ["expired"]);
+}
+
+#[test]
+fn there_is_no_setting_for_a_yes_in_doubt() {
+    let files = common::Files::new("doubt", RULES);
+    for setting in ["fail_open = true", "default = 'yes'", "allow_unknown = true"] {
+        for place in ["", "[purpose.other]\nabout = 'participant'\n"] {
+            let rules = format!("version = 2\n{place}{setting}\n");
+            std::fs::write(files.place.join("rules.toml"), &rules).expect("the rules");
+            let error = Service::open(&files.places(), None, Clock::default());
+            let name = setting.split(' ').next().expect("a name");
+            let error = error.expect_err(&rules).to_string();
+            assert!(error.contains(name), "{rules}\n{error}");
+        }
+    }
+    let help = std::process::Command::new(env!("CARGO_BIN_EXE_consent-server"))
+        .args(["serve", "--help"])
+        .output()
+        .expect("the program runs");
+    // Whoever adds an option has to look at this list. None of them is about answers.
+    let help = String::from_utf8(help.stdout).expect("a text");
+    let options = help.lines().filter_map(|line| line.trim_start().split_once("--"));
+    let mut names: Vec<_> = options
+        .filter(|(before, _)| before.is_empty() || *before == "-h, ")
+        .map(|(_, rest)| rest.split([' ', '\n']).next().unwrap_or_default().to_owned())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(
+        names,
+        [
+            "allow-classical-tls",
+            "allow-http",
+            "allow-stop-log-on-same-volume",
+            "checkpoint-interval",
+            "data",
+            "help",
+            "listen",
+            "message-command",
+            "rules",
+            "stop-log",
+            "tls-cert",
+            "tls-key",
+            "tokens",
+        ]
+    );
+}
+
+#[test]
+fn a_stated_child_and_an_unknown_party_are_a_no() {
+    let server = Server::start("child");
+    let call = server.call_of(&json!([{"kind": "human"}, {"kind": "unknown"}]));
+    server.press(&call, 0, &yes()).expect("filed");
+    assert_eq!(server.why(&call, "record"), ["parties-not-known"]);
+    let known = json!({"kind": "machine"});
+    let path = format!("/v1/sessions/{call}/parties");
+    server.post("switchboard", &format!("{path}/1"), &known).expect("known");
+    assert!(server.is_yes(&call, "record"));
+    let press = server.press(&call, 1, &yes());
+    assert_eq!(press, Err((409, "not-a-person".to_owned())));
+    server.post("switchboard", &format!("{path}/0"), &json!({"child": true})).expect("known");
+    assert_eq!(server.why(&call, "record"), ["stated-child"]);
+}
+
+#[test]
+fn changed_rules_need_a_higher_version() {
+    let mut server = Server::start("rules");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    server.stop();
+    let path = server.files.place.join("rules.toml");
+    let changed = RULES.replace("about = 'participant'", "about = 'participant'\nlevel = 2");
+    std::fs::write(&path, &changed).expect("the rules");
+    let error = Service::open(&server.files.places(), None, Clock::default());
+    assert!(error.expect_err("refused").to_string().contains("version"));
+    let changed = changed.replace("version = 1", "version = 2");
+    server.restart(|_| std::fs::write(&path, &changed).expect("the rules"));
+    let answer = server.ask(&call, "record");
+    assert_eq!((why(&answer), &answer["rules"]), (vec!["level-too-low".to_owned()], &json!(2)));
+}

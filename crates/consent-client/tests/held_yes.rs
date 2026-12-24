@@ -2,29 +2,22 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! How long a yes may be used. docs/spec.md names these tests.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
-use consent::{
-    About, Answer, Conversation, ConversationId, Decision, Detail, Party, PartyKind, Purpose,
-    PurposeRule, Question, Record, Rules, Subject, Time, may_i,
-};
-use consent_client::HeldYes;
+use consent_client::{Answer, HeldYes, No, Position, Yes, boot_time};
 
-/// The answer about recording a call, with or without a yes on file.
-fn answer(max_age_s: u64, agreed: bool) -> Decision {
-    let purpose: Purpose = "record".parse().expect("a good purpose");
-    let mut rule = PurposeRule::new(About::Participant);
-    rule.max_age_s = max_age_s;
-    let rules = Rules::new(1, BTreeMap::from([(purpose.clone(), rule)])).expect("good rules");
-    let id = ConversationId::new("call-1");
-    let now = Time::from_unix(1_800_000_000);
-    let call = Conversation::new(id.clone(), now, vec![Party::new(PartyKind::Human, now)]);
-    let given =
-        Answer::Given { detail: Detail::Full, from: now, until: Time::from_unix(1_900_000_000) };
-    let subject = Subject::Participant { conversation: id, party: 0 };
-    let records = [Record::new(1, subject, purpose.clone(), given)];
-    may_i(&rules, &Question::new(&purpose, &call), &records[..usize::from(agreed)], now)
+/// An answer, a yes or a no.
+fn answer(max_age_s: u64, agreed: bool) -> Answer {
+    in_epoch("e1", max_age_s, agreed)
+}
+
+fn in_epoch(epoch: &str, max_age_s: u64, agreed: bool) -> Answer {
+    let position = Position::new(epoch, 7);
+    if agreed {
+        Answer::Yes(Yes::new("dec_1", max_age_s, position))
+    } else {
+        Answer::No(No::new(vec!["withdrawn".to_owned()], position))
+    }
 }
 
 fn held(max_age_s: u64, sent_ms: u64) -> HeldYes {
@@ -80,6 +73,33 @@ fn a_yes_for_one_act_can_be_renewed_for_the_next_piece() {
     assert!(pieces.may_use(ms(4)));
     assert!(!pieces.may_use(ms(5)));
 }
+
+#[test]
+fn a_new_epoch_ends_every_yes() {
+    // One that was asked again, and one that only hears of it.
+    let (mut asked, mut other) = (held(60, 0), held(60, 0));
+    asked.renew(&in_epoch("e2", 60, true), ms(1_000));
+    other.see_epoch("e1");
+    assert!(other.may_use(ms(1_001)));
+    other.see_epoch("e2");
+    for yes in [&mut asked, &mut other] {
+        assert!(!yes.may_use(ms(1_002)));
+        yes.renew(&answer(60, true), ms(2_000));
+        assert!(!yes.may_use(ms(2_001)), "it has ended for good");
+    }
+}
+
+/// The kernel counts the time that the machine slept in this file, and in the clock
+/// that the program uses.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_clock_goes_on_while_the_machine_sleeps() {
+    let uptime = std::fs::read_to_string("/proc/uptime").expect("the time since the start");
+    let uptime: f64 = uptime.split(' ').next().expect("a time").parse().expect("a number");
+    let ours = boot_time().as_secs_f64();
+    assert!((ours - uptime).abs() < 5.0, "{ours} {uptime}");
+}
+
 /// The server decides some time after the question was sent, a withdrawal is
 /// stored after the decision, and the answer can be late. Whatever the delays,
 /// nothing is used `max_age` after the withdrawal or later.

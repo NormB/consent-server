@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/consent", "crates/consent-client", "crates/consent-server"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/NormB/consent-server"
@@ -21,3 +21,8 @@ unwrap_used = "deny"
 exhaustive_enums = "deny"
 exhaustive_structs = "deny"
 allow_attributes_without_reason = "deny"
+
+# The C code of the cryptographic library is slow without optimization, and each
+# record of a test is signed and checked.
+[profile.dev.package.aws-lc-sys]
+opt-level = 3

@@ -5,66 +5,25 @@
 
 use std::time::Duration;
 
-use consent::Decision;
+use rustix::time::{ClockId, clock_gettime};
 
-/// With a `max_age_s` of 0, the one act has to begin this soon after the
-/// question was sent.
-pub const ONE_ACT_WITHIN: Duration = Duration::from_secs(10);
+mod answer;
+mod client;
+mod held_yes;
 
-/// A yes that a program holds, and how long it may use it.
-///
-/// The time counts from when the question was **sent**. The server decided
-/// after that, so a yes that a withdrawal has overtaken ends in time, however
-/// slow the network was, and no two clocks have to agree.
-///
-/// All times are readings of one clock of the caller's machine. It has to go on
-/// while the machine sleeps: on Linux `CLOCK_BOOTTIME`, not
-/// [`std::time::Instant`].
-#[derive(Debug)]
-#[must_use = "it says whether the act may begin"]
-pub struct HeldYes {
-    sent: Duration,
-    life: Duration,
-    /// It is for one act, which has begun.
-    spent: bool,
-    one_act: bool,
-    /// A no came after it.
-    ended: bool,
-}
+pub use answer::{Answer, No, Position, Yes};
+pub use client::{Client, Error, Question, Settings};
+pub use held_yes::{HeldYes, ONE_ACT_WITHIN};
 
-impl HeldYes {
-    /// Holds the answer to a question that was sent at `sent`. A no gives
-    /// nothing to hold.
-    #[must_use]
-    pub fn new(answer: &Decision, sent: Duration) -> Option<Self> {
-        let Decision::Yes(yes) = answer else { return None };
-        let one_act = yes.max_age_s == 0;
-        let life = if one_act { ONE_ACT_WITHIN } else { Duration::from_secs(yes.max_age_s) };
-        Some(Self { sent, life, spent: false, one_act, ended: false })
-    }
-
-    /// Takes the answer to the same question, asked again at `sent`. A yes
-    /// gives new time. A no ends it at once, and for good: what comes after it
-    /// needs a [new](Self::new) one. A yes to an earlier question than the one
-    /// it holds changes nothing.
-    pub fn renew(&mut self, answer: &Decision, sent: Duration) {
-        match Self::new(answer, sent) {
-            None => self.ended = true,
-            Some(newer) if !self.ended && sent > self.sent => *self = newer,
-            Some(_) => {}
-        }
-    }
-
-    /// Whether the act may begin or go on at `now`. Call it right before the
-    /// act, and again and again during a long one. A yes for one act says so
-    /// once: it covers the start, and a long act is cut into pieces that each
-    /// ask.
-    #[must_use]
-    pub fn may_use(&mut self, now: Duration) -> bool {
-        // A clock that went back tells nothing about the age.
-        let fresh = now.checked_sub(self.sent).is_some_and(|age| age < self.life);
-        let good = fresh && !self.spent && !self.ended;
-        self.spent |= self.one_act;
-        good
-    }
+/// The time since this machine started, also the time that it slept.
+#[must_use]
+pub fn boot_time() -> Duration {
+    // Linux has a clock for it. The monotonic clock of macOS and the BSDs is the
+    // nearest thing there.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const CLOCK: ClockId = ClockId::Boottime;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const CLOCK: ClockId = ClockId::Monotonic;
+    // It is never before the start of the machine.
+    clock_gettime(CLOCK).try_into().unwrap_or_default()
 }
