@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::sessions::{ScopeWord, replaced, session_in};
+use super::sessions::{ScopeWord, replaced};
 use super::{Outcome, Service, ago_s, number, party, purpose, recipient};
 use crate::crypto::{StoreKeys, base64url, is_equal, random, random_below, random_name, unseal};
 use crate::error::Refusal;
@@ -489,7 +489,7 @@ impl Change<'_> {
         let sql = "UPDATE contact SET confirmed = ?2 WHERE id = ?1";
         self.db.execute(sql, params![asked.contact, self.now])?;
         let Some(session) = &asked.session else { return Ok(()) };
-        let session = session_in(self, session)?;
+        let session = self.session(session)?;
         for item in &asked.shown.items {
             let all = item.scope == Some(ScopeWord::All);
             let person = asked.person.clone();
@@ -520,14 +520,14 @@ impl Change<'_> {
                     evidence: vec![asked.evidence.clone()],
                     level: 0,
                     replaces,
+                    test: false,
                 },
             })?;
         }
         if asked.shown.link {
             let mut link = party(&session, asked.party)?.link.clone();
             link.push(asked.evidence.clone());
-            let sql = "UPDATE party SET link = ?3 WHERE session = ?1 AND place = ?2";
-            self.db.execute(sql, params![session.id, asked.party, json!(link).to_string()])?;
+            self.set_link(&session.id, asked.party, &link)?;
             self.event("linked", &json!({"evidence": asked.evidence}))?;
             self.touch(Some(&session.id), None)?;
         }

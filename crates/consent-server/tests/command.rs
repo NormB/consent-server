@@ -47,5 +47,5 @@ fn refused_rules_have_exit_status_1_and_print_no_rule() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("share: only the levels 0 and 2 are available"), "{error}");
+    assert!(error.contains("share: only the levels 0, 1 and 2 are available"), "{error}");
 }

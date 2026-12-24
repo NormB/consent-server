@@ -4,6 +4,7 @@
 
 mod answers;
 mod confirm;
+mod number;
 mod people;
 mod sessions;
 mod stops;
@@ -22,6 +23,7 @@ use crate::error::Refusal;
 use crate::messages::Messages;
 use crate::model::{Unit, evidence, secs_up};
 use crate::rules_file::RulesFile;
+use crate::stir::{Checker, Stir};
 use crate::store::{Session, Store, Verified};
 use crate::tokens::{Caller, Tokens};
 
@@ -46,6 +48,8 @@ pub struct Service {
     data: PathBuf,
     messages: Option<Box<dyn Messages>>,
     clock: Clock,
+    /// The check of signed numbers, if the operator wants it.
+    stir: Option<Checker>,
     /// Wrong references for each caller, and for each client that it named: the minute,
     /// and how many.
     wrong: Mutex<Wrong>,
@@ -82,10 +86,13 @@ impl Service {
         places: &Places,
         messages: Option<Box<dyn Messages>>,
         clock: Clock,
+        stir: Option<Stir>,
     ) -> Result<Self, Error> {
+        let stir = stir.map(Checker::new).transpose()?;
+        let is_test = stir.as_ref().is_some_and(Checker::is_test);
         let rules = RulesFile::read(&places.rules)?;
         let tokens = Tokens::read(&places.tokens)?;
-        let mut store = Store::open(&places.data, &places.stop_log, clock.now())?;
+        let mut store = Store::open(&places.data, &places.stop_log, clock.now(), is_test)?;
         store.set_rules(clock.now(), rules.rules.version(), &rules.hash)?;
         Ok(Self {
             store: Mutex::new(store),
@@ -95,6 +102,7 @@ impl Service {
             data: places.data.clone(),
             messages,
             clock,
+            stir,
             wrong: Mutex::default(),
         })
     }
@@ -120,10 +128,21 @@ impl Service {
         self.store().signer.public().algorithm()
     }
 
-    /// The purposes about a person at level 0.
+    /// The rules that are in force.
     #[must_use]
-    pub fn weak_purposes(&self) -> Vec<String> {
-        self.settings().rules.rules.weak().map(ToString::to_string).collect()
+    pub fn rules(&self) -> consent::Rules {
+        self.settings().rules.rules.clone()
+    }
+
+    /// Whether signed numbers are checked, and whether that is an emulation.
+    #[must_use]
+    pub fn checks_numbers(&self) -> Option<bool> {
+        self.stir.as_ref().map(Checker::is_test)
+    }
+
+    /// Whether every answer and every record is one of a test.
+    pub(crate) fn is_test(&self) -> bool {
+        self.checks_numbers() == Some(true)
     }
 
     /// Reads the rules and the tokens again. If one of the files is wrong, the old

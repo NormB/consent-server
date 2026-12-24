@@ -8,10 +8,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use consent::{About, Parties, PurposeRule};
+use consent::{About, Attestation, Level, Parties, PurposeRule, Rules};
 use consent_server::{
     Clock, MadeCertificates, MessageCommand, Messages, Options, Places, Right, RulesFile, Service,
-    SigningAlgorithm, Tls, create_token, init, make_certificate, serve, verify,
+    SigningAlgorithm, Stir, TestCase, TestToken, Tls, create_test_authority, create_token,
+    describe_trust, identity, init, make_certificate, serve, serve_certificates, verify,
 };
 
 const LIMITS: &str = "\
@@ -51,7 +52,7 @@ enum Command {
     },
     /// Answer questions until the process gets SIGINT or SIGTERM. At a SIGHUP the
     /// certificates, the rules and the tokens are read again.
-    Serve(ServeOptions),
+    Serve(Box<ServeOptions>),
     /// Check the journal and its signatures, and change nothing. The server must be
     /// stopped.
     Verify {
@@ -66,6 +67,16 @@ enum Command {
         #[arg(long, value_name = "PEM")]
         public_key: Option<PathBuf>,
     },
+    /// Say what the trust lists for signed numbers are: who keeps them, and until when
+    /// they are good.
+    CheckTrust {
+        /// The directory with the lists.
+        dir: PathBuf,
+    },
+    /// An emulation of signed numbers (STIR/SHAKEN), for tests and laboratories: an
+    /// authority of our own, which no telephone company knows.
+    #[command(subcommand)]
+    StirTest(StirTestCommand),
     /// Make tokens for the programs that talk to the server.
     #[command(subcommand)]
     Token(TokenCommand),
@@ -86,6 +97,7 @@ struct Directories {
 }
 
 #[derive(Debug, Args)]
+#[expect(clippy::struct_excessive_bools, reason = "each one is an option")]
 struct ServeOptions {
     #[command(flatten)]
     directories: Directories,
@@ -120,6 +132,23 @@ struct ServeOptions {
     /// level 2 but staff.
     #[arg(long, value_name = "PROGRAM")]
     message_command: Option<PathBuf>,
+    /// Check signed calling numbers (STIR/SHAKEN) with the trust lists in this directory.
+    /// The README says which files it has and where they come from.
+    #[arg(long, value_name = "DIR", requires = "stir_cert_host")]
+    stir_trust: Option<PathBuf>,
+    /// A host from which the certificates of signers are fetched, over https. Can be
+    /// repeated. No other one is asked.
+    #[arg(long, value_name = "HOST", requires = "stir_trust")]
+    stir_cert_host: Vec<String>,
+    /// Fetch these certificates also from hosts without ML-KEM. They are public, and
+    /// checked against the trust list.
+    #[arg(long, requires = "stir_trust")]
+    allow_classical_tls_to_cert_hosts: bool,
+    /// FOR TESTS ONLY: check signed numbers with the lists that `stir-test create` made.
+    /// They say nothing about anybody. Every answer and every record is marked as a test,
+    /// and no yes of it counts for a server without this option.
+    #[arg(long, value_name = "DIR", conflicts_with = "stir_trust")]
+    stir_test_trust: Option<PathBuf>,
     /// Start although the stop log is on the volume of the database. A restored backup
     /// of that volume can then bring back what was withdrawn.
     #[arg(long)]
@@ -187,6 +216,77 @@ impl From<RightName> for Right {
 }
 
 #[derive(Debug, Subcommand)]
+enum StirTestCommand {
+    /// Make a test authority, a service provider that it vouches for, one whose
+    /// certificate was taken back, and one of an authority that nobody knows.
+    Create {
+        /// The directory for the files. It must be empty or not exist.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Where the certificates will be.
+        #[arg(long, default_value = "https://localhost:8446")]
+        url: String,
+        /// For how many days everything is good.
+        #[arg(long, default_value_t = 30)]
+        days: u16,
+    },
+    /// Print the value of an Identity header for a call. A real check refuses it.
+    Identity {
+        /// The directory of the test authority.
+        #[arg(long)]
+        dir: PathBuf,
+        /// The calling number.
+        #[arg(long)]
+        from: String,
+        /// The called number.
+        #[arg(long)]
+        to: String,
+        /// What the signer says about the calling number.
+        #[arg(long, value_enum, default_value = "A", ignore_case = true)]
+        attestation: Letter,
+        /// What is wrong with the token.
+        #[arg(long, value_enum, default_value = "good")]
+        case: Case,
+    },
+    /// Have the certificates of the test authority for the server, until the process ends.
+    Serve {
+        /// The directory of the test authority.
+        #[arg(long)]
+        dir: PathBuf,
+        /// The address, on this machine.
+        #[arg(long, default_value = "127.0.0.1:8446")]
+        listen: SocketAddr,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Letter {
+    /// The company knows its customer and the customer's right to the number.
+    #[value(name = "A")]
+    A,
+    /// It knows its customer, not the right to the number.
+    #[value(name = "B")]
+    B,
+    /// The call only came in through it.
+    #[value(name = "C")]
+    C,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Case {
+    /// Nothing is wrong.
+    Good,
+    /// It is an hour old.
+    Expired,
+    /// Its authority is not on the list.
+    UnknownAuthority,
+    /// Its certificate was taken back.
+    Revoked,
+    /// One bit of the signature was changed.
+    BrokenSignature,
+}
+
+#[derive(Debug, Subcommand)]
 enum CertCommand {
     /// Write two certificates for --tls-cert and --tls-key, and ca.pem, which clients
     /// take with --ca. One is post-quantum, with ML-DSA-65 of FIPS 204, and one is
@@ -240,12 +340,16 @@ fn main() -> ExitCode {
             };
             init(&data, &stop_log, algorithm).map_err(Into::into)
         }
-        Command::Serve(options) => run(options),
+        Command::Serve(options) => run(*options),
         Command::Verify { data, stop_log, public_key } => {
             verify(&data, stop_log.as_deref(), public_key.as_deref())
                 .map(|found| println!("ok: {found}\nkey: {}", found.key))
                 .map_err(Into::into)
         }
+        Command::CheckTrust { dir } => {
+            describe_trust(&dir, false).map(|text| println!("{text}")).map_err(Into::into)
+        }
+        Command::StirTest(command) => stir_test(command),
         Command::Token(TokenCommand::Create { tokens, name, right, agent }) => {
             let rights: Vec<_> = right.into_iter().map(Right::from).collect();
             create_token(&tokens, &name, &rights, agent)
@@ -270,8 +374,43 @@ fn main() -> ExitCode {
     }
 }
 
-fn warn_of_weak(purpose: impl std::fmt::Display) {
-    eprintln!("warning: {purpose}: whoever says a person's name can agree for them");
+fn warn_of_weak(rules: &Rules) {
+    for purpose in rules.weak() {
+        let is_claim = rules.get(purpose).is_some_and(|rule| rule.level == Level::Claimed);
+        let who = if is_claim { "says a person's name" } else { "has a person's telephone" };
+        eprintln!("warning: {purpose}: whoever {who} can agree for them");
+    }
+}
+
+fn stir_test(command: StirTestCommand) -> Outcome {
+    match command {
+        StirTestCommand::Create { dir, url, days } => {
+            create_test_authority(&dir, &url, days)?;
+            println!("{}", describe_trust(&dir, true)?);
+        }
+        StirTestCommand::Identity { dir, from, to, attestation, case } => {
+            let attestation = match attestation {
+                Letter::A => Attestation::Full,
+                Letter::B => Attestation::Partial,
+                Letter::C => Attestation::Gateway,
+            };
+            let case = match case {
+                Case::Good => TestCase::Good,
+                Case::Expired => TestCase::Expired,
+                Case::UnknownAuthority => TestCase::UnknownAuthority,
+                Case::Revoked => TestCase::Revoked,
+                Case::BrokenSignature => TestCase::BrokenSignature,
+            };
+            println!("{}", identity(&dir, &TestToken { from: &from, to: &to, attestation, case })?);
+        }
+        StirTestCommand::Serve { dir, listen } => {
+            let listener =
+                TcpListener::bind(listen).map_err(|error| format!("{listen}: {error}"))?;
+            eprintln!("consent-server: TEST certificates at https://{}", listener.local_addr()?);
+            serve_certificates(&dir, &listener)?;
+        }
+    }
+    Ok(())
 }
 
 fn check_rules(file: &std::path::Path) -> Outcome {
@@ -280,7 +419,7 @@ fn check_rules(file: &std::path::Path) -> Outcome {
     for (purpose, rule) in file.rules().iter() {
         println!("{purpose}: {}", describe(rule));
     }
-    file.rules().weak().for_each(warn_of_weak);
+    warn_of_weak(file.rules());
     Ok(())
 }
 
@@ -310,8 +449,29 @@ fn run(options: ServeOptions) -> Outcome {
     let messages = options
         .message_command
         .map(|program| Box::new(MessageCommand::new(program)) as Box<dyn Messages>);
+    let stir = if let Some(directory) = options.stir_test_trust {
+        eprintln!(
+            "warning: --stir-test-trust: THIS IS A TEST. Signed numbers are checked with an \
+             authority of our own, and say nothing about anybody. Every answer and every record is \
+             marked as a test"
+        );
+        Some(Stir::emulated(directory))
+    } else {
+        options.stir_trust.map(|directory| {
+            let stir = Stir::new(directory, options.stir_cert_host);
+            if options.allow_classical_tls_to_cert_hosts {
+                eprintln!(
+                    "warning: --allow-classical-tls-to-cert-hosts: certificates of signers are \
+                     fetched without ML-KEM too"
+                );
+                stir.allow_classical_tls()
+            } else {
+                stir
+            }
+        })
+    };
     let places = Places { data, stop_log, rules: options.rules, tokens: options.tokens };
-    let service = Service::open(&places, messages, Clock::default())?;
+    let service = Service::open(&places, messages, Clock::default(), stir)?;
     if service.stop_log_shares_volume()? {
         if !options.allow_stop_log_on_same_volume {
             return Err(
@@ -323,7 +483,24 @@ fn run(options: ServeOptions) -> Outcome {
         }
         eprintln!("warning: --allow-stop-log-on-same-volume: one restored volume undoes a stop");
     }
-    service.weak_purposes().iter().for_each(warn_of_weak);
+    let rules = service.rules();
+    warn_of_weak(&rules);
+    match service.checks_numbers() {
+        Some(false) => eprintln!(
+            "consent-server: signed numbers are checked with ES256, which STIR/SHAKEN fixes. It is \
+             classical, and not post-quantum"
+        ),
+        Some(true) => {}
+        None => {
+            let needs = |rule: &PurposeRule| rule.level == Level::NumberAttested;
+            for (purpose, _) in rules.iter().filter(|(_, rule)| needs(rule)) {
+                eprintln!(
+                    "warning: {purpose}: the rule asks for level 1, and without --stir-trust \
+                     nothing reaches it but level 2"
+                );
+            }
+        }
+    }
     if let Some(why) = service.closed() {
         eprintln!(
             "CLOSED: {why}. Every answer is no until a member of staff has looked and sent a \

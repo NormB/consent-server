@@ -12,7 +12,15 @@ Before a program records, uses, shares or keeps a conversation, it asks: "May I?
 
 **State: first version.** The server, a client, and a gate that lets the media relay
 rtpengine record only while there is a yes. It is new, and no independent audit has been
-made. [Try it](crates/consent-server/README.md#try-it) goes through a call step by step.
+made.
+
+```bash
+cargo install --locked consent-server consent-client
+```
+
+installs the newest version from [crates.io](https://crates.io/crates/consent-server). It needs Rust
+1.89 or later and a C compiler. [Try it](crates/consent-server/README.md#try-it) goes through a call
+step by step.
 
 > [!IMPORTANT]
 > **A yes from this project will not make a recording lawful.** It says that consent
@@ -52,14 +60,14 @@ never counts.
 |---|---|
 | [`consent`](crates/consent/README.md) | The model and the decision, without network, files or clock |
 | [`consent-client`](crates/consent-client/README.md) | A command and a library that ask, and the [gate for rtpengine](crates/consent-client/README.md#the-gate-for-rtpengine) |
-| [`consent-server`](crates/consent-server/README.md) | The server, with levels 0 and 2: one program and one SQLite file |
+| [`consent-server`](crates/consent-server/README.md) | The server, with levels 0, 1 and 2: one program and one SQLite file |
 
 Connections need a post-quantum key exchange (ML-KEM, FIPS 203), and each record is signed
 with ML-DSA (FIPS 204). [Status](https://consent-server.com/docs/status/) says what is not
 built.
 
-**Next is 0.2:** level 1, the check of the telephone companies' signatures (STIR/SHAKEN).
-No date is promised.
+**Signed numbers (STIR/SHAKEN) were verified against our own test authority, and not yet on
+a carrier's line.**
 
 ## What it is not
 

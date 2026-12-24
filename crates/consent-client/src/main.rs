@@ -95,6 +95,7 @@ enum Task {
 
 /// How to reach the server.
 #[derive(Debug, Args)]
+#[expect(clippy::struct_excessive_bools, reason = "each one is an option")]
 struct Server {
     #[arg(long, help = "The server, for example https://localhost:8445")]
     url: String,
@@ -118,6 +119,11 @@ struct Server {
     /// any local program can take its port and say yes in its place.
     #[arg(long)]
     allow_http: bool,
+    /// FOR TESTS ONLY: take a yes of a server that runs with an emulation of signed
+    /// numbers (`consent-server serve --stir-test-trust`). It says nothing about anybody.
+    /// Without this it is a no with the reason `test`.
+    #[arg(long)]
+    allow_test: bool,
 }
 
 #[derive(Debug, Args)]
@@ -218,11 +224,15 @@ impl Server {
         if self.allow_http && self.url.starts_with("http://") {
             eprintln!("warning: --allow-http: nothing proves that this is the server");
         }
+        if self.allow_test {
+            eprintln!("warning: --allow-test: THIS IS A TEST. A yes can come from an emulation");
+        }
         let settings = Settings {
             ca: self.ca.as_deref().map(read).transpose()?,
             allow_classical_tls: self.allow_classical_tls,
             require_post_quantum_certificate: self.require_post_quantum_certificate,
             allow_http: self.allow_http,
+            allow_test: self.allow_test,
         };
         Ok(Client::new(&self.url, token.trim(), &settings)?)
     }

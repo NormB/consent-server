@@ -48,8 +48,9 @@ pub struct PurposeRule {
     /// Refuses a confirmation by the number that is calling, whose method is
     /// `same-number`.
     pub refuse_same_number: bool,
-    /// Lets a purpose about a person have level 0. Then whoever says that
-    /// person's name can agree for them.
+    /// Lets a purpose about a person have a level below 2. At level 0 whoever says
+    /// that person's name can agree for them, and at level 1 whoever has their
+    /// telephone.
     pub allow_weak: bool,
 }
 
@@ -77,10 +78,10 @@ impl PurposeRule {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RuleError {
-    /// The purpose asks for a level that this version cannot reach: 1 or 3.
+    /// The purpose asks for a level that no evidence gives: 3.
     LevelNotAvailable(Purpose),
-    /// The purpose is about a person, has level 0, and does not say that this
-    /// is meant.
+    /// The purpose is about a person, has a level below 2, and does not say that
+    /// this is meant.
     Weak(Purpose),
     /// The purpose lets a yes live longer than [`MAX_AGE_LIMIT_S`].
     MaxAgeTooLong(Purpose),
@@ -90,10 +91,10 @@ impl fmt::Display for RuleError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LevelNotAvailable(purpose) => {
-                write!(f, "{purpose}: only the levels 0 and 2 are available")
+                write!(f, "{purpose}: only the levels 0, 1 and 2 are available")
             }
             Self::Weak(purpose) => {
-                write!(f, "{purpose}: about a person, level 0 needs allow_weak")
+                write!(f, "{purpose}: about a person, a level below 2 needs allow_weak")
             }
             Self::MaxAgeTooLong(purpose) => {
                 write!(f, "{purpose}: a yes may be used for at most {MAX_AGE_LIMIT_S} seconds")
@@ -116,12 +117,12 @@ impl Rules {
     ///
     /// # Errors
     ///
-    /// If a purpose asks for level 1 or 3 or for a longer age than
-    /// [`MAX_AGE_LIMIT_S`], or if it is about a person, at level 0, without
+    /// If a purpose asks for level 3 or for a longer age than
+    /// [`MAX_AGE_LIMIT_S`], or if it is about a person, below level 2, without
     /// [`PurposeRule::allow_weak`].
     pub fn new(version: u64, purposes: BTreeMap<Purpose, PurposeRule>) -> Result<Self, RuleError> {
         for (purpose, rule) in &purposes {
-            if !matches!(rule.level, Level::Claimed | Level::ContactConfirmed) {
+            if rule.level == Level::IdentityChecked {
                 return Err(RuleError::LevelNotAvailable(purpose.clone()));
             }
             if is_weak(rule) && !rule.allow_weak {
@@ -151,7 +152,7 @@ impl Rules {
         self.purposes.iter()
     }
 
-    /// The purposes about a person at level 0. An operator should be told about
+    /// The purposes about a person below level 2. An operator should be told about
     /// them at each start.
     pub fn weak(&self) -> impl Iterator<Item = &Purpose> {
         self.purposes.iter().filter(|(_, rule)| is_weak(rule)).map(|(purpose, _)| purpose)
@@ -159,7 +160,7 @@ impl Rules {
 }
 
 fn is_weak(rule: &PurposeRule) -> bool {
-    rule.about == About::Person && rule.level == Level::Claimed
+    rule.about == About::Person && rule.level < Level::ContactConfirmed
 }
 
 #[cfg(test)]
@@ -178,7 +179,8 @@ mod tests {
     fn a_level_out_of_reach_and_a_long_life_are_refused() {
         let good = PurposeRule::new(About::Person);
         assert!(rules(good).is_ok());
-        for level in [Level::NumberAttested, Level::IdentityChecked] {
+        {
+            let level = Level::IdentityChecked;
             for about in [About::Participant, About::Person] {
                 assert_eq!(
                     rules(PurposeRule { level, allow_weak: true, ..PurposeRule::new(about) }),
@@ -194,10 +196,12 @@ mod tests {
     }
 
     #[test]
-    fn a_purpose_about_a_person_at_level_0_has_to_be_meant() {
+    fn a_purpose_about_a_person_below_level_2_has_to_be_meant() {
         for (about, level, weak) in [
             (About::Person, Level::Claimed, 1),
+            (About::Person, Level::NumberAttested, 1),
             (About::Person, Level::ContactConfirmed, 0),
+            (About::Participant, Level::NumberAttested, 0),
             (About::Participant, Level::Claimed, 0),
         ] {
             let rule = PurposeRule { level, ..PurposeRule::new(about) };

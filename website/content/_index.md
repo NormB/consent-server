@@ -6,8 +6,8 @@ template = "index.html"
 eyebrow = "Open source · Written in Rust · First version"
 lead = "consent-server answers one question for the programs that handle your calls. It says yes only if enough of the people in the call have agreed: all of them, or just one where the law asks for no more and you have set it so. It must also have been checked well enough who they are, and nobody may have said no or taken it back. If it does not know, the answer is no."
 parties = 'How many have to agree is a setting for each purpose. `parties = "all"` is the default. `parties = "one"` is for places where the consent of one person is enough. You choose: the server does not guess the law.'
-state_title = "The first version is built."
-state = "It is new, and nobody outside the project has reviewed it. [Status](@/docs/status.md) says what works and what does not, and the [rules](@/docs/spec.md) name their tests."
+state_title = "Released, and new."
+state = "Nobody outside the project has reviewed it. [Status](@/docs/status.md) says how to install it, what works and what does not, and the [rules](@/docs/spec.md) name their tests."
 
 # The notice above the headline.
 notice_title = "A yes does not make a recording lawful"
@@ -39,7 +39,7 @@ state = "Built"
 name = "1 number attested"
 check = "The telephone company signed the number (STIR/SHAKEN), and it is John's own number on file."
 jane = "**Yes,** unless she uses John's telephone or a careless company signs."
-state = "Next"
+state = "Built, tested with our own authority"
 
 [[extra.levels]]
 name = "2 contact confirmed"
@@ -111,10 +111,11 @@ link = "@/docs/design.md#withdrawal-and-dispute"
 link_text = "Disputes"
 +++
 
-## What comes next
+## Signed numbers: what was tested
 
-**Version 0.2:** level 1, the check of the signatures of the telephone companies
-(STIR/SHAKEN). No date is promised.
+The check of the signatures of the telephone companies (STIR/SHAKEN) was verified against our own
+test authority, and not yet on a carrier's line. Many carriers take the signature out before a call
+leaves their network.
 
 ## What it will not do
 

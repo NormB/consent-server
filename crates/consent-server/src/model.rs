@@ -4,8 +4,8 @@
 //! in milliseconds since 1970, UTC.
 
 use consent::{
-    Answer, Channel, Contact, ConversationId, Detail, Evidence, PartyKind, PersonId, Prompt,
-    Purpose, Recipient, Record, Scope, Subject, Time,
+    Answer, Attestation, Channel, Contact, ConversationId, Detail, Evidence, PartyKind, PersonId,
+    Prompt, Purpose, Recipient, Record, Scope, Subject, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,11 +65,50 @@ words!(ChannelWord {
     NewCall => Channel::NewCall,
 } of Channel);
 
+/// What the signer of a number says of it, as it is in a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum AttestationWord {
+    A,
+    B,
+    C,
+}
+
+impl AttestationWord {
+    pub(crate) const fn of(attestation: Attestation) -> Self {
+        match attestation {
+            Attestation::Full => Self::A,
+            Attestation::Partial => Self::B,
+            _ => Self::C,
+        }
+    }
+}
+
+impl From<AttestationWord> for Attestation {
+    fn from(word: AttestationWord) -> Self {
+        match word {
+            AttestationWord::A => Self::Full,
+            AttestationWord::B => Self::Partial,
+            AttestationWord::C => Self::Gateway,
+        }
+    }
+}
+
 /// Evidence as it is stored. Each kind has been checked by the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(crate) enum Proof {
     StaffLogin,
+    /// A telephone company signed the calling number, every check passed, and the number
+    /// is the person's alone.
+    SignedNumber {
+        attestation: AttestationWord,
+        unchanged_s: u64,
+        confirmed_ago_s: u64,
+        /// A code over the token: if it comes in a second call, it counts in neither.
+        token: String,
+        /// It comes from an emulation. It counts only for a server that runs with one.
+        test: bool,
+    },
     /// The code of the call and the word of the message came back from a contact
     /// that is the person's alone.
     Confirmation {
@@ -85,6 +124,13 @@ impl From<&Proof> for Evidence {
     fn from(proof: &Proof) -> Self {
         match *proof {
             Proof::StaffLogin => Self::StaffLogin,
+            Proof::SignedNumber { attestation, unchanged_s, confirmed_ago_s, .. } => {
+                Self::SignedNumber {
+                    attestation: attestation.into(),
+                    checks_passed: true,
+                    contact: Contact::Personal { unchanged_s, confirmed_ago_s },
+                }
+            }
             Proof::Confirmation { channel, unchanged_s, confirmed_ago_s, same_number } => {
                 Self::Confirmation {
                     channel: channel.into(),
@@ -186,6 +232,10 @@ pub(crate) struct Body {
     pub(crate) level: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) replaces: Option<String>,
+    /// It was filed while the server ran with an emulation of signed numbers. Such a yes
+    /// is none for a server that does not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) test: bool,
 }
 
 impl Body {
@@ -312,6 +362,10 @@ pub(crate) enum Act {
         session: String,
         party: usize,
     },
+    /// The token of a signed number came in a second call.
+    Replayed {
+        token: String,
+    },
     /// Somebody said who is on this line. What that person took back counts for it now.
     TakenFor {
         session: String,
@@ -334,7 +388,8 @@ impl Act {
             | Self::ContactEnded { .. }
             | Self::ContactStopped { .. }
             | Self::Joined { .. }
-            | Self::Child { .. } => false,
+            | Self::Child { .. }
+            | Self::Replayed { .. } => false,
         }
     }
 }

@@ -16,19 +16,24 @@ include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23.1"
 clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
-consent = { path = "../consent", version = "0.1.1" }
+consent = { path = "../consent", version = "0.2.0" }
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 time = { version = "0.3.55", default-features = false, features = ["formatting", "parsing", "std"] }
 tokio = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
 toml = { version = "1.2.3", default-features = false, features = ["display", "parse", "serde", "std"] }
+# The provider and the certificates that it trusts are given to it, so none of its
+# own are built in.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
+x509-parser = "0.18.1"
 
 [dev-dependencies]
 # By path only, so it is left out of what is published.

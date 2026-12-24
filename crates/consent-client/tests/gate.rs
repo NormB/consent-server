@@ -37,7 +37,10 @@ struct Scene {
 
 impl Scene {
     fn new(name: &str) -> Self {
-        let server = Server::on(Files::new(name, RULES), 0);
+        Self::on(Server::on(Files::new(name, RULES), 0))
+    }
+
+    fn on(server: Server) -> Self {
         let relay = Relay::new(&server.files.place);
         let out = server.files.place.join("out");
         fs::create_dir(&out).expect("a directory");
@@ -422,4 +425,39 @@ fn without_the_server_a_yes_lives_to_its_end_and_no_longer() {
     // Without a server nothing begins.
     let done = run(&scene, "record", &["echo", "started"]).wait_with_output().expect("it ends");
     assert_eq!((done.status.code(), done.stdout.len()), (Some(3), 0));
+}
+
+/// A server with the emulation of signed numbers marks each answer. Nobody who does not
+/// ask for a test acts on its yes.
+#[test]
+fn a_yes_of_an_emulation_is_a_no_unless_it_is_asked_for() {
+    let place = common::directory("gate-authority").join("lists");
+    // Nobody has to fetch its certificates here.
+    consent_server::create_test_authority(&place, "https://localhost:1", 2).expect("made");
+    let stir = Some(consent_server::Stir::emulated(place));
+    let server = Server::with_stir(Files::new("gate-test", RULES), 0, stir);
+    let mut scene = Scene::on(server);
+    let call = scene.call("test");
+    scene.press(&call, true);
+    let run = |scene: &Scene, more: &[&str]| {
+        let mut run = scene.command("run");
+        run.args(["--purpose", "record", "--session", &call]).args(more);
+        run.args(["--", "echo", "started"]).output().expect("the program runs")
+    };
+    let done = run(&scene, &[]);
+    assert_eq!((done.status.code(), done.stdout.len()), (Some(1), 0));
+    let done = run(&scene, &["--allow-test"]);
+    assert_eq!((done.status.code(), &done.stdout[..]), (Some(0), &b"started\n"[..]));
+    let warning = String::from_utf8(done.stderr).expect("a text");
+    assert!(warning.contains("THIS IS A TEST"), "{warning}");
+
+    scene.start_gate();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!scene.is_recording());
+    let mut gate = scene.gate.take().expect("a gate");
+    signal("TERM", gate.id());
+    gate.wait().expect("it ends");
+    let gate = scene.gate_command().arg("--allow-test").spawn().expect("the gate runs");
+    scene.gate = Some(gate);
+    scene.recorded();
 }

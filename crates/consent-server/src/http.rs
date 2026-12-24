@@ -265,14 +265,23 @@ fn respond(status: u16, kind: &'static str, body: &Value) -> Answer {
 }
 
 /// A problem document of RFC 9457.
-fn problem(refusal: &Refusal) -> Answer {
+fn problem(refusal: &Refusal, is_test: bool) -> Answer {
     let Refusal { status, code, detail } = refusal;
     let title = StatusCode::from_u16(*status).ok().and_then(|status| status.canonical_reason());
     let body = json!({"title": title, "status": status, "code": code, "detail": detail});
-    respond(*status, "application/problem+json", &body)
+    respond(*status, "application/problem+json", &marked(body, is_test))
+}
+
+/// Says in every answer of a server with an emulation that it is one.
+fn marked(mut body: Value, is_test: bool) -> Value {
+    if is_test {
+        body["test"] = true.into();
+    }
+    body
 }
 
 async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
+    let is_test = service.is_test();
     let done = async {
         let token = request
             .headers()
@@ -304,8 +313,8 @@ async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
         })
     };
     match done.await {
-        Ok(value) => respond(200, "application/json", &value),
-        Err(refusal) => problem(&refusal),
+        Ok(value) => respond(200, "application/json", &marked(value, is_test)),
+        Err(refusal) => problem(&refusal, is_test),
     }
 }
 
@@ -345,6 +354,7 @@ impl Asked<'_> {
         pairs.find(|(key, _)| *key == name).map(|(_, value)| value)
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm for each address")]
     fn route(&self, path: &str) -> Outcome {
         let service = self.service;
         let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
@@ -368,6 +378,10 @@ impl Asked<'_> {
             ["v1", "sessions", id, "evidence"] if post => {
                 self.by(Right::Evidence)?;
                 service.answers(id, &self.read()?)
+            }
+            ["v1", "sessions", id, "signed-number"] if post => {
+                self.by(Right::Evidence)?;
+                service.signed_number(id, &self.read()?)
             }
             ["v1", "sessions", id, "confirmations"] if post => {
                 self.by(Right::Evidence)?;

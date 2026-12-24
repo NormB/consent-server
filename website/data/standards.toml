@@ -201,7 +201,7 @@ date = "2026-12-17"
 title = "Personal Assertion Token (PASSporT) Extension for Signature-based Handling of Asserted information using toKENs (SHAKEN)"
 authors = ["Chris Wendt", "Mary Barnes"]
 says = "Is meant to take the place of RFC 8588."
-used = "Watched for level 1, the check of signed numbers in version 0.2."
+used = "Watched for level 1, the check of signed numbers."
 
 [[entry]]
 group = "related"
@@ -226,7 +226,7 @@ title = "Authenticated Identity Management in the Session Initiation Protocol (S
 authors = ["J. Peterson", "C. Jennings", "E. Rescorla", "C. Wendt"]
 updated_by = ["RFC 8946"]
 says = "Defines the header that carries a signature on the caller's number, and how to check it."
-used = "The checks of level 1, in version 0.2."
+used = "The checks of level 1. They were verified against our own test authority, and not yet on a carrier's line."
 
 [[entry]]
 group = "rfc"
@@ -237,7 +237,7 @@ date = "2018-02"
 title = "PASSporT: Personal Assertion Token"
 authors = ["C. Wendt", "J. Peterson"]
 says = "Defines the signed token in that header."
-used = "The checks of level 1, in version 0.2."
+used = "The checks of level 1. They were verified against our own test authority, and not yet on a carrier's line."
 
 [[entry]]
 group = "rfc"
@@ -249,7 +249,7 @@ title = "Secure Telephone Identity Credentials: Certificates"
 authors = ["J. Peterson", "S. Turner"]
 updated_by = ["RFC 9118"]
 says = "Defines the certificates that say who may sign for a telephone number."
-used = "The checks of level 1, in version 0.2."
+used = "The checks of level 1. They were verified against our own test authority, and not yet on a carrier's line."
 
 [[entry]]
 group = "rfc"
@@ -467,7 +467,7 @@ title = "Signature-based Handling of Asserted information using toKENs (SHAKEN)"
 authors = ["ATIS", "SIP Forum"]
 url = "https://cstga.ca/wp-content/uploads/2025/11/ATIS-1000074.v003-SHAKEN.pdf"
 says = "Says how telephone companies in North America sign and check calling numbers, and what A, B and C mean."
-used = "The checks of level 1, in version 0.2."
+used = "The checks of level 1. They were verified against our own test authority, and not yet on a carrier's line."
 
 [[entry]]
 group = "other"
@@ -479,4 +479,4 @@ title = "Technical Report on Operational and Management Considerations for SHAKE
 authors = ["ATIS"]
 url = "https://access.atis.org/higherlogic/ws/public/download/86574/ATIS-1000084.v004.pdf"
 says = "Describes who keeps the list of the certificate authorities for these signatures, and that everybody can read it."
-used = "Where the list for level 1 comes from, in version 0.2."
+used = "Where the list of authorities for level 1 comes from, and its form."
