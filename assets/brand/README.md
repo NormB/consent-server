@@ -9,7 +9,6 @@ font is embedded.
 |---|---|
 | `mark.svg` | The source of every other file |
 | `lockup-light.svg`, `lockup-dark.svg` | The mark and the name, for light and dark backgrounds |
-| `social-preview.png` | The picture of a link to the repository, 1280 by 640 |
 
 ## Use of the name and logo
 

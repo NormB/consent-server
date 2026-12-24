@@ -27,7 +27,8 @@ These are targets, not guarantees: the project has one maintainer.
 
 ## Supported versions
 
-Nothing has been released, and there is no server to attack yet. Reports about the
+Version 0.0.1 of the crates holds the names and the first code. There is no server to
+attack yet. Reports about the
 [design](docs/design.md), the [specification](docs/spec.md) and the code on `main` are
 welcome, and useful now more than later.
 
@@ -57,8 +58,7 @@ Out of scope, because they are known and documented in the
 
 ## Verifying a release
 
-There is none yet. [Checking a release](RELEASING.md#checking-a-release) has the
-commands for later.
+[Checking a release](RELEASING.md#checking-a-release) has the commands.
 
 ## Disclosure
 

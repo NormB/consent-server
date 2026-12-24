@@ -4,9 +4,9 @@ For programs that ask
 [consent-server](https://github.com/NormB/consent-server) before they record, use,
 share or keep a conversation.
 
-**State: in design.** Nothing is published. This crate has one part today: how long
-a yes may be used. The part that sends the question does not exist, and neither does
-a server that could answer.
+**State: in design.** Version 0.0.1 holds the name and the first code: how long a yes
+may be used. The part that sends the question does not exist, and neither does a
+server that could answer.
 
 ## Why a program may not keep a yes
 

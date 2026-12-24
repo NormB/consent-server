@@ -37,9 +37,10 @@ These are facts about the project as it is, not plans:
 - There is one maintainer and no named successor.
 - The code is under the [MIT](LICENSE-MIT) and [Apache 2.0](LICENSE-APACHE)
   licenses, so anyone may fork it and continue without asking.
-- Nothing has been released. What is public is in two places, both under the
-  maintainer's accounts: the [repository](https://github.com/NormB/consent-server) and
-  the site [consent-server.com](https://consent-server.com/), from GitHub Pages.
+- What is public is in three places, all under the maintainer's accounts: the
+  [repository](https://github.com/NormB/consent-server), the site
+  [consent-server.com](https://consent-server.com/), from GitHub Pages, and the crates
+  on crates.io.
 
 ## Changing this document
 

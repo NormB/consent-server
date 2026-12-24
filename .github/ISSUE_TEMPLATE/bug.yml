@@ -12,8 +12,8 @@ body:
     attributes:
       label: Crate and version
       description: >-
-        Nothing is released yet: the commit you used. Later, what
-        `consent-server --version` prints, or the version in Cargo.lock.
+        What `consent-server --version` prints, or the version in Cargo.lock.
+        For code of the repository, the commit.
       placeholder: consent-server, commit 0123abc
     validations:
       required: true

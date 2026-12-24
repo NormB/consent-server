@@ -10,9 +10,10 @@
 
 Before a program records, uses, shares or keeps a conversation, it asks: "May I?"
 
-**State: in design. There is no server yet, and nothing to install.** This repository
-has the [design](docs/design.md), a [specification](docs/spec.md) with numbered rules,
-and the first code: the model, the decision, and how long a yes may be used.
+**State: in design. There is no server yet.** Version 0.0.1 of the three crates holds
+the names and the first code: the model, the decision, and how long a yes may be used.
+This repository also has the [design](docs/design.md) and a
+[specification](docs/spec.md) with numbered rules.
 
 > [!IMPORTANT]
 > **A yes from this project will not make a recording lawful.** It says that consent

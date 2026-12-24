@@ -4,7 +4,8 @@ The model and the decision of
 [consent-server](https://github.com/NormB/consent-server): who agreed, to what,
 until when, and how surely it was them.
 
-**State: in design.** Nothing is published, and every name here can still change.
+**State: in design.** Version 0.0.1 holds the name and the first code. Every name
+here can still change, and there is no server yet.
 
 `may_i` answers one question: may this be done, with this conversation, now? It
 says yes only if everybody who has to agree has agreed, the evidence reaches the

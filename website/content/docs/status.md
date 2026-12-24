@@ -7,8 +7,8 @@ weight = 51
 group = "project"
 +++
 
-**In design. There is no server, and nothing is released.** No independent audit of the design or
-the code has been made.
+**In design. There is no server yet.** Version 0.0.1 of the three crates holds the names and the
+first code. No independent audit of the design or the code has been made.
 
 ## Built
 

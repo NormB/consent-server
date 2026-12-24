@@ -2,8 +2,8 @@
 # change its `state`, and its `version` when one is published:
 #
 #   planned     nothing exists yet
-#   building    code exists, nothing is on crates.io
-#   released    `version` is on crates.io
+#   building    code exists; on crates.io is at most 0.0.1, which holds the name
+#   released    `version` is on crates.io, for use
 #
 # The website workflow fails while a `version` here is not on crates.io.
 
