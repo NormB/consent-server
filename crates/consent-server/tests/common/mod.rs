@@ -68,10 +68,7 @@ pub fn certificates() -> &'static Path {
 
 pub fn tls() -> Tls {
     let place = certificates();
-    let pair = |prefix: &str| {
-        (place.join(format!("{prefix}cert.pem")), place.join(format!("{prefix}key.pem")))
-    };
-    Tls::new(vec![pair(""), pair("ml-dsa-")])
+    Tls::new(vec![(place.join("cert.pem"), place.join("key.pem"))])
 }
 
 pub fn settings() -> Settings {

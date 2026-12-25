@@ -10,6 +10,11 @@ where to read more.
 
 ### Added
 
+- **`consent-server`: one pair of files can hold an ML-DSA certificate and a classical one.**
+  - Was: Only the first certificate was served, and nothing said so.
+  - Effect: Each client gets the one that it can check. The order does not matter, and a SIGHUP reads both again.
+  - Limit: A client with ML-DSA has to trust the authority of that certificate.
+  - Docs: [Certificates](crates/consent-server/README.md#certificates)
 - **Website: a page lists the standards and drafts, each with its status.**
   - Effect: It says who wrote a document, whether it has expired, and what is used here. A weekly check reports what changed.
   - Docs: [Standards and drafts](https://consent-server.com/docs/standards/)
@@ -19,6 +24,21 @@ where to read more.
   - Was: The front page said that everybody has to agree, which is the default and not the law everywhere.
   - Effect: `parties` is named beside the first sentence, with both of its values.
   - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
+- **`consent-server`: `cert create` makes a certificate with ML-DSA-87 too.**
+  - Effect: `--algorithm ml-dsa-87` makes one alone. `--days` takes up to 825 days, as in vcon-server.
+  - Docs: [Certificates](crates/consent-server/README.md#certificates)
+
+### Changed
+
+- **`consent-server`: `cert create` writes both certificates into one pair of files.**
+  - Was: The one with ML-DSA was in `ml-dsa-cert.pem` and `ml-dsa-key.pem`.
+  - Effect: `cert.pem` and `key.pem` hold both, the classical one first. With `--algorithm ml-dsa-65` they hold that one alone.
+  - Do: For new files, give `--tls-cert cert.pem --tls-key key.pem` once. Files made before still work.
+  - Docs: [Certificates](crates/consent-server/README.md#certificates)
+- **`consent-server`: what is not one certificate of each kind with its key stops the start.**
+  - Effect: Refused are two of one kind, a key without its certificate, and a certificate of no key and no chain. The message says where.
+  - Do: Of two classical ones, such as ECDSA and RSA, keep one. Take out certificates that are in no chain.
+  - Docs: [Certificates](crates/consent-server/README.md#certificates)
 
 ## [consent-server 0.2.1] - 2026-12-25
 

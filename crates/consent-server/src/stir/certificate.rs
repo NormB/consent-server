@@ -27,7 +27,7 @@ const BASIC_CONSTRAINTS: &str = concat!("2.5.29", ".19");
 const KEY_USAGE: &str = concat!("2.5.29", ".15");
 const CERTIFICATE_POLICIES: &str = concat!("2.5.29", ".32");
 
-pub(super) fn read(der: &[u8]) -> Option<X509Certificate<'_>> {
+pub(crate) fn read(der: &[u8]) -> Option<X509Certificate<'_>> {
     let (rest, certificate) = X509Certificate::from_der(der).ok()?;
     rest.is_empty().then_some(certificate)
 }
@@ -35,7 +35,7 @@ pub(super) fn read(der: &[u8]) -> Option<X509Certificate<'_>> {
 /// A name for a comparison, whatever kind of text its parts are and in whatever order
 /// they come. The administrator of the United States writes one name in two ways: its
 /// list has another type of text than the certificate of its signer.
-pub(super) fn comparable(name: &X509Name<'_>) -> String {
+pub(crate) fn comparable(name: &X509Name<'_>) -> String {
     let mut parts: Vec<_> = name
         .iter_attributes()
         .map(|one| {

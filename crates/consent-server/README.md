@@ -83,7 +83,6 @@ option for the same one is left out:
 
 ```sh
 consent-server serve --data data --stop-log stop-log --rules rules.toml --tokens tokens.toml \
-  --tls-cert tls/ml-dsa-cert.pem --tls-key tls/ml-dsa-key.pem \
   --tls-cert tls/cert.pem --tls-key tls/key.pem \
   --allow-stop-log-on-same-volume > server.log 2>&1 &
 echo $! > server.pid
@@ -344,7 +343,7 @@ echo $! > stir-test.pid
 consent-server init --data test-data --stop-log test-stop-log
 consent-server serve --data test-data --stop-log test-stop-log --listen 127.0.0.1:8447 \
   --rules rules.toml --tokens tokens.toml --stir-test-trust stir-test \
-  --tls-cert tls/ml-dsa-cert.pem --tls-key tls/ml-dsa-key.pem \
+  --tls-cert tls/cert.pem --tls-key tls/key.pem \
   --allow-stop-log-on-same-volume > test-server.log 2>&1 &
 echo $! > test-server.pid
 cat > switchboard <<'END'
@@ -416,12 +415,40 @@ in the stop log, before the server says that it is done.
 
 Somebody who restores both together to one old moment is not noticed.
 
+## Certificates
+
+The certificate proves which server this is. With a key for ML-DSA
+([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)) that proof is post-quantum too. As far as
+we know no public authority issues such a certificate, so it is for a private network. A server can
+have two: one with ML-DSA, and a classical one for clients that have no ML-DSA in TLS.
+
+- `consent-server cert create` writes both into `cert.pem`, their keys into `key.pem` and both
+  authorities into `ca.pem`, the classical one first. `--algorithm es256`, `ml-dsa-65` or
+  `ml-dsa-87` makes one alone. It never overwrites a file. vcon-server and sipnab have the same
+  command, and the files fit.
+- The server takes the certificates of a file in any order, with those that vouch for them. Other
+  programs mostly read the first: put one pair after the other, each certificate before those that
+  vouch for it.
+- Certificates can also be in files of their own. Then `--tls-cert` and `--tls-key` are there twice.
+- A client that says it checks ML-DSA gets that certificate. Every other client gets the classical
+  one, and so does one that offers cipher suites of TLS 1.2 alone, which has none for ML-DSA. Such
+  a client needs `--allow-classical-tls`.
+- So a client with ML-DSA has to trust the authority of that certificate. `ca.pem` has both. If
+  yours are two, give the clients both before you start the server with two certificates.
+- Two certificates of one kind, a key without its certificate, or a certificate that has no key and
+  is in the chain of no other stop the start. The message has the file, the place in it and the reason. At a SIGHUP the same
+  is refused, and the old certificates stay.
+
+A client that trusts both authorities still trusts the classical one: whoever breaks ECDSA can
+pretend to be the server. To close that, give clients the authority with ML-DSA alone, or
+`--require-post-quantum-certificate`.
+
 ## What is protected, and how
 
 | What | How |
 |---|---|
 | Connections | TLS 1.3 with ML-KEM ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)) only. `--allow-classical-tls` lets others in, and each start warns |
-| Certificates | ML-DSA ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)) for clients that can check it, and a classical one for others. A client can demand the first with `--require-post-quantum-certificate` |
+| Certificates | ML-DSA ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)) for clients that can check it, and a [classical one](#certificates) for others. A client can demand the first with `--require-post-quantum-certificate` |
 | Records and checkpoints | Signed with ML-DSA-65, or ML-DSA-87 with `init --algorithm ml-dsa-87`. There is no classical choice. `alg` is in each signature |
 | Contacts, Call-IDs, names of staff | AES-256-GCM, contacts under a key for each person, which an erasure destroys |
 | Finding a number | HMAC-SHA-384 with a secret key |

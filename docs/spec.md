@@ -168,6 +168,8 @@ decision that got a no before.
 | SRV-144 | Another signature of a known token MUST be taken for the same token. | `another_signature_of_the_same_token_is_no_other_token` |
 | SRV-138 | A request that is refused MUST NOT write to the stop log, and MUST NOT close the server. | `a_report_that_is_refused_closes_nothing` |
 | SRV-139 | A token that only asks MUST NOT list the calls of others. | `nobody_who_only_asks_can_close_the_server_or_list_the_calls` |
+| SRV-146 | With a certificate with ML-DSA (FIPS 204) and a classical one, a client MUST get the first if it can check it, and otherwise the classical one. | `each_client_gets_the_certificate_that_it_can_check` |
+| SRV-147 | Two certificates of one kind, a private key without its certificate, or a certificate without its private key that is in the chain of no other, MUST stop the start. | `what_is_not_one_pair_of_each_kind_stops_the_start` |
 | SRV-140 | A check of the journal MUST change nothing, and MUST need no secret. | `a_check_of_the_journal_changes_nothing_and_needs_no_private_key` |
 
 ## 8. The recorder
