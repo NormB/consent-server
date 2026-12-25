@@ -390,7 +390,7 @@ fn warn_of_weak(rules: &Rules) {
     }
 }
 
-fn warn_of_gaps(gaps: Vec<&'static str>) {
+fn warn_of_gaps(gaps: Vec<String>) {
     for gap in gaps {
         eprintln!("warning: {gap}");
     }
@@ -437,6 +437,9 @@ fn check_rules(file: &std::path::Path) -> Outcome {
         let purposes: Vec<_> = purposes.map(ToString::to_string).collect();
         println!("text {id}, version {version}: {}", purposes.join(", "));
     }
+    for basis in file.bases() {
+        println!("{basis}");
+    }
     let (calls, records) = file.keep_days();
     if let Some(days) = calls {
         println!("Call-IDs and codes of numbers end {days} days after the call");
@@ -445,7 +448,7 @@ fn check_rules(file: &std::path::Path) -> Outcome {
         println!("all else ends {days} days after the last yes or no of a call has ended");
     }
     warn_of_weak(file.rules());
-    warn_of_gaps(file.gaps());
+    warn_of_gaps(file.gaps(&Clock::default()));
     Ok(())
 }
 
@@ -512,6 +515,9 @@ fn run(options: ServeOptions) -> Outcome {
     let rules = service.rules();
     warn_of_weak(&rules);
     warn_of_gaps(service.rule_gaps());
+    for basis in service.bases() {
+        eprintln!("consent-server: {basis}");
+    }
     match service.checks_numbers() {
         Some(false) => eprintln!(
             "consent-server: signed numbers are checked with ES256, which STIR/SHAKEN fixes. It is \
@@ -558,5 +564,6 @@ fn describe(rule: &PurposeRule) -> String {
         seconds => format!("ask again within {seconds} s"),
     };
     let other = if rule.refuse_same_number { ", not by the calling number" } else { "" };
-    format!("about {about}, level {}, {parties}, {age}{other}", rule.level.number())
+    let from = rule.from.as_ref().map(|source| format!(", made from {source}")).unwrap_or_default();
+    format!("about {about}, level {}, {parties}, {age}{other}{from}", rule.level.number())
 }

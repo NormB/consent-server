@@ -52,12 +52,18 @@ There is no evidence of the kind "the voice matches", and there will be none.
 | LIB-302 | A rule that asks for level 3, or for an age of more than 900 seconds, MUST be refused. | `a_level_out_of_reach_and_a_long_life_are_refused` |
 | LIB-303 | A rule about a person below level 2 MUST be refused unless it says `allow_weak`. | `a_purpose_about_a_person_below_level_2_has_to_be_meant` |
 | LIB-304 | If the contact is the number that is calling, the method is `same-number`, and a rule can refuse it. | `a_rule_can_refuse_the_number_that_is_calling` |
+| LIB-305 | A purpose can be made `from` another one, its source. The rule MUST be refused if it is weaker than that of the source in anything: about a participant and not a person, a lower level, one party and not all, a longer age, or a confirmation by the number that is calling. (SRV-161) | `what_is_made_from_something_is_never_easier_to_get` |
+| LIB-306 | A source without a rule, and a purpose that is made from itself by way of others or not, MUST be refused. | `a_source_needs_a_rule_and_leads_to_no_circle` |
 | SRV-301 | The program MUST name each rule that LIB-303 let through. | `good_rules_are_described_and_weak_ones_named` |
 | SRV-302 | A file of rules with an unknown name, an unknown value or a missing one that is required MUST be refused, and the message MUST name it. | `a_wrong_file_is_refused_and_the_message_says_what_is_wrong` |
 | SRV-303 | If the rules are refused, the exit status MUST be 1 and no rule is printed. | `refused_rules_have_exit_status_1_and_print_no_rule` |
 | SRV-304 | There MUST NOT be a setting that turns a missing, unknown or late answer into a yes. | `there_is_no_setting_for_a_yes_in_doubt` |
 | SRV-160 | What was said is one thing, as sound or as text. A rule for `transcribe` MUST be refused if there is none for `record`, or if it is weaker in anything: about a participant and not a person, a lower level, one party and not all, a longer age, or a confirmation by the number that is calling. | `a_transcript_is_never_easier_to_get_than_the_recording` |
 | SRV-163 | A rule for `voiceprint` MUST be refused: a yes in a call is not enough for one. | `a_voice_print_has_no_rule` |
+| SRV-161 | `transcribe` MUST be made from `record`, whatever its rule says (LIB-420). A purpose `share`, `train` or `analyze` whose rule names no source MUST be named at each start, if there is a rule for one. | `a_use_without_its_source_is_named_at_each_start` |
+| SRV-162 | A withdrawal of the recording MUST end every use that is made from it, and a yes MUST name the records of its sources. | `a_no_to_the_recording_ends_its_transcript_and_what_is_made_from_that` |
+| SRV-164 | A `[basis]` MUST be refused if anything is missing in it, if it is one of consent, or without a rule for `call-data`. Its fields are a closed list. | `a_basis_has_no_gap_and_is_not_consent` |
+| SRV-175 | Keys that were pressed, a location, the Identity token, names, free text and anything that was said MUST be refused by name as a field of a basis. | `what_was_said_is_never_a_field_of_a_basis` |
 
 ## 5. The decision
 
@@ -85,6 +91,10 @@ recipient or none, one amount (summary or full), and one moment.
 | LIB-417 | The age limit of a yes MUST NOT reach beyond the end of a record that it rests on. | `an_answer_does_not_outlive_the_yes_it_rests_on` |
 | LIB-418 | Each single thing that a yes needs MUST be enough for a no when it is missing, alone and together with any other. | `one_missing_thing_is_a_no` |
 | LIB-419 | With `parties = "one"` it is when the first of them agreed, but not before a no of anybody was replaced by a yes. | `where_one_is_enough_the_consent_counts_from_the_first_yes` |
+| LIB-420 | A no to the source, or its withdrawal, MUST be a no to what is made from it, and to what is made from that, until a yes to this one in a later answer. In one answer the no wins. (SRV-161) | `a_no_to_the_source_is_a_no_until_a_yes_in_a_later_answer` |
+| LIB-421 | If a record does not say in which answer it was given, a no to the source MUST win. | `records_that_do_not_name_their_answer_are_a_no_in_doubt` |
+| LIB-422 | If a party also agreed to the source, the time that was agreed to MUST be that in which both held, and it ends with the source. Nobody has to be asked for the source. (SRV-162) | `what_is_made_from_a_source_is_agreed_while_both_hold` |
+| LIB-423 | With `parties = "one"`, a no of any other to the source MUST still give no. | `where_one_is_enough_a_no_of_another_to_the_source_still_counts` |
 
 | Order | Reason | Meaning |
 |---|---|---|
@@ -93,16 +103,21 @@ recipient or none, one amount (summary or full), and one moment.
 | 3 | `refused` | The last answer is no |
 | 4 | `withdrawn` | A yes was taken back |
 | 5 | `disputed` | Somebody said "that was not me" |
-| 6 | `no-person` | The purpose is about a person, and nobody said who this is |
-| 7 | `no-record` | Nothing is on file |
-| 8 | `expired` | The yes has ended |
-| 9 | `not-yet-valid` | The yes has not begun |
-| 10 | `not-covered` | There is a yes, but for less, for another conversation or another recipient |
-| 11 | `not-linked` | LIB-405 |
-| 12 | `level-too-low` | LIB-408 |
-| 13 | `stated-child` | LIB-413 |
+| 6 | `source-refused` | LIB-420: the last answer to what this is made from is no |
+| 7 | `source-withdrawn` | LIB-420: a yes to what this is made from was taken back |
+| 8 | `source-disputed` | An answer to what this is made from is disputed |
+| 9 | `no-person` | The purpose is about a person, and nobody said who this is |
+| 10 | `no-record` | Nothing is on file |
+| 11 | `expired` | The yes has ended |
+| 12 | `source-expired` | LIB-422: the yes to what this is made from has ended |
+| 13 | `not-yet-valid` | The yes has not begun |
+| 14 | `not-covered` | There is a yes, but for less, for another conversation or another recipient |
+| 15 | `not-linked` | LIB-405 |
+| 16 | `level-too-low` | LIB-408 |
+| 17 | `stated-child` | LIB-413 |
 
-If a party said no or has a dispute, only that is named for this party, and that it is a child.
+If a party said no or has a dispute, only that is named for this party, what it said to the sources,
+and that it is a child.
 
 The server itself adds three, each alone: `not-ready` when it is not sure of itself (SRV-105,
 SRV-120), `deleted` when somebody asked for the deletion of the conversation, and `ended` for a
@@ -139,6 +154,7 @@ decision that got a no before.
 | SRV-110 | A person MUST NOT get more than 3 messages an hour. | `a_person_gets_3_messages_an_hour` |
 | SRV-111 | A participant who agrees MUST get a reference of ten random digits. With it and the date of the call, that conversation MUST be stopped, and deleted on request, and no other. Tries are limited, and those of one visitor MUST NOT use up those of the others. | `a_reference_stops_its_conversation_and_no_other` |
 | SRV-172 | If the rules list the texts that are played, a yes MUST be refused for a purpose that its text, by id and version, does not name. A no MUST count, whatever the text was. | `a_yes_counts_only_for_what_its_text_names` |
+| SRV-176 | All records of one answer MUST have the same random word, and in one answer a no to a source wins. | `in_one_answer_the_no_to_the_recording_wins` |
 | SRV-112 | A stop at level 0 MUST reach only this conversation and the person whom this line was taken for. It MUST NOT reach a member of staff. | `a_stop_reaches_the_line_and_its_person_and_no_staff` |
 | SRV-113 | When a person disputes, the calls in which their name was claimed MUST be found. | `a_dispute_finds_the_calls_in_which_the_name_was_claimed` |
 | SRV-114 | It MUST have stored a withdrawal or dispute durably before it confirms it. After a crash it is either not confirmed or in force. | `a_withdrawal_survives_a_crash_or_was_not_confirmed` |
@@ -154,6 +170,12 @@ decision that got a no before.
 | SRV-168 | With `call_days`, Call-IDs and the codes of numbers MUST end so many days after the call. With `record_days`, everything about a call MUST end so many days after its last yes or no has ended. Neither may bring back a yes, also after a restore. | `what_is_too_old_ends_and_no_yes_comes_back` |
 | SRV-169 | A deletion MUST remove the data of that conversation, in the stop log too. Of each yes the text, its version, the day and codes with a salt stay, so that whoever brings the reference or the number can be answered. | `a_deletion_removes_the_call_and_leaves_a_receipt` |
 | SRV-174 | A hold MUST go before a deletion, before SRV-168 and before an erasure, and whoever asked MUST get its reason, as a fixed word and never as a text of the staff. An open dispute is a hold. No answer is yes in the meantime. | `a_hold_goes_before_a_deletion_and_says_why` |
+| SRV-165 | `other_basis` MUST stand only beside `allow: false` for `call-data`, and never beside `not-ready`. A yes for `call-data` says which fields it covers, and those about a party only for a party that agreed. | `another_basis_stands_beside_a_no_to_call_data_and_nowhere_else` |
+| SRV-166 | A basis MUST NOT be offered after the day of its review. | `a_basis_ends_with_its_review` |
+| SRV-177 | Each basis MUST be in the journal with a signature, and named at each start. | `the_journal_has_each_basis_with_a_signature` |
+| SRV-167 | An objection MUST end every basis of `legitimate_interests` for its call, or for all calls of its person, and no other one. Only staff can overrule it, with a fixed word. A deletion counts as an objection. | `an_objection_ends_a_legitimate_interest_and_nothing_else` |
+| SRV-178 | An objection MUST hold after a restore, and for the calls of a person after their erasure. | `an_objection_reaches_all_calls_of_a_person_and_outlives_a_restore_and_them` |
+| SRV-179 | An erasure MUST NOT bring back a use whose source the person had stopped. | `an_erasure_brings_no_transcript_of_a_stopped_recording_back` |
 | SRV-123 | It MUST sign each record with ML-DSA (FIPS 204), with the names of RFC 9964. If a record in its database does not fit its signature or its conversation, the answer MUST NOT be yes. | `a_changed_database_gives_no_yes_and_verify_names_the_entry` |
 | SRV-124 | An erasure MUST remove what links a record to the person. The journal MUST still verify, and an entry that is kept MUST still open. | `an_erased_person_is_gone_and_a_kept_entry_still_opens` |
 | SRV-125 | Changed rules MUST have a higher version, and each decision names it. | `changed_rules_need_a_higher_version` |

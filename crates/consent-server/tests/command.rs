@@ -22,8 +22,11 @@ fn good_rules_are_described_and_weak_ones_named() {
         "good.toml",
         "version = 3\n[purpose.record]\nabout = 'participant'\n\
          [purpose.keep]\nabout = 'person'\nrefuse_same_number = true\n\
-         [purpose.share]\nabout = 'person'\nlevel = 0\nallow_weak = true\n\
-         [purpose.train]\nabout = 'person'\n\
+         [purpose.share]\nabout = 'person'\nlevel = 0\nallow_weak = true\nfrom = 'record'\n\
+         [purpose.train]\nabout = 'person'\nfrom = 'record'\n\
+         [purpose.call-data]\nabout = 'participant'\n\
+         [basis.billing]\nlawful_basis = 'contract'\nfields = ['from', 'start']\ndays = 180\n\
+         document = 'section 2'\nresponsible = 'role:billing'\nreview = 9999-12-31\n\
          [[prompt]]\nid = 'hello'\nversion = 2\npurposes = ['share', 'record']\n\
          [keep]\ncall_days = 30\nrecord_days = 400\n",
     );
@@ -31,12 +34,15 @@ fn good_rules_are_described_and_weak_ones_named() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "rules, version 3\n\
+         call-data: about the participant, level 0, all parties, ask again within 60 s\n\
          keep: about the person, level 2, all parties, ask before each act, not by the \
          calling number\n\
          record: about the participant, level 0, all parties, ask again within 60 s\n\
-         share: about the person, level 0, all parties, ask before each act\n\
-         train: about the person, level 2, all parties, ask before each act\n\
+         share: about the person, level 0, all parties, ask before each act, made from record\n\
+         train: about the person, level 2, all parties, ask before each act, made from record\n\
          text hello, version 2: record, share\n\
+         basis billing: contract, keeps from, start for 180 days without a yes, until 9999-12-31 \
+         (role:billing, section 2)\n\
          Call-IDs and codes of numbers end 30 days after the call\n\
          all else ends 400 days after the last yes or no of a call has ended\n"
     );

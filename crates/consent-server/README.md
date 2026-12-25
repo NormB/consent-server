@@ -51,6 +51,7 @@ about = "participant"
 
 [purpose.share]
 about = "person"
+from = "record"
 text = "share this recording"
 
 [recipient.acme]
@@ -71,7 +72,7 @@ consent-server check-rules rules.toml
 ```text
 rules, version 1
 record: about the participant, level 0, all parties, ask again within 60 s
-share: about the person, level 2, all parties, ask before each act
+share: about the person, level 2, all parties, ask before each act, made from record
 text record-en, version 1: record
 Call-IDs and codes of numbers end 30 days after the call
 all else ends 365 days after the last yes or no of a call has ended
@@ -185,6 +186,7 @@ ok: 6 entries, 6 of them with their text, 3 signed records
 | `max_age_s` | For how many seconds a yes may be used, at most 900. 0: ask before each act | 60 for a participant, 0 for a person |
 | `refuse_same_number` | `true` refuses a confirmation by the telephone that is calling | `false` |
 | `allow_weak` | `true` lets a purpose about a person have level 0 or 1 | `false` |
+| `from` | The purpose that this one is [made from](#what-is-made-from-a-recording) | `record` for `transcribe`, else none |
 
 A purpose that is not in the file is never allowed. There is no setting for the
 opposite. A name that is not in this table is refused.
@@ -227,6 +229,7 @@ warning: share: whoever says a person's name can agree for them
 | `operator` | Who asks, as a message to a contact says it. Without it no contact is asked |
 | `text`, for a purpose | What such a message says of this use. Without it, the name of the purpose |
 | `[recipient.WORD]` with `name` | The name of a recipient in such a message. In the interface it is `WORD` |
+| `[basis.NAME]` | What you keep of a call [without a yes](#call-data-without-a-yes) |
 
 At a SIGHUP the server reads the rules, the tokens and the certificates again. Rules that
 were changed need a higher `version`. They hold for old records too.
@@ -237,6 +240,29 @@ What was said is one thing, as sound or as text. `transcribe` is the purpose for
 for all that is made from one: captions, summaries and notes. Its rule may be stricter than that of
 `record`, and not weaker: otherwise the server does not start, and says what is weaker. A rule for
 `transcribe` without one for `record` is refused too.
+
+### What is made from a recording
+
+Whoever says no to a recording also says no to its transcript, and to what is shared or trained with
+it. So a rule can say what a purpose is made from:
+
+```toml
+[purpose.share]
+about = "person"
+from = "record"
+```
+
+- **A no to the source is a no here**, and so is a withdrawal. The reason is `source-refused` or
+  `source-withdrawn`. It ends with a yes to this purpose in a later answer: somebody can choose the
+  text and not the sound. In one answer the no wins.
+- **A yes holds only while that to the source does.** A yes names both records, the source in `sources`.
+- **Nobody has to be asked for the source.** For captions that are not stored, a yes to `transcribe`
+  is enough.
+- **The rule may not be weaker than that of the source**, as with a transcript.
+
+`transcribe` is always made from `record`. For `share`, `train` and `analyze`, each start warns if the
+rule has no `from` and there is a rule for what it could name. A `from` without a rule, or one that
+leads back to the purpose, is refused.
 
 A purpose `voiceprint` is refused: a yes in a call is not enough for a print of somebody's voice.
 
@@ -259,6 +285,60 @@ contact need no entry, because the server writes them.
 
 If no text is listed, a yes counts for each purpose that the switchboard sends. Each start warns of
 that.
+
+### Call data without a yes
+
+An invoice needs the numbers and the length of a call, whatever the caller said. That is no consent,
+and this server never calls it one: the answer for the purpose `call-data` stays `"allow": false`. Beside
+it stands what you keep for another reason, and for how long:
+
+```toml
+[purpose.call-data]
+about = "participant"
+
+[basis.billing]
+lawful_basis = "legal_obligation"
+fields = ["from", "to", "start", "duration"]
+days = 180
+document = "records of processing, section 2"
+responsible = "role:billing"
+review = 2027-06-30
+```
+
+```json
+{"allow": false, "reasons": [{"code": "no-record", "party": 0}],
+ "other_basis": [{"name": "billing", "lawful_basis": "legal_obligation", "days": 180,
+                  "fields": ["from", "to", "start", "duration"]}]}
+```
+
+Everything in a basis is required:
+
+| Name | Values |
+|---|---|
+| `lawful_basis` | `contract`, `legal_obligation` or `legitimate_interests`. `consent` is refused: that is a yes |
+| `fields` | Of `from`, `to`, `start`, `duration`, `outcome`, `call_id` (only as a code with a key), `ip`, `user_agent`, `stir_result`, `account` |
+| `days` | 1 to 3650. Above 400 each start warns |
+| `document` | Where you wrote down why this basis is a good one |
+| `responsible` | Who answers for it, as a role: `role:billing` |
+| `review` | The last day on which it is offered. After it each start warns |
+
+Keys that were pressed, a location, the `Identity` token, names, free text and anything that was said are
+refused as a field. Each start names each basis, and the journal has it with a signature.
+
+**The server checks the form, and not whether your reason is a good one.** It does not know what
+your programs keep. They have to keep only these fields, and for no longer than `days`.
+
+- `other_basis` stands beside every no to `call-data`, also for a deleted call. It never stands beside
+  `not-ready`: a server that is not sure of itself offers nothing.
+- A yes to `call-data` has no `other_basis`. It says in `fields` what is covered of the call, and in
+  `party_fields` what is covered of the parties that agreed. What is about somebody who did not agree
+  is not covered, also with `parties = "one"`.
+
+**An objection** ends each basis of `legitimate_interests`, and no other one. Somebody sends it with
+their reference for one call, or from the line for all calls of the person it was taken for:
+`POST /v1/objections`. The answer says in `other_basis` what may be kept all the same. A deletion counts as an
+objection. A member of staff can overrule one, with the `reason` `compelling-grounds` or `legal-claims`. The
+stop log has the objection and not that: after a restore, overrule it again.
 
 ### How long it is kept
 
@@ -313,10 +393,10 @@ have ended before the deletion, only the reference finds it.
 | `reply` | Deliver what a contact answered | The program that has the messages |
 | `ask` | Ask "may I?" | Whatever uses a conversation |
 | `record` | See which calls to record, and when the needed consent was there | The gate, together with `ask` |
-| `stop` | Withdraw and dispute | Everything that talks to people |
+| `stop` | Withdraw, object and dispute | Everything that talks to people |
 | `contacts` | Change the contacts of a person, erase a person | The customer system |
-| `resolve` | Close a dispute, open the server after a restore | Named staff |
-| `audit` | Read the journal, and who relied on a record | An auditor |
+| `resolve` | Close a dispute, overrule an objection, open the server after a restore | Named staff |
+| `audit` | Read the journal, objections, and who relied on a record | An auditor |
 
 No token can have `evidence` together with `contacts` or `reply`: such a program could make
 up somebody who agrees. A token made with `--agent` is for a program with AI. It can have
@@ -343,6 +423,9 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/sessions/ID/agreed` | `record` | The intervals in which the consent that the rule needs was there |
 | `GET /v1/recordings?recorder=NAME` | `record` | The calls that a gate is to look after |
 | `POST /v1/withdrawals` | `stop` | `session` and `party`, or `reference` and `call_date`, and then `delete` and `client` too if wanted; `purpose` for one use only |
+| `POST /v1/objections` | `stop` | Ends each [legitimate interest](#call-data-without-a-yes) in the data of a call, or of all calls of a person: `session` and `party`, or `reference`, `call_date` and `client` |
+| `GET /v1/objections/ID` | `audit` | Whose it is, and whether it was overruled |
+| `POST /v1/objections/ID/overrule` | `resolve` | The data is kept all the same: `by`, `reason`, and if wanted a `note` |
 | `POST /v1/sessions/ID/hold`, `/hold/end` | `resolve` | Nothing of this conversation is removed, or it can be again: `by`, `note`, and for a hold the `reason` |
 | `POST /v1/receipts` | `audit` | What is left of a yes after a deletion: `call_date`, and `reference` or `number` |
 | `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about` |

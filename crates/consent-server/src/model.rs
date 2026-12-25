@@ -4,8 +4,8 @@
 //! in milliseconds since 1970, UTC.
 
 use consent::{
-    Answer, Attestation, Channel, Contact, ConversationId, Detail, Evidence, PartyKind, PersonId,
-    Prompt, Purpose, Recipient, Record, Scope, Subject, Time,
+    Answer, AnswerId, Attestation, Channel, Contact, ConversationId, Detail, Evidence, PartyKind,
+    PersonId, Prompt, Purpose, Recipient, Record, Scope, Subject, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -317,6 +317,9 @@ pub(crate) struct Body {
     pub(crate) level: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) replaces: Option<String>,
+    /// A random word that all records of one answer have. Those of 0.2 have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) answer_id: Option<String>,
     /// It was filed while the server ran with an emulation of signed numbers. Such a yes
     /// is none for a server that does not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -324,6 +327,30 @@ pub(crate) struct Body {
 }
 
 impl Body {
+    /// A no, or a yes that was taken back.
+    pub(crate) fn no(what: Refused, answer: AnswerWord, time: u64, by: String) -> Self {
+        let Refused { handle, purpose, recipient } = what;
+        Self {
+            handle,
+            time,
+            about: String::new(),
+            subject: String::new(),
+            since: None,
+            purpose,
+            recipient,
+            answer,
+            detail: None,
+            until: None,
+            prompt: None,
+            by,
+            evidence: Vec::new(),
+            level: 0,
+            replaces: None,
+            answer_id: None,
+            test: false,
+        }
+    }
+
     /// The record as the library judges it. `since` is from when on it counts for all
     /// conversations of a person, and `replaces` the number of the record that this one
     /// names.
@@ -362,6 +389,7 @@ impl Body {
         let purpose: Purpose = self.purpose.parse().map_err(|_| damaged())?;
         let mut record = Record::new(number, subject, purpose, answer);
         record.replaces = replaces;
+        record.given_in = self.answer_id.as_deref().map(AnswerId::new);
         record.recipient = self.recipient.as_deref().map(Recipient::new);
         record.prompt =
             self.prompt.as_ref().map(|p| Prompt::new(p.id.clone(), p.version, p.language.clone()));
@@ -395,6 +423,8 @@ pub(crate) enum Act {
         answer: AnswerWord,
         prompt: Option<PromptWord>,
         by: String,
+        #[serde(default)]
+        answer_id: Option<String>,
     },
     /// Every use of what was filed for a person, or in one call for them.
     Dispute {
@@ -408,6 +438,14 @@ pub(crate) enum Act {
         /// Lines that were taken for somebody who was erased since.
         #[serde(default)]
         lines: Vec<(String, usize)>,
+    },
+    /// Somebody does not want that the operator keeps call data for its own interest: of this
+    /// call, or of all calls of a person.
+    Objection {
+        id: String,
+        time: u64,
+        #[serde(flatten)]
+        about: About,
     },
     /// Whoever keeps the recordings of this conversation has to delete them, and its data here
     /// goes too, unless something keeps it.
@@ -482,7 +520,7 @@ impl Act {
     /// Whether it says who somebody is.
     pub(crate) fn names(&self, id: &str) -> bool {
         match self {
-            Self::No { about, .. } => about.person() == Some(id),
+            Self::No { about, .. } | Self::Objection { about, .. } => about.person() == Some(id),
             Self::Dispute { person, .. } => person.as_deref() == Some(id),
             Self::ContactAdded { person, .. }
             | Self::NoStaff { person }
@@ -503,7 +541,7 @@ impl Act {
     /// The conversation that it is about, if it is one.
     pub(crate) fn session(&self) -> Option<&str> {
         match self {
-            Self::No { about, .. } => about.session(),
+            Self::No { about, .. } | Self::Objection { about, .. } => about.session(),
             Self::Dispute { session, .. } => session.as_deref(),
             Self::Delete { session, .. }
             | Self::Hold { session, .. }
@@ -526,6 +564,7 @@ impl Act {
         match self {
             Self::No { time, .. }
             | Self::Dispute { time, .. }
+            | Self::Objection { time, .. }
             | Self::ContactAdded { time, .. }
             | Self::ContactEnded { time, .. }
             | Self::Joined { time, .. } => Some(*time),
@@ -533,8 +572,9 @@ impl Act {
         }
     }
 
-    /// Whether it only concerns answers that end, and so can go when they have. What is known of
-    /// a contact counts for a yes of tomorrow too.
+    /// Whether it only concerns answers that end, or one call, and so can go when they have. What
+    /// is known of a contact counts for a yes of tomorrow too, and an objection to all calls of a
+    /// person for the next one.
     pub(crate) const fn ages(&self) -> bool {
         matches!(
             self,
@@ -546,6 +586,7 @@ impl Act {
                 | Self::Joined { .. }
                 | Self::Child { .. }
                 | Self::TakenFor { .. }
+                | Self::Objection { about: About::Participant { .. }, .. }
         )
     }
 

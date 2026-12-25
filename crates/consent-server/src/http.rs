@@ -450,6 +450,18 @@ impl Asked<'_> {
                 self.by(Right::Resolve)?;
                 service.close_dispute(id, &self.read()?)
             }
+            ["v1", "objections"] if post => {
+                let caller = self.by(Right::Stop)?;
+                service.object(&caller.name, &self.read()?)
+            }
+            ["v1", "objections", id] if get => {
+                self.by(Right::Audit)?;
+                service.objection(id)
+            }
+            ["v1", "objections", id, "overrule"] if post => {
+                self.by(Right::Resolve)?;
+                service.overrule(id, &self.read()?)
+            }
             ["v1", "release"] if post => {
                 self.by(Right::Resolve)?;
                 service.release(&self.read()?)

@@ -46,6 +46,23 @@ where to read more.
 - **`consent-server`: after a deletion a signed receipt can still answer for a yes.**
   - Effect: It has the text, its version, the day and salted codes. `POST /v1/receipts` finds it by reference or number.
   - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
+- **`consent`: a purpose can be made from another one.**
+  - Effect: `PurposeRule::from` names the source. A no to it is a no here, and both have to hold.
+  - Do: Set `given_in` in each record, one word for each answer. Without it a no to the source wins.
+  - Docs: [consent](crates/consent/README.md)
+- **`consent-server`: a no to the recording ends what is made from it.**
+  - Was: Each purpose stood alone. After a no to `record`, a yes to `transcribe` still counted.
+  - Effect: `from` in a rule names the source. A yes also names the records of its sources.
+  - Do: Add `from = "record"` to `share` and `train`. `transcribe` has it already. Each start names a rule without it.
+  - Limit: Of answers before this version, a no to the recording wins over a yes to the transcript.
+  - Docs: [What is made from a recording](crates/consent-server/README.md#what-is-made-from-a-recording)
+- **`consent-server`: call data that is kept without a yes is named, beside the no.**
+  - Effect: `[basis]` names the reason, the fields and the days. The answer to `call-data` has them in `other_basis`, and stays `allow: false`.
+  - Limit: The server does not check whether your reason is a good one, or what your programs keep.
+  - Docs: [Call data without a yes](crates/consent-server/README.md#call-data-without-a-yes)
+- **`consent-server`: somebody can object to what is kept without a yes.**
+  - Effect: `POST /v1/objections` ends each basis of `legitimate_interests` for a call or a person. Staff can overrule it, with a fixed reason.
+  - Docs: [Call data without a yes](crates/consent-server/README.md#call-data-without-a-yes)
 
 ### Changed
 
@@ -63,6 +80,9 @@ where to read more.
   - Effect: What was said is one thing, as sound or as text. A weaker rule, or one without `record`, stops the start.
   - Do: Make `transcribe` at least as strict as `record`, and raise `version`. `check-rules` names what is weaker.
   - Docs: [A transcript is like the recording](crates/consent-server/README.md#a-transcript-is-like-the-recording)
+- **`consent`: `PurposeRule` can be cloned, and is no longer copied by itself.**
+  - Effect: It has a name in it now, that of its source.
+  - Do: Write `.clone()` where a rule is used twice.
 - **`consent-server`: a rule for `voiceprint` is refused.**
   - Was: It was a purpose like any other.
   - Effect: A yes in a call is not enough for a print of somebody's voice, so the start stops.

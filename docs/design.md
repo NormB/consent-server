@@ -78,6 +78,16 @@ other.
 What was said is one thing, as sound or as text. So the rule for `transcribe`, which is also the
 purpose for captions, summaries and notes, may not be weaker than that for `record`.
 
+**What is made from a recording ends with it.** A purpose can name its source with `from`. A no to the
+source is a no to it, until a yes to it in a later answer. Each record has a random word for the
+answer in which it was given, because an order in time alone would let one answer say no to
+the sound and yes to its text. In doubt the no wins.
+
+**Another reason in law is not consent.** What an operator keeps of a call for an invoice stands in
+`other_basis`, beside `allow: false`. So a program that does not know the field keeps nothing. It is for call
+data alone, from a closed list of fields, and an objection ends what rests on an interest of
+the operator.
+
 **Four rules keep Jane's yes from becoming John's:**
 
 1. **A conversation is one of John's only if, in that conversation, the participant was

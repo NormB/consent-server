@@ -278,6 +278,7 @@ impl Change<'_> {
             "DELETE FROM disputed WHERE record IN (SELECT seq FROM record WHERE session = ?1)
                 OR dispute IN (SELECT id FROM dispute WHERE session = ?1)",
             "DELETE FROM dispute WHERE session = ?1",
+            "DELETE FROM objection WHERE session = ?1",
             "DELETE FROM record WHERE session = ?1",
             // A yes for all calls stays, and says no more in which one it was given.
             "UPDATE record SET origin = NULL WHERE origin = ?1",

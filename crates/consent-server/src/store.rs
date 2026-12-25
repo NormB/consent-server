@@ -13,8 +13,8 @@ use crate::crypto::{
     mac, random, random_name, seal, unseal,
 };
 use crate::error::Refusal;
-use crate::model::{About, Act, AnswerWord, Body, PromptWord, Proof, Refused, from_word, word};
-use crate::rules_file::Keep;
+use crate::model::{About, Act, AnswerWord, Body, Proof, Refused, from_word, word};
+use crate::rules_file::{Keep, RulesFile};
 use crate::stop_log::{self, Line, Mark, StopLog};
 use crate::{Error, files, json_error};
 
@@ -154,6 +154,14 @@ const FORMAT_3: &str = "
         ends INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX receipt_session ON receipt (session);
+    -- Who does not want that call data is kept for the interest of the operator: a line of one
+    -- call, or a person for all of theirs. And why it is kept all the same.
+    CREATE TABLE objection (
+        id TEXT PRIMARY KEY, time INTEGER NOT NULL, session TEXT, party INTEGER, person TEXT,
+        overruled TEXT
+    ) STRICT;
+    CREATE INDEX objection_session ON objection (session);
+    CREATE INDEX objection_person ON objection (person);
     -- To find the entries of a decision and of a dispute, which name records.
     CREATE INDEX event_about ON event (coalesce(body ->> '$.decision', body ->> '$.dispute'))
         WHERE coalesce(body ->> '$.decision', body ->> '$.dispute') IS NOT NULL;
@@ -798,7 +806,8 @@ impl Store {
     }
 
     /// Stores which rules are in force, and refuses others with the same version.
-    pub(crate) fn set_rules(&mut self, now: u64, version: u64, hash: &Hash) -> Result<(), Error> {
+    pub(crate) fn set_rules(&mut self, now: u64, rules: &RulesFile) -> Result<(), Error> {
+        let (version, hash) = (rules.rules.version(), &rules.hash);
         let sql = "SELECT rules, rules_hash FROM head";
         let known: (Option<u64>, Option<Vec<u8>>) =
             self.db.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -816,8 +825,7 @@ impl Store {
             change
                 .db
                 .execute("UPDATE head SET rules = ?1, rules_hash = ?2", params![version, hash])?;
-            change.event("rules", &json!({"rules": version, "hash": base64url(hash)}))?;
-            Ok(())
+            change.rules_event(rules)
         })
         .map_err(|refusal| Error::new(refusal.detail))
     }
@@ -844,9 +852,16 @@ impl Store {
     pub(crate) fn records(
         &self,
         session: &Session,
-        purpose: Option<&str>,
+        purposes: Option<&[&str]>,
     ) -> Result<Vec<Filed>, Error> {
-        records(&self.db, self.signer.public(), session, purpose, self.is_test)
+        records(&self.db, self.signer.public(), session, purposes, self.is_test)
+    }
+
+    /// Whether somebody of a conversation objected, and no member of staff overruled it.
+    pub(crate) fn has_objection(&self, session: &str) -> Result<bool, Refusal> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM objection WHERE overruled IS NULL
+            AND (session = ?1 OR person IN (SELECT person FROM party WHERE session = ?1)))";
+        Ok(self.db.query_row(sql, [session], |row| row.get(0))?)
     }
 }
 
@@ -994,14 +1009,14 @@ fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal>
     Ok(Session { id: id.to_owned(), began, ended, deleted, aged, removed, parties })
 }
 
-/// The records about a conversation and the persons in it, for one purpose. Each
+/// The records about a conversation and the persons in it, for these purposes or all. Each
 /// signature is checked: one that was changed in the database is an error, and so no
 /// answer is a yes.
 fn records(
     db: &Connection,
     key: &PublicKey,
     session: &Session,
-    purpose: Option<&str>,
+    purposes: Option<&[&str]>,
     is_test: bool,
 ) -> Result<Vec<Filed>, Error> {
     let persons: Vec<_> = session.parties.iter().filter_map(|p| p.person.as_deref()).collect();
@@ -1012,13 +1027,14 @@ fn records(
                 WHERE d.record = r.seq AND x.closed IS NULL
             ), r.since
         FROM record r JOIN event e USING (seq)
-        WHERE NOT r.void AND (?2 IS NULL OR r.purpose = ?2)
+        WHERE NOT r.void AND (?2 IS NULL OR r.purpose IN (SELECT value FROM json_each(?2)))
             AND ((r.session = ?1 AND r.person IS NULL)
                 OR r.person IN (SELECT value FROM json_each(?3)))
         ORDER BY r.seq";
     let persons = json!(persons).to_string();
+    let purposes = purposes.map(|purposes| json!(purposes).to_string());
     let mut statement = db.prepare_cached(sql)?;
-    let mut rows = statement.query(params![session.id, purpose, persons])?;
+    let mut rows = statement.query(params![session.id, purposes, persons])?;
     let mut found: Vec<Filed> = Vec::new();
     while let Some(row) = rows.next()? {
         let handle: String = row.get(6)?;
@@ -1050,9 +1066,9 @@ impl Change<'_> {
     pub(crate) fn records(
         &self,
         session: &Session,
-        purpose: Option<&str>,
+        purposes: Option<&[&str]>,
     ) -> Result<Vec<Filed>, Error> {
-        records(&self.db, self.signer.public(), session, purpose, self.is_test)
+        records(&self.db, self.signer.public(), session, purposes, self.is_test)
     }
 
     /// Adds an entry to the journal. `text` has no name, number, person, call or
@@ -1065,6 +1081,25 @@ impl Change<'_> {
         }
         body["time"] = self.now.into();
         self.open_event(&body, None)
+    }
+
+    /// Which rules are in force. What they let the operator keep without a yes is signed.
+    fn rules_event(&mut self, rules: &RulesFile) -> Result<(), Refusal> {
+        let (mut event, record) = rules.event();
+        let Some(mut record) = record else {
+            self.event("rules", &event)?;
+            return Ok(());
+        };
+        record["time"] = self.now.into();
+        let signed = self.signer.sign(RECORD, &record.to_string())?;
+        event["event"] = "rules".into();
+        event["time"] = self.now.into();
+        event["record"] = record;
+        if self.is_test {
+            event["test"] = true.into();
+        }
+        self.open_event(&event, Some(&signed))?;
+        Ok(())
     }
 
     fn open_event(&mut self, body: &Value, signed: Option<&str>) -> Result<u64, Refusal> {
@@ -1180,14 +1215,14 @@ impl Change<'_> {
     /// it names is not there: a yes that was lost needs no stop.
     fn apply(&mut self, act: &Act) -> Result<(), Refusal> {
         match act {
-            Act::No { handle, about, purpose, recipient, answer, prompt, by, time } => {
-                let what = Refused {
-                    handle: handle.clone(),
-                    purpose: purpose.clone(),
-                    recipient: recipient.clone(),
-                };
-                self.file_no(what, about.clone(), *time, *answer, prompt.clone(), by)
+            Act::No { handle, about, purpose, recipient, answer, prompt, by, time, answer_id } => {
+                let (handle, purpose) = (handle.clone(), purpose.clone());
+                let what = Refused { handle, purpose, recipient: recipient.clone() };
+                let mut body = Body::no(what, *answer, *time, by.clone());
+                (body.prompt, body.answer_id) = (prompt.clone(), answer_id.clone());
+                self.file_no(about.clone(), body)
             }
+            Act::Objection { id, time, about } => self.object(id, *time, about),
             Act::Dispute { id, time, person, session, party, refused, lines } => {
                 if self.exists("SELECT 1 FROM dispute WHERE id = ?1", id)? {
                     return Ok(());
@@ -1196,8 +1231,10 @@ impl Change<'_> {
                     for one in refused {
                         let (person, session) = (person.clone(), Some(session.clone()));
                         let about = About::Person { person, session };
-                        let refused = AnswerWord::Refused;
-                        self.file_no(one.clone(), about, *time, refused, None, "contact")?;
+                        let by = "contact".to_owned();
+                        let mut body = Body::no(one.clone(), AnswerWord::Refused, *time, by);
+                        body.answer_id = Some(id.clone());
+                        self.file_no(about, body)?;
                     }
                 }
                 self.dispute(id, *time, person.as_deref(), session.as_deref(), *party, lines)
@@ -1280,44 +1317,32 @@ impl Change<'_> {
     }
 
     /// Files a no, if it is not there and its conversation is.
-    fn file_no(
-        &mut self,
-        what: Refused,
-        about: About,
-        time: u64,
-        answer: AnswerWord,
-        prompt: Option<PromptWord>,
-        by: &str,
-    ) -> Result<(), Refusal> {
-        let Refused { handle, purpose, recipient } = what;
+    fn file_no(&mut self, about: About, body: Body) -> Result<(), Refusal> {
         let lost = match about.session() {
             Some(session) => !self.has_session(session)?,
             None => false,
         };
-        if lost || self.exists("SELECT 1 FROM record WHERE handle = ?1", &handle)? {
+        if lost || self.exists("SELECT 1 FROM record WHERE handle = ?1", &body.handle)? {
             return Ok(());
         }
         // Without a session it reaches every conversation of the person.
         let since = about.session().is_none().then_some(0);
-        let body = Body {
-            handle,
-            time,
-            about: String::new(),
-            subject: String::new(),
-            since: None,
-            purpose,
-            recipient,
-            answer,
-            detail: None,
-            until: None,
-            prompt,
-            by: by.to_owned(),
-            evidence: Vec::new(),
-            level: 0,
-            replaces: None,
-            test: false,
-        };
         self.file(Filing { about, since, origin: None, body })
+    }
+
+    /// Files an objection. It ends no yes, only what is kept without one.
+    fn object(&mut self, id: &str, time: u64, about: &About) -> Result<(), Refusal> {
+        if let Some(session) = about.session()
+            && !self.has_session(session)?
+        {
+            return Ok(());
+        }
+        let sql = "INSERT OR IGNORE INTO objection (id, time, session, party, person)
+            VALUES (?1, ?2, ?3, ?4, ?5)";
+        let values = params![id, time, about.session(), about.party(), about.person()];
+        self.db.execute(sql, values)?;
+        self.event("objection", &json!({}))?;
+        self.touch(about.session(), about.person())
     }
 
     /// "That was not me": what was filed for the person, and what the lines agreed to
@@ -1371,6 +1396,7 @@ impl Change<'_> {
             "DELETE FROM record WHERE person = ?1",
             "UPDATE dispute SET person = NULL WHERE person = ?1",
             "DELETE FROM asked WHERE person = ?1",
+            "DELETE FROM objection WHERE person = ?1",
             "UPDATE party SET person = NULL, number = NULL, link = '[]', signed = NULL, token = NULL
                 WHERE person = ?1",
             "DELETE FROM contact WHERE person = ?1",
@@ -1646,6 +1672,12 @@ mod tests {
                 answer: AnswerWord::Withdrawn,
                 prompt: None,
                 by: "line".to_owned(),
+                answer_id: None,
+            },
+            Act::Objection {
+                id: format!("obj-{id}"),
+                time: 1000,
+                about: About::Person { person: id.clone(), session: None },
             },
             Act::Dispute {
                 id: format!("dis-{}", id.len() + usize::from(id.ends_with('n'))),

@@ -284,6 +284,7 @@ impl Service {
             By::Speech => "speech",
             By::StaffLogin => "staff-login",
         };
+        let answer_id = random_name("ans_")?;
         let (mut acts, mut yeses, mut handles) = (Vec::new(), Vec::new(), Vec::new());
         // A purpose with a yes that the text did not ask for.
         let mut not_named = None;
@@ -308,7 +309,7 @@ impl Service {
             {
                 not_named.get_or_insert(word);
             } else if *yes {
-                let earlier = store.records(&session_now, Some(word))?;
+                let earlier = store.records(&session_now, Some(&[word.as_str()]))?;
                 yeses.push((
                     word,
                     about.clone(),
@@ -325,6 +326,7 @@ impl Service {
                     answer: AnswerWord::Refused,
                     prompt: Some(new.prompt.clone()),
                     by: by.to_owned(),
+                    answer_id: Some(answer_id.clone()),
                 });
             }
         }
@@ -385,6 +387,7 @@ impl Service {
                         evidence: evidence.clone(),
                         level: 0,
                         replaces,
+                        answer_id: Some(answer_id.clone()),
                         test: false,
                     },
                 })?;

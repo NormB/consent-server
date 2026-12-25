@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 
 use consent::{
-    About, Answer, Attestation, Channel, Code, Contact, Conversation, ConversationId, Decision,
-    Detail, Evidence, Level, Parties, Party, PartyKind, PersonId, Purpose, PurposeRule, Question,
-    Recipient, Record, Rules, Scope, Subject, Time, may_i,
+    About, Answer, AnswerId, Attestation, Channel, Code, Contact, Conversation, ConversationId,
+    Decision, Detail, Evidence, Level, Parties, Party, PartyKind, PersonId, Purpose, PurposeRule,
+    Question, Recipient, Record, Rules, Scope, Subject, Time, may_i,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -533,6 +533,136 @@ fn the_reasons_are_in_the_order_of_the_checks() {
     let mut expected = vec![Code::Refused, Code::Expired];
     expected.extend(too_low(Level::Claimed));
     assert_eq!(codes(&answer), expected);
+}
+
+// What is made from something else.
+
+/// `transcribe` is made from `record`, and `analyze` from that. `share` is made from nothing.
+fn rules_with_sources(parties: Parties) -> Rules {
+    let rule = |source: Option<&str>| {
+        let mut rule = PurposeRule::new(About::Participant);
+        rule.parties = parties;
+        rule.from = source.map(purpose);
+        rule
+    };
+    let purposes = [
+        ("record", rule(None)),
+        ("transcribe", rule(Some("record"))),
+        ("analyze", rule(Some("transcribe"))),
+        ("share", rule(None)),
+    ];
+    let purposes = purposes.into_iter().map(|(name, rule)| (purpose(name), rule));
+    Rules::new(1, purposes.collect()).expect("good rules")
+}
+
+/// An answer that was given together with all others that have the same word.
+fn in_answer(word: &str, mut record: Record) -> Record {
+    record.given_in = Some(AnswerId::new(word));
+    record
+}
+
+/// A yes that began and ends so many seconds from now.
+fn given_from(from: i64, until: i64) -> Answer {
+    let time = |seconds: i64| Time::from_unix(NOW.checked_add_signed(seconds).expect("a time"));
+    Answer::Given { detail: Detail::Full, from: time(from), until: time(until) }
+}
+
+#[test]
+fn a_no_to_the_source_is_a_no_until_a_yes_in_a_later_answer() {
+    let rules = rules_with_sources(Parties::All);
+    let call = call(vec![somebody()]);
+    let ask = |name, records: &[Record]| codes(&ask(&rules, name, &call, records));
+    for (no, code) in
+        [(Answer::Refused, Code::SourceRefused), (Answer::Withdrawn, Code::SourceWithdrawn)]
+    {
+        let yes = |number, word| in_answer(word, line(number, 0, "transcribe", given()));
+        let no = |number, word| in_answer(word, line(number, 0, "record", no));
+        assert_eq!(ask("transcribe", &[yes(1, "a"), no(2, "b")]), [code]);
+        // In one answer the no wins, in whatever order the two were filed.
+        assert_eq!(ask("transcribe", &[no(1, "a"), yes(2, "a")]), [code]);
+        // The person can still choose the text alone.
+        assert_eq!(ask("transcribe", &[no(1, "a"), yes(2, "b")]), []);
+        // A new yes to the source is none to what was made from it before.
+        let again = in_answer("c", line(3, 0, "record", given()));
+        let records = [yes(1, "a"), no(2, "b"), again];
+        assert_eq!(ask("record", &records), []);
+        assert_eq!(ask("transcribe", &records), [code]);
+        // Nobody answered to this one, and it is a no all the same.
+        assert_eq!(ask("transcribe", &[no(1, "a")]), [code, Code::NoRecord]);
+        // It goes on from source to source, and not to what is made from nothing.
+        let analyze = in_answer("a", line(1, 0, "analyze", given()));
+        assert_eq!(ask("analyze", &[analyze, no(2, "b")]), [code]);
+        let share = in_answer("a", line(1, 0, "share", given()));
+        assert_eq!(ask("share", &[share, no(2, "b")]), []);
+        // A no to the text is none to the recording.
+        let text = in_answer("b", line(2, 0, "transcribe", Answer::Refused));
+        assert_eq!(ask("record", &[in_answer("a", line(1, 0, "record", given())), text]), []);
+    }
+}
+
+#[test]
+fn records_that_do_not_name_their_answer_are_a_no_in_doubt() {
+    let rules = rules_with_sources(Parties::All);
+    let call = call(vec![somebody()]);
+    let (no, yes) = (line(1, 0, "record", Answer::Refused), line(2, 0, "transcribe", given()));
+    for (no, yes) in [
+        (no.clone(), yes.clone()),
+        (in_answer("a", no.clone()), yes.clone()),
+        (no, in_answer("b", yes)),
+    ] {
+        let answer = ask(&rules, "transcribe", &call, &[no, yes]);
+        assert_eq!(codes(&answer), [Code::SourceRefused]);
+    }
+}
+
+#[test]
+fn what_is_made_from_a_source_is_agreed_while_both_hold() {
+    let rules = rules_with_sources(Parties::All);
+    let call = call(vec![somebody()]);
+    let text = |answer| line(2, 0, "transcribe", answer);
+    let since = |records: &[Record]| {
+        let decision = ask(&rules, "transcribe", &call, records);
+        let Decision::Yes(yes) = decision else { panic!("{decision:?}") };
+        let sources: Vec<_> = yes.sources.iter().map(|one| one.record).collect();
+        (NOW - yes.agreed_since.unix(), yes.max_age_s, sources)
+    };
+    // Nobody asked for a recording: a live text needs its own yes only.
+    assert_eq!(since(&[text(given_from(-30, 100))]), (30, 60, vec![]));
+    let sound = |number, from, until| line(number, 0, "record", given_from(from, until));
+    assert_eq!(since(&[sound(1, -50, 100), text(given_from(-30, 100))]), (30, 60, vec![1]));
+    assert_eq!(since(&[sound(3, -10, 5), text(given_from(-30, 100))]), (10, 5, vec![3]));
+    // It ends with the recording.
+    let ended = [sound(1, -50, -1), text(given_from(-30, 100))];
+    assert_eq!(codes(&ask(&rules, "transcribe", &call, &ended)), [Code::SourceExpired]);
+    // One that was over before is none.
+    assert_eq!(since(&[sound(1, -50, -40), text(given_from(-30, 100))]), (30, 60, vec![]));
+    // A summary of the sound gives no whole text.
+    let mut summary = sound(1, -50, 100);
+    if let Answer::Given { detail, .. } = &mut summary.answer {
+        *detail = Detail::Summary;
+    }
+    let answer = ask(&rules, "transcribe", &call, &[summary, text(given_from(-30, 100))]);
+    assert_eq!(codes(&answer), [Code::NotCovered]);
+    let mut disputed = sound(1, -50, 100);
+    disputed.disputed = true;
+    let answer = ask(&rules, "transcribe", &call, &[disputed, text(given_from(-30, 100))]);
+    assert_eq!(codes(&answer), [Code::SourceDisputed]);
+}
+
+#[test]
+fn where_one_is_enough_a_no_of_another_to_the_source_still_counts() {
+    let rules = rules_with_sources(Parties::One);
+    let two = call(vec![somebody(), somebody()]);
+    let yes = in_answer("a", line(1, 0, "transcribe", given_from(-50, 100)));
+    let no = in_answer("b", line(2, 1, "record", Answer::Refused));
+    let mut records = vec![yes, no];
+    let answer = ask(&rules, "transcribe", &two, &records);
+    assert_eq!(codes(&answer), [Code::SourceRefused, Code::NoRecord]);
+    // It ends with a yes to the text, and nothing before that is covered.
+    records.push(in_answer("c", line(3, 1, "transcribe", given_from(-20, 100))));
+    let decision = ask(&rules, "transcribe", &two, &records);
+    let Decision::Yes(yes) = decision else { panic!("{decision:?}") };
+    assert_eq!(NOW - yes.agreed_since.unix(), 20);
 }
 
 // Children.

@@ -494,11 +494,12 @@ impl Change<'_> {
         self.db.execute(sql, params![asked.contact, self.now])?;
         let Some(session) = &asked.session else { return Ok(()) };
         let session = self.session(session)?;
+        let answer_id = random_name("ans_")?;
         for item in &asked.shown.items {
             let all = item.scope == Some(ScopeWord::All);
             let person = asked.person.clone();
             let about = About::Person { person, session: (!all).then(|| session.id.clone()) };
-            let earlier = self.records(&session, Some(&item.purpose))?;
+            let earlier = self.records(&session, Some(&[item.purpose.as_str()]))?;
             let replaces = replaced(&earlier, &about, item.recipient.as_deref());
             self.file(Filing {
                 since: all.then_some(session.began),
@@ -524,6 +525,7 @@ impl Change<'_> {
                     evidence: vec![asked.evidence.clone()],
                     level: 0,
                     replaces,
+                    answer_id: Some(answer_id.clone()),
                     test: false,
                 },
             })?;

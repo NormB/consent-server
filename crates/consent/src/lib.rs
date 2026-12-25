@@ -11,7 +11,7 @@ mod rules;
 pub use decide::{Basis, Code, Decision, No, Question, Reason, Yes, may_i};
 pub use evidence::{Attestation, Channel, Contact, Evidence, Level};
 pub use model::{
-    Answer, BadPurpose, Conversation, ConversationId, Detail, Party, PartyKind, PersonId,
+    Answer, AnswerId, BadPurpose, Conversation, ConversationId, Detail, Party, PartyKind, PersonId,
     PersonLink, Prompt, Purpose, Recipient, Record, Scope, Subject, Time,
 };
-pub use rules::{About, MAX_AGE_LIMIT_S, Parties, PurposeRule, RuleError, Rules};
+pub use rules::{About, MAX_AGE_LIMIT_S, Parties, PurposeRule, RuleError, Rules, Weakness};

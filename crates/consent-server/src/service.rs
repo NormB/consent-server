@@ -6,6 +6,7 @@ mod answers;
 mod confirm;
 mod keep;
 mod number;
+mod objections;
 mod people;
 mod sessions;
 mod stops;
@@ -94,7 +95,7 @@ impl Service {
         let rules = RulesFile::read(&places.rules)?;
         let tokens = Tokens::read(&places.tokens)?;
         let mut store = Store::open(&places.data, &places.stop_log, clock.now(), is_test)?;
-        store.set_rules(clock.now(), rules.rules.version(), &rules.hash)?;
+        store.set_rules(clock.now(), &rules)?;
         // After a restore this is there again, before anybody can ask.
         if store.ready(clock.now()).is_ok() {
             store
@@ -143,8 +144,14 @@ impl Service {
 
     /// What the rules leave open, see [`RulesFile::gaps`].
     #[must_use]
-    pub fn rule_gaps(&self) -> Vec<&'static str> {
-        self.settings().rules.gaps()
+    pub fn rule_gaps(&self) -> Vec<String> {
+        self.settings().rules.gaps(&self.clock)
+    }
+
+    /// What may be kept of a call without a yes, see [`RulesFile::bases`].
+    #[must_use]
+    pub fn bases(&self) -> Vec<String> {
+        self.settings().rules.bases().collect()
     }
 
     /// Whether signed numbers are checked, and whether that is an emulation.
@@ -168,7 +175,7 @@ impl Service {
         let rules = RulesFile::read(&self.rules)?;
         let tokens = Tokens::read(&self.tokens)?;
         let mut store = self.store();
-        store.set_rules(self.clock.now(), rules.rules.version(), &rules.hash)?;
+        store.set_rules(self.clock.now(), &rules)?;
         // Under the lock of the store, so that no answer mixes old and new.
         *self.settings.write().unwrap_or_else(PoisonError::into_inner) =
             Arc::new(Settings { rules, tokens });

@@ -13,6 +13,7 @@ use crate::crypto::{random, random_name, seal, unseal};
 use crate::error::Refusal;
 use crate::messages::Message;
 use crate::model::{About, Act, ChannelWord, ContactKind, Proof, from_word, word};
+use crate::rules_file::RulesFile;
 use crate::store::{Filed, Store, is_yes, person_code, person_key};
 
 const MAX_CONTACTS: usize = 16;
@@ -235,7 +236,8 @@ impl Service {
                 });
             }
         }
-        acts.extend(stops_of_lines(&store, id, self.clock.now())?);
+        acts.extend(stops_of_lines(&store, &self.settings().rules, id, self.clock.now())?);
+        acts.extend(objections_of_lines(&store, id, self.clock.now())?);
         let blanks = store.acts_naming(id)?;
         acts.push(Act::Erase { person: person_code(&store.keys, id), keep, blanks });
         let ((), copied) = store.stop(self.clock.now(), &acts, |_| Ok(()))?;
@@ -249,7 +251,12 @@ impl Service {
 /// had agreed to themselves. The records about the person go with an erasure, so each such
 /// line gets a no of its own. It names nobody. Otherwise "stop, and then delete me" would
 /// end in a yes.
-fn stops_of_lines(store: &Store, person: &str, now: u64) -> Result<Vec<Act>, Refusal> {
+fn stops_of_lines(
+    store: &Store,
+    rules: &RulesFile,
+    person: &str,
+    now: u64,
+) -> Result<Vec<Act>, Refusal> {
     let sql = "SELECT session, place FROM party WHERE person = ?1 ORDER BY session, place";
     let mut statement = store.db().prepare(sql)?;
     let lines = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -274,14 +281,19 @@ fn stops_of_lines(store: &Store, person: &str, now: u64) -> Result<Vec<Act>, Ref
             .filter(|one| one.about == of_line && is_yes(one.body.answer))
             .filter(is_newest);
         for yes in yeses {
-            // As the library judges it: in doubt a no reaches the yes.
+            // As the library judges it: in doubt a no reaches the yes, and one to its source
+            // does unless the yes came in a later answer.
+            let purposes = rules.with_sources(&yes.body.purpose);
             let reaches = |no: &&Filed| {
                 let recipients = (&no.body.recipient, &yes.body.recipient);
-                no.seq > yes.seq
+                let answers = (&no.body.answer_id, &yes.body.answer_id);
+                let is_own = no.body.purpose == yes.body.purpose;
+                let is_later = matches!(answers, (Some(one), Some(other)) if one != other);
+                (no.seq > yes.seq || (!is_own && !is_later))
                     && !is_yes(no.body.answer)
                     && no.about.person() == Some(person)
                     && no.about.session().is_none_or(|session| session == id)
-                    && no.body.purpose == yes.body.purpose
+                    && purposes.contains(&no.body.purpose.as_str())
                     && !matches!(recipients, (Some(one), Some(other)) if one != other)
             };
             let Some(no) = records.iter().rfind(reaches) else { continue };
@@ -294,8 +306,25 @@ fn stops_of_lines(store: &Store, person: &str, now: u64) -> Result<Vec<Act>, Ref
                 answer: no.body.answer,
                 prompt: None,
                 by: "erasure".to_owned(),
+                answer_id: no.body.answer_id.clone(),
             });
         }
     }
     Ok(acts)
+}
+
+/// An open objection for all calls of a person goes with them. Each line that was taken for them
+/// gets one of its own, which names nobody.
+fn objections_of_lines(store: &Store, person: &str, now: u64) -> Result<Vec<Act>, Refusal> {
+    let sql = "SELECT session, place FROM party WHERE person = ?1
+        AND EXISTS (SELECT 1 FROM objection WHERE person = ?1 AND overruled IS NULL)
+        ORDER BY session, place";
+    let mut statement = store.db().prepare(sql)?;
+    let lines = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let lines: Vec<(String, usize)> = lines.collect::<Result<_, _>>()?;
+    let objection = |(session, party)| {
+        let about = About::Participant { session, party };
+        Ok(Act::Objection { id: random_name("obj_")?, time: now.max(store.head.time), about })
+    };
+    lines.into_iter().map(objection).collect()
 }

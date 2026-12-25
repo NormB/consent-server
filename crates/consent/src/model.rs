@@ -101,6 +101,9 @@ name_types! {
     PersonId
     /// Names whom something is shared with.
     Recipient
+    /// Names one answer, in which somebody can say yes and no to more than one purpose: a
+    /// random word.
+    AnswerId
 }
 
 /// Who is on a line.
@@ -271,6 +274,9 @@ pub struct Record {
     pub number: u64,
     /// The number of the earlier yes that this one takes the place of.
     pub replaces: Option<u64>,
+    /// The answer in which it was given. A yes to what is made from a source ends a no to the
+    /// source only if both are named and not the same: in one answer, and in doubt, the no wins.
+    pub given_in: Option<AnswerId>,
     /// Whom it is about.
     pub subject: Subject,
     /// The use.
@@ -297,6 +303,7 @@ impl Record {
         Self {
             number,
             replaces: None,
+            given_in: None,
             subject,
             purpose,
             recipient: None,

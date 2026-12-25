@@ -77,6 +77,16 @@ pub(crate) struct Release {
     reason: String,
 }
 
+/// Somebody on a line, or somebody with a reference and the day of the call.
+pub(super) struct Whom<'a> {
+    pub(super) session: Option<&'a str>,
+    pub(super) party: Option<usize>,
+    pub(super) reference: Option<&'a str>,
+    pub(super) call_date: Option<&'a str>,
+    /// Whoever sent the reference to the caller.
+    pub(super) client: Option<&'a str>,
+}
+
 fn is_staff(db: &Connection, person: &str) -> Result<bool, Refusal> {
     let sql = "SELECT staff FROM person WHERE id = ?1";
     Ok(db.query_row(sql, [person], |row| row.get(0)).optional()?.unwrap_or(false))
@@ -84,7 +94,7 @@ fn is_staff(db: &Connection, person: &str) -> Result<bool, Refusal> {
 
 /// The person whom a line was taken for, if a stop from this line reaches them. A
 /// member of staff is reached only with a login.
-fn reached<'a>(
+pub(super) fn reached<'a>(
     store: &Store,
     session: &'a Session,
     place: usize,
@@ -128,24 +138,16 @@ impl Service {
     pub(crate) fn withdraw(&self, caller: &str, new: &Withdraw) -> Outcome {
         recipient(new.recipient.as_deref())?;
         let mut store = self.store();
-        let (session, place, whole) = match new {
-            Withdraw { session: Some(id), party: Some(place), reference: None, .. } => {
-                (store.session(id)?, *place, true)
-            }
-            Withdraw {
-                session: None, reference: Some(reference), call_date: Some(date), ..
-            } => {
-                let client = new.client.as_deref().unwrap_or_default();
-                if !client.is_empty() {
-                    name("client", client, 64)?;
-                }
-                let (id, place) = self.find_reference(&store, (caller, client), reference, date)?;
-                (store.session(&id)?, place, false)
-            }
-            _ => {
-                let text = "a withdrawal has session and party, or reference and call_date";
-                return Err(Refusal::new(400, "bad-withdrawal", text));
-            }
+        let whom = Whom {
+            session: new.session.as_deref(),
+            party: new.party,
+            reference: new.reference.as_deref(),
+            call_date: new.call_date.as_deref(),
+            client: new.client.as_deref(),
+        };
+        let Some((session, place, whole)) = self.find_line(&store, caller, &whom)? else {
+            let text = "a withdrawal has session and party, or reference and call_date";
+            return Err(Refusal::new(400, "bad-withdrawal", text));
         };
         if new.delete && whole {
             let text = "delete: a deletion needs the reference of the call";
@@ -189,6 +191,7 @@ impl Service {
             all.dedup();
             all
         };
+        let answer_id = random_name("ans_")?;
         let mut acts = Vec::new();
         for purpose in purposes {
             for about in &whom {
@@ -201,6 +204,7 @@ impl Service {
                     answer: AnswerWord::Withdrawn,
                     prompt: None,
                     by: if whole { "line" } else { "reference" }.to_owned(),
+                    answer_id: Some(answer_id.clone()),
                 });
             }
         }
@@ -214,6 +218,36 @@ impl Service {
             answer["own_data"] = kept.to_json();
         }
         Ok(answer)
+    }
+
+    /// The line of somebody, and whether they are on it. `None` if `whom` says too little or too
+    /// much.
+    pub(super) fn find_line(
+        &self,
+        store: &Store,
+        caller: &str,
+        whom: &Whom<'_>,
+    ) -> Result<Option<(Session, usize, bool)>, Refusal> {
+        Ok(match *whom {
+            Whom { session: Some(id), party: Some(place), reference: None, .. } => {
+                Some((store.session(id)?, place, true))
+            }
+            Whom {
+                session: None,
+                reference: Some(reference),
+                call_date: Some(date),
+                client,
+                ..
+            } => {
+                let client = client.unwrap_or_default();
+                if !client.is_empty() {
+                    name("client", client, 64)?;
+                }
+                let (id, place) = self.find_reference(store, (caller, client), reference, date)?;
+                Some((store.session(&id)?, place, false))
+            }
+            _ => None,
+        })
     }
 
     /// The line that a reference was given to. The day of the call has to fit too, give

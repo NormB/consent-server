@@ -7,8 +7,11 @@ use std::path::Path;
 
 use consent::{About, Level, Parties, Purpose, PurposeRule, Rules};
 use serde::Deserialize;
+use serde_json::{Value, json};
 
-use crate::crypto::{Hash, hash};
+use crate::basis::{self, Basis, CALL_DATA};
+use crate::clock::Clock;
+use crate::crypto::{Hash, base64url, hash};
 use crate::{Error, files};
 
 /// The file. A name that is not here is refused, so a misspelt rule cannot be
@@ -24,6 +27,8 @@ struct File {
     recipient: BTreeMap<String, RecipientEntry>,
     #[serde(default)]
     prompt: Vec<PromptEntry>,
+    #[serde(default)]
+    basis: BTreeMap<String, basis::Entry>,
     #[serde(default)]
     keep: Keep,
 }
@@ -65,6 +70,7 @@ struct Entry {
     max_age_s: Option<u64>,
     refuse_same_number: Option<bool>,
     allow_weak: Option<bool>,
+    from: Option<String>,
     text: Option<String>,
 }
 
@@ -93,6 +99,7 @@ pub struct RulesFile {
     recipients: BTreeMap<String, String>,
     /// For each text, by its id and version, the purposes that it names.
     prompts: BTreeMap<(String, u32), BTreeSet<Purpose>>,
+    bases: Vec<Basis>,
     pub(crate) keep: Keep,
     /// Of the file, to see whether it was changed.
     pub(crate) hash: Hash,
@@ -100,38 +107,6 @@ pub struct RulesFile {
 
 /// A use for which this version has no rule: a yes in a call is not enough for it.
 const VOICEPRINT: &str = "voiceprint";
-
-/// What was said is one thing, as sound or as text. So a rule for `transcribe` that makes
-/// the text easier to get than the sound is refused.
-fn check_transcribe(purposes: &BTreeMap<Purpose, PurposeRule>) -> Result<(), String> {
-    let rule = |name: &str| purposes.iter().find(|(purpose, _)| purpose.as_str() == name);
-    let Some((_, text)) = rule("transcribe") else { return Ok(()) };
-    let why = "what was said is one thing, as sound or as text";
-    let Some((_, sound)) = rule("record") else {
-        return Err(format!("transcribe: it needs a rule for record too: {why}"));
-    };
-    let mut weaker = Vec::new();
-    if text.about == About::Participant && sound.about == About::Person {
-        weaker.push("it is about the participant, and record about the person".to_owned());
-    }
-    if text.level < sound.level {
-        let (text, sound) = (text.level.number(), sound.level.number());
-        weaker.push(format!("level is {text}, and {sound} for record"));
-    }
-    if text.parties == Parties::One && sound.parties == Parties::All {
-        weaker.push("parties is one, and all for record".to_owned());
-    }
-    if text.max_age_s > sound.max_age_s {
-        weaker.push(format!("max_age_s is {}, and {} for record", text.max_age_s, sound.max_age_s));
-    }
-    if sound.refuse_same_number && !text.refuse_same_number {
-        weaker.push("refuse_same_number is false, and true for record".to_owned());
-    }
-    if weaker.is_empty() {
-        return Ok(());
-    }
-    Err(format!("transcribe: its rule is weaker than that of record: {}. {why}", weaker.join("; ")))
-}
 
 /// The longest name or text that a message shows, in bytes.
 const MAX_TEXT: usize = 200;
@@ -167,7 +142,7 @@ impl RulesFile {
                 ));
             }
             let purpose: Purpose = name.parse().map_err(|error| format!("{name:?}: {error}"))?;
-            let rule = entry.rule().map_err(|error| format!("{name}: {error}"))?;
+            let rule = entry.rule(&name).map_err(|error| format!("{name}: {error}"))?;
             if let Some(text) = entry.text {
                 texts.insert(purpose.clone(), shown(&name, text)?);
             }
@@ -206,14 +181,24 @@ impl RulesFile {
                 return Err(format!("prompt {id:?}: version {version} is there twice"));
             }
         }
+        let mut bases = Vec::with_capacity(file.basis.len());
+        for (name, entry) in file.basis {
+            let of_basis = |error: String| format!("basis {name:?}: {error}");
+            name.parse::<Purpose>().map_err(|error| of_basis(error.to_string()))?;
+            if !purposes.keys().any(|purpose| purpose.as_str() == CALL_DATA) {
+                let error = format!("it stands beside a no to {CALL_DATA}, which has no rule");
+                return Err(of_basis(error));
+            }
+            bases.push(Basis::read(name.clone(), entry, shown).map_err(of_basis)?);
+        }
         let rules = Rules::new(file.version, purposes).map_err(|error| error.to_string())?;
-        check_transcribe(&rules.iter().map(|(name, rule)| (name.clone(), *rule)).collect())?;
         Ok(Self {
             rules,
             operator: file.operator.map(|name| shown("operator", name)).transpose()?,
             texts,
             recipients,
             prompts,
+            bases,
             keep: file.keep,
             hash: hash(&[text.as_bytes()]),
         })
@@ -233,24 +218,82 @@ impl RulesFile {
 
     /// What the file leaves open, as a warning at each start.
     #[must_use]
-    pub fn gaps(&self) -> Vec<&'static str> {
-        let mut gaps = Vec::new();
+    pub fn gaps(&self, clock: &Clock) -> Vec<String> {
+        self.gaps_at(clock.now())
+    }
+
+    pub(crate) fn gaps_at(&self, now: u64) -> Vec<String> {
+        let mut gaps: Vec<_> = self.missing_sources().collect();
+        gaps.extend(self.bases.iter().flat_map(|basis| basis.warnings(now)));
         if self.prompts.is_empty() {
             gaps.push(
                 "the rules name no [[prompt]]: a yes counts for each purpose that the switchboard \
-                 sends, whatever the text asked for",
+                 sends, whatever the text asked for"
+                    .to_owned(),
             );
         }
         if self.keep.call_days.is_none() {
             gaps.push(
                 "the rules have no call_days in [keep]: Call-IDs and the codes of numbers stay for \
-                 ever",
+                 ever"
+                    .to_owned(),
             );
         }
         if self.keep.record_days.is_none() {
-            gaps.push("the rules have no record_days in [keep]: what was agreed to stays for ever");
+            gaps.push(
+                "the rules have no record_days in [keep]: what was agreed to stays for ever"
+                    .to_owned(),
+            );
         }
         gaps
+    }
+
+    /// Purposes that are made from another one by their nature, and whose rule does not say so.
+    fn missing_sources(&self) -> impl Iterator<Item = String> {
+        let rule = |name: &str| self.rules.iter().find(|(purpose, _)| purpose.as_str() == name);
+        let usual: [(&str, &[&str]); 3] = [
+            ("share", &["record"]),
+            ("train", &["record"]),
+            ("analyze", &["transcribe", "record"]),
+        ];
+        usual.into_iter().filter_map(move |(name, sources)| {
+            rule(name).filter(|(_, rule)| rule.from.is_none())?;
+            let source = sources.iter().find(|source| rule(source).is_some())?;
+            Some(format!(
+                "{name}: its rule has no from = {source:?}, so a no to {source} does not stop it"
+            ))
+        })
+    }
+
+    /// What may be kept of a call without a yes, one line for each basis.
+    pub fn bases(&self) -> impl Iterator<Item = String> {
+        self.bases.iter().map(Basis::describe)
+    }
+
+    /// The bases that can stand beside a no to call data.
+    pub(crate) fn offers(&self, now: u64, has_objection: bool) -> Vec<Value> {
+        let offered = |basis: &&Basis| basis.is_offered(now, has_objection);
+        self.bases.iter().filter(offered).map(Basis::offer).collect()
+    }
+
+    /// What the journal says of these rules, and its signed part if they have a basis.
+    pub(crate) fn event(&self) -> (Value, Option<Value>) {
+        let event = json!({"rules": self.rules.version(), "hash": base64url(&self.hash)});
+        if self.bases.is_empty() {
+            return (event, None);
+        }
+        let mut record = event.clone();
+        record["basis"] = self.bases.iter().map(Basis::record).collect();
+        (event, Some(record))
+    }
+
+    /// A purpose, and all that it is made from.
+    pub(crate) fn with_sources<'a>(&'a self, purpose: &'a str) -> Vec<&'a str> {
+        let mut all = vec![purpose];
+        if let Ok(purpose) = purpose.parse::<Purpose>() {
+            all.extend(self.rules.sources(&purpose).map(|(source, _)| source.as_str()));
+        }
+        all
     }
 
     /// How many days Call-IDs and the codes of numbers stay after the call, and everything about
@@ -280,8 +323,13 @@ impl RulesFile {
     }
 }
 
+/// What was said is one thing, as sound or as text. So a transcript is always made from the
+/// recording, and its rule cannot be the weaker one.
+const TRANSCRIBE: &str = "transcribe";
+const RECORD: &str = "record";
+
 impl Entry {
-    fn rule(&self) -> Result<PurposeRule, String> {
+    fn rule(&self, name: &str) -> Result<PurposeRule, String> {
         let mut rule = PurposeRule::new(match self.about {
             AboutName::Participant => About::Participant,
             AboutName::Person => About::Person,
@@ -298,6 +346,20 @@ impl Entry {
         rule.max_age_s = self.max_age_s.unwrap_or(rule.max_age_s);
         rule.refuse_same_number = self.refuse_same_number.unwrap_or(rule.refuse_same_number);
         rule.allow_weak = self.allow_weak.unwrap_or(rule.allow_weak);
+        let from = match self.from.as_deref() {
+            None if name == TRANSCRIBE => Some(RECORD),
+            Some(source) if name == TRANSCRIBE && source != RECORD => {
+                return Err(format!(
+                    "from is {RECORD:?}: what was said is one thing, as sound or as text"
+                ));
+            }
+            from => from,
+        };
+        rule.from = from
+            .map(|source| {
+                source.parse::<Purpose>().map_err(|error| format!("from: {source:?}: {error}"))
+            })
+            .transpose()?;
         Ok(rule)
     }
 }
@@ -308,11 +370,8 @@ mod tests {
 
     fn rule(text: &str) -> PurposeRule {
         let file = RulesFile::parse(&format!("version = 1\n[purpose.x]\n{text}"));
-        *file
-            .expect("good rules")
-            .rules
-            .get(&"x".parse().expect("a good purpose"))
-            .expect("the rule")
+        let rules = file.expect("good rules").rules;
+        rules.get(&"x".parse().expect("a good purpose")).expect("the rule").clone()
     }
 
     #[test]
@@ -357,6 +416,9 @@ mod tests {
             ("version = 1\n[keep]\ncall_days = 0", "call_days"),
             ("version = 1\n[keep]\nrecord_days = 3651", "record_days"),
             ("version = 1\n[keep]\ndays = 1", "days"),
+            ("version = 1\n[purpose.x]\nabout = 'person'\nfrom = 'X'", "from: \"X\""),
+            ("version = 1\n[purpose.x]\nabout = 'person'\nfrom = 'y'", "y has no rule"),
+            ("version = 1\n[purpose.x]\nabout = 'person'\nfrom = 'x'", "made from itself"),
             (
                 "version = 1\n[purpose.x]\nabout = 'person'\n\
                  [[prompt]]\nid = 'a'\nversion = 1\npurposes = ['x']\n\
@@ -405,7 +467,33 @@ mod tests {
         }
         let alone = "version = 1\n[purpose.transcribe]\nabout = 'participant'";
         let message = RulesFile::parse(alone).expect_err("refused");
-        assert!(message.contains("transcribe: it needs a rule for record too"), "{message}");
+        assert!(message.contains("transcribe: it is made from record"), "{message}");
+        let other = format!("{line}\nfrom = 'share'");
+        let message = parse(line, &other).expect_err("refused");
+        assert!(message.starts_with("transcribe: from is \"record\""), "{message}");
+    }
+
+    #[test]
+    fn a_use_without_its_source_is_named_at_each_start() {
+        let gaps = |rules: &[(&str, &str)]| -> Vec<String> {
+            let rule = |(name, more): &(&str, &str)| {
+                format!("[purpose.{name}]\nabout = 'participant'\n{more}\n")
+            };
+            let text: String = rules.iter().map(rule).collect();
+            let file = RulesFile::parse(&format!("version = 1\n{text}")).expect("good rules");
+            let gaps = file.gaps_at(0).into_iter();
+            gaps.filter(|gap| gap.contains("has no from")).collect()
+        };
+        for name in ["share", "train", "analyze"] {
+            let found = gaps(&[("record", ""), (name, "")]);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].starts_with(&format!("{name}: ")), "{found:?}");
+            assert_eq!(gaps(&[("record", ""), (name, "from = 'record'")]), [""; 0]);
+            // There is nothing that it could name.
+            assert_eq!(gaps(&[(name, "")]), [""; 0]);
+        }
+        let found = gaps(&[("record", ""), ("transcribe", ""), ("analyze", "")]);
+        assert!(found.len() == 1 && found[0].contains("from = \"transcribe\""), "{found:?}");
     }
 
     #[test]
