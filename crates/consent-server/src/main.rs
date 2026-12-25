@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! The program `consent-server`: see the README of the crate.
 
+mod arguments;
+
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -331,7 +333,7 @@ enum Algorithm {
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 fn main() -> ExitCode {
-    let done = match Arguments::parse().command {
+    let done = match arguments::read::<Arguments>().command {
         Command::CheckRules { file } => check_rules(&file),
         Command::Init { directories: Directories { data, stop_log }, algorithm } => {
             let algorithm = match algorithm {

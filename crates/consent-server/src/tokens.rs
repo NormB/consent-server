@@ -126,7 +126,7 @@ impl Tokens {
     }
 
     fn parse(text: &str) -> Result<Self, String> {
-        let file: File = toml::from_str(text).map_err(|error| error.to_string())?;
+        let file: File = toml::from_str(text).map_err(|error| files::toml_error(text, &error))?;
         let mut tokens = BTreeMap::new();
         let mut names = Vec::new();
         for Entry { name, sha384, rights, agent } in file.token {

@@ -7,6 +7,8 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 
+use rustls::pki_types::pem;
+
 use crate::Error;
 
 /// The most bytes of a file with a secret or with settings.
@@ -67,6 +69,30 @@ pub(crate) fn read_private(path: &Path) -> Result<String, Error> {
         )));
     }
     read(path)
+}
+
+/// The kind of the fault in a PEM file.
+pub(crate) fn pem_error(error: &pem::Error) -> String {
+    match error {
+        pem::Error::Io(error) => error.to_string(),
+        pem::Error::NoItemsFound => "there is nothing in it of the kind that is needed".to_owned(),
+        _ => "this is no PEM that can be read".to_owned(),
+    }
+}
+
+/// The kind of the fault in a TOML file, and its line.
+pub(crate) fn toml_error(text: &str, error: &toml::de::Error) -> String {
+    let before = error.span().and_then(|span| text.get(..span.start)).unwrap_or_default();
+    let message = error.message();
+    let what = match message.rsplit_once(", expected ") {
+        Some((_, expected))
+            if message.starts_with("invalid ") || message.starts_with("unknown variant ") =>
+        {
+            format!("a value is not good here, expected {expected}")
+        }
+        _ => message.to_owned(),
+    };
+    format!("line {}: {what}", before.matches('\n').count() + 1)
 }
 
 /// Takes the right to write to a directory, which one process has at a time. The

@@ -112,10 +112,10 @@ pub struct Client {
     allow_test: bool,
 }
 
-/// Without the token.
+/// Its name only.
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Client").field("url", &self.url).finish_non_exhaustive()
+        f.debug_struct("Client").finish_non_exhaustive()
     }
 }
 
@@ -155,7 +155,7 @@ impl Client {
             .proxy(None)
             .timeout_global(Some(TIMEOUT))
             .user_agent(concat!("consent-client/", env!("CARGO_PKG_VERSION")));
-        let wrong = |text: &str| Error::Settings(format!("{url}: {text}"));
+        let wrong = |text: &str| Error::Settings(format!("the address of the server: {text}"));
         let agent = if url.starts_with("https://") {
             let tls = TlsConfig::builder()
                 .root_certs(roots(settings.ca.as_deref())?)
@@ -169,7 +169,7 @@ impl Client {
             let connector = DefaultConnector::default();
             Agent::with_parts(config.build(), connector, ThisMachine(DefaultResolver::default()))
         } else {
-            return Err(wrong("the address begins with https://"));
+            return Err(wrong("it begins with https://"));
         };
         if !token.bytes().all(|byte| byte.is_ascii_graphic()) || token.is_empty() {
             return Err(Error::Settings("the token has 1 or more visible characters".to_owned()));
@@ -268,7 +268,7 @@ fn roots(ca: Option<&str>) -> Result<RootCerts, Error> {
             match item {
                 Ok(PemItem::Certificate(certificate)) => found.push(certificate),
                 Ok(_) => return Err(wrong("the PEM text has other things".to_owned())),
-                Err(error) => return Err(wrong(error.to_string())),
+                Err(_) => return Err(wrong("this is no PEM that can be read".to_owned())),
             }
         }
         // The library below would leave out a damaged one without a word.

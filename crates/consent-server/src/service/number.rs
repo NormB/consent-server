@@ -165,7 +165,7 @@ impl Change<'_> {
         else {
             return Ok(false);
         };
-        let read = |error: serde_json::Error| crate::Error::new(error.to_string());
+        let read = |error: serde_json::Error| crate::Error::new(crate::json_error::problem(&error));
         let signed: Signed = serde_json::from_str(&signed).map_err(read)?;
         if signed.attestation != AttestationWord::A {
             return Ok(false);

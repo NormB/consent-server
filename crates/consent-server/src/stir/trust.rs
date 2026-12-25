@@ -22,7 +22,7 @@ use super::certificate::{comparable, is_signed, path, read};
 use super::der::{SEQUENCE, item};
 use super::of_file;
 use crate::crypto::from_base64url;
-use crate::{Error, files};
+use crate::{Error, files, json_error};
 
 /// The certificate of the policy administrator, which everything else rests on.
 pub(super) const ADMINISTRATOR: &str = "administrator.pem";
@@ -175,7 +175,7 @@ fn read_list(text: &str, signer: &X509Certificate<'_>) -> Result<List, String> {
     UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &signer.public_key().subject_public_key.data)
         .verify(text.as_bytes(), &signature)
         .map_err(|_| "its signature is not good")?;
-    serde_json::from_slice(&claims).map_err(|error| error.to_string())
+    serde_json::from_slice(&claims).map_err(|error| json_error::problem(&error))
 }
 
 type Revoked = BTreeSet<(String, Vec<u8>)>;
@@ -183,7 +183,7 @@ type Revoked = BTreeSet<(String, Vec<u8>)>;
 /// The certificates that were taken back, and when a newer list is due.
 fn read_revoked(text: &str, signer: &X509Certificate<'_>) -> Result<(Revoked, u64), String> {
     let der = CertificateRevocationListDer::from_pem_slice(text.as_bytes())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| files::pem_error(&error))?;
     let (rest, list) =
         CertificateRevocationList::from_der(&der).map_err(|error| error.to_string())?;
     let is_good = rest.is_empty()

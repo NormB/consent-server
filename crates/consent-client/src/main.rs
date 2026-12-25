@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! The program `consent-client`: see the README of the crate.
 
+mod arguments;
 mod gate;
 
 use std::ffi::OsString;
@@ -194,7 +195,7 @@ impl From<Error> for Failure {
 }
 
 fn main() -> ExitCode {
-    let (status, text) = match run(Arguments::parse().command) {
+    let (status, text) = match run(arguments::read::<Arguments>().command) {
         Ok(()) => return ExitCode::SUCCESS,
         Err(Failure::No) => return ExitCode::from(1),
         Err(Failure::Refused(text)) => (1, text),

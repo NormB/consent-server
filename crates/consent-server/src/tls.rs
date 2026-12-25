@@ -89,13 +89,13 @@ fn certified(
     let of_file = |path: &Path, error: String| Error::new(format!("{}: {error}", path.display()));
     let chain = CertificateDer::pem_file_iter(certificate)
         .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-        .map_err(|error| of_file(certificate, error.to_string()))?;
+        .map_err(|error| of_file(certificate, files::pem_error(&error)))?;
     if chain.is_empty() {
         return Err(of_file(certificate, "there is no certificate in it".to_owned()));
     }
     let pem = files::read_private(key)?;
     let private = PrivateKeyDer::from_pem_slice(pem.as_bytes());
-    let private = private.map_err(|error| of_file(key, error.to_string()))?;
+    let private = private.map_err(|error| of_file(key, files::pem_error(&error)))?;
     let private = provider.key_provider.load_private_key(private);
     let private = private.map_err(|error| of_file(key, error.to_string()))?;
     let is_ml_dsa = private.choose_scheme(&ML_DSA).is_some();
