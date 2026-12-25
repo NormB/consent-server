@@ -1642,7 +1642,7 @@ mod tests {
         init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
         let mut store = Store::open(&data, &stops, false).expect("a store");
         let about = About::Person { person: "per_john".to_owned(), session: None };
-        let salt = [7; 32];
+        let salt: [u8; 32] = random().expect("random numbers");
         let day = crate::model::DAY_MS / 1000;
         let value = json!({
             "handle": "rec_old", "time": 1000, "about": "person",
