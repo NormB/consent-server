@@ -14,8 +14,8 @@ nobody outside the project has used it, and no independent audit has been made.
 
 | Crate | On crates.io |
 |---|---|
-| consent-server | [0.2.0](https://crates.io/crates/consent-server/0.2.0) |
-| consent-client | [0.2.0](https://crates.io/crates/consent-client/0.2.0) |
+| consent-server | [0.2.1](https://crates.io/crates/consent-server/0.2.1) |
+| consent-client | [0.2.1](https://crates.io/crates/consent-client/0.2.1) |
 | consent | [0.2.0](https://crates.io/crates/consent/0.2.0) |
 
 ```bash
