@@ -56,6 +56,8 @@ There is no evidence of the kind "the voice matches", and there will be none.
 | SRV-302 | A file of rules with an unknown name, an unknown value or a missing one that is required MUST be refused, and the message MUST name it. | `a_wrong_file_is_refused_and_the_message_says_what_is_wrong` |
 | SRV-303 | If the rules are refused, the exit status MUST be 1 and no rule is printed. | `refused_rules_have_exit_status_1_and_print_no_rule` |
 | SRV-304 | There MUST NOT be a setting that turns a missing, unknown or late answer into a yes. | `there_is_no_setting_for_a_yes_in_doubt` |
+| SRV-160 | What was said is one thing, as sound or as text. A rule for `transcribe` MUST be refused if there is none for `record`, or if it is weaker in anything: about a participant and not a person, a lower level, one party and not all, a longer age, or a confirmation by the number that is calling. | `a_transcript_is_never_easier_to_get_than_the_recording` |
+| SRV-163 | A rule for `voiceprint` MUST be refused: a yes in a call is not enough for one. | `a_voice_print_has_no_rule` |
 
 ## 5. The decision
 
@@ -136,6 +138,7 @@ decision that got a no before.
 | SRV-109 | The reply NO MUST open a dispute. STOP, QUIT, END, REVOKE, OPT OUT, CANCEL and UNSUBSCRIBE mean: not confirmed, no more messages to this contact, and it gives no level. They MUST NOT count as a withdrawal. | `no_opens_a_dispute_and_stop_ends_the_messages_only` |
 | SRV-110 | A person MUST NOT get more than 3 messages an hour. | `a_person_gets_3_messages_an_hour` |
 | SRV-111 | A participant who agrees MUST get a reference of ten random digits. With it and the date of the call, that conversation MUST be stopped, and deleted on request, and no other. Tries are limited, and those of one visitor MUST NOT use up those of the others. | `a_reference_stops_its_conversation_and_no_other` |
+| SRV-172 | If the rules list the texts that are played, a yes MUST be refused for a purpose that its text, by id and version, does not name. A no MUST count, whatever the text was. | `a_yes_counts_only_for_what_its_text_names` |
 | SRV-112 | A stop at level 0 MUST reach only this conversation and the person whom this line was taken for. It MUST NOT reach a member of staff. | `a_stop_reaches_the_line_and_its_person_and_no_staff` |
 | SRV-113 | When a person disputes, the calls in which their name was claimed MUST be found. | `a_dispute_finds_the_calls_in_which_the_name_was_claimed` |
 | SRV-114 | It MUST have stored a withdrawal or dispute durably before it confirms it. After a crash it is either not confirmed or in force. | `a_withdrawal_survives_a_crash_or_was_not_confirmed` |
@@ -147,6 +150,7 @@ decision that got a no before.
 | SRV-120 | At each start it MUST compare its database, the stop log, the last checkpoint and the clock. If something is behind or unclear, every answer is no until the missing entries are replayed or a named member of staff releases it. | `a_start_compares_everything_and_stays_closed_if_in_doubt` |
 | SRV-121 | A position MUST be an epoch and a number, and each restore begins a new random epoch. | `a_restore_begins_a_new_epoch` |
 | SRV-122 | An entry of the journal MUST NOT hold a name, a number, a person id, a Call-ID or the uuid of a vCon, or a plain hash of one. | `the_journal_names_nobody` |
+| SRV-170 | A signed record MUST NOT say from which call on it counts, or the exact age of a contact, only "at least 7 days" and "within a year". A record that has more, from an earlier version, MUST count as before. | `a_signed_record_has_no_start_of_a_call_and_no_exact_age` |
 | SRV-123 | It MUST sign each record with ML-DSA (FIPS 204), with the names of RFC 9964. If a record in its database does not fit its signature or its conversation, the answer MUST NOT be yes. | `a_changed_database_gives_no_yes_and_verify_names_the_entry` |
 | SRV-124 | An erasure MUST remove what links a record to the person. The journal MUST still verify, and an entry that is kept MUST still open. | `an_erased_person_is_gone_and_a_kept_entry_still_opens` |
 | SRV-125 | Changed rules MUST have a higher version, and each decision names it. | `changed_rules_need_a_higher_version` |

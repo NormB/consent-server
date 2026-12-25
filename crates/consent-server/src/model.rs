@@ -93,6 +93,82 @@ impl From<AttestationWord> for Attestation {
     }
 }
 
+/// What the file of a person said about a contact when it was used. The exact times would
+/// say when the contact was filed, so a record has only what the level asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredTimes")]
+pub(crate) struct Times {
+    /// How long the contact had been on file when the call began.
+    unchanged: Unchanged,
+    /// How long ago it was confirmed to be the person's.
+    confirmed: Confirmed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Unchanged {
+    #[serde(rename = "at-least-7-days")]
+    Long,
+    #[serde(rename = "less-than-7-days")]
+    Short,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Confirmed {
+    #[serde(rename = "within-a-year")]
+    Lately,
+    #[serde(rename = "more-than-a-year-ago")]
+    LongAgo,
+}
+
+/// As they are written now, and as 0.2 wrote them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredTimes {
+    Words { unchanged: Unchanged, confirmed: Confirmed },
+    Exact { unchanged_s: u64, confirmed_ago_s: u64 },
+}
+
+impl From<StoredTimes> for Times {
+    fn from(stored: StoredTimes) -> Self {
+        match stored {
+            StoredTimes::Words { unchanged, confirmed } => Self { unchanged, confirmed },
+            StoredTimes::Exact { unchanged_s, confirmed_ago_s } => {
+                Self::new(unchanged_s, confirmed_ago_s)
+            }
+        }
+    }
+}
+
+const UNCHANGED_S: u64 = 7 * DAY_MS / 1000;
+const CONFIRMED_S: u64 = 365 * DAY_MS / 1000;
+
+impl Times {
+    pub(crate) const fn new(unchanged_s: u64, confirmed_ago_s: u64) -> Self {
+        Self {
+            unchanged: if unchanged_s >= UNCHANGED_S { Unchanged::Long } else { Unchanged::Short },
+            confirmed: if confirmed_ago_s <= CONFIRMED_S {
+                Confirmed::Lately
+            } else {
+                Confirmed::LongAgo
+            },
+        }
+    }
+
+    /// As the library judges it.
+    const fn contact(self) -> Contact {
+        Contact::Personal {
+            unchanged_s: match self.unchanged {
+                Unchanged::Long => UNCHANGED_S,
+                Unchanged::Short => 0,
+            },
+            confirmed_ago_s: match self.confirmed {
+                Confirmed::Lately => CONFIRMED_S,
+                Confirmed::LongAgo => u64::MAX,
+            },
+        }
+    }
+}
+
 /// Evidence as it is stored. Each kind has been checked by the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -102,8 +178,8 @@ pub(crate) enum Proof {
     /// is the person's alone.
     SignedNumber {
         attestation: AttestationWord,
-        unchanged_s: u64,
-        confirmed_ago_s: u64,
+        #[serde(flatten)]
+        times: Times,
         /// A code over the token: if it comes in a second call, it counts in neither.
         token: String,
         /// It comes from an emulation. It counts only for a server that runs with one.
@@ -113,9 +189,8 @@ pub(crate) enum Proof {
     /// that is the person's alone.
     Confirmation {
         channel: ChannelWord,
-        /// How long the contact had been on file when the call began.
-        unchanged_s: u64,
-        confirmed_ago_s: u64,
+        #[serde(flatten)]
+        times: Times,
         same_number: bool,
     },
 }
@@ -124,22 +199,18 @@ impl From<&Proof> for Evidence {
     fn from(proof: &Proof) -> Self {
         match *proof {
             Proof::StaffLogin => Self::StaffLogin,
-            Proof::SignedNumber { attestation, unchanged_s, confirmed_ago_s, .. } => {
-                Self::SignedNumber {
-                    attestation: attestation.into(),
-                    checks_passed: true,
-                    contact: Contact::Personal { unchanged_s, confirmed_ago_s },
-                }
-            }
-            Proof::Confirmation { channel, unchanged_s, confirmed_ago_s, same_number } => {
-                Self::Confirmation {
-                    channel: channel.into(),
-                    contact: Contact::Personal { unchanged_s, confirmed_ago_s },
-                    code_from_call: true,
-                    reached_contact: true,
-                    same_number,
-                }
-            }
+            Proof::SignedNumber { attestation, times, .. } => Self::SignedNumber {
+                attestation: attestation.into(),
+                checks_passed: true,
+                contact: times.contact(),
+            },
+            Proof::Confirmation { channel, times, same_number } => Self::Confirmation {
+                channel: channel.into(),
+                contact: times.contact(),
+                code_from_call: true,
+                reached_contact: true,
+                same_number,
+            },
         }
     }
 }
@@ -212,8 +283,9 @@ pub(crate) struct Body {
     /// `participant` or `person`.
     pub(crate) about: String,
     pub(crate) subject: String,
-    /// For a person: all conversations that began at this time or later.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Only in records of 0.2: for a person all conversations that began at this time or
+    /// later. It is the start of a call, so now only the working tables have it.
+    #[serde(default, skip_serializing)]
     pub(crate) since: Option<u64>,
     pub(crate) purpose: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,12 +311,14 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    /// The record as the library judges it. `replaces` is the number of the record
-    /// that this one names.
+    /// The record as the library judges it. `since` is from when on it counts for all
+    /// conversations of a person, and `replaces` the number of the record that this one
+    /// names.
     pub(crate) fn record(
         &self,
         number: u64,
         about: &About,
+        since: Option<u64>,
         replaces: Option<u64>,
         disputed: bool,
         unit: Unit,
@@ -256,7 +330,7 @@ impl Body {
             }
             About::Person { person, session } => Subject::Person {
                 person: PersonId::new(person),
-                scope: match (session, self.since) {
+                scope: match (session, since) {
                     (Some(session), _) => Scope::One(ConversationId::new(session)),
                     (None, Some(since)) => Scope::Since(unit.from(since)),
                     (None, None) => return Err(damaged()),
@@ -427,4 +501,30 @@ pub(crate) fn word<T: Serialize>(value: &T) -> String {
 pub(crate) fn from_word<T: for<'a> Deserialize<'a>>(text: &str) -> Result<T, Error> {
     serde_json::from_value(serde_json::Value::String(text.to_owned()))
         .map_err(|_| Error::new(format!("the database has the word {text:?}, which is not known")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_times_of_0_2_are_read_and_not_written_again() {
+        let day = DAY_MS / 1000;
+        for (unchanged_s, confirmed_ago_s, level) in [
+            (7 * day, 365 * day, 2),
+            (400 * day, 0, 2),
+            (7 * day - 1, 0, 0),
+            (7 * day, 365 * day + 1, 0),
+        ] {
+            let old = serde_json::json!({
+                "kind": "confirmation", "channel": "text-message", "unchanged_s": unchanged_s,
+                "confirmed_ago_s": confirmed_ago_s, "same_number": false,
+            });
+            let proof: Proof = serde_json::from_value(old).expect("a proof");
+            assert_eq!(Evidence::from(&proof).level().number(), level);
+            let new = serde_json::to_value(&proof).expect("a text");
+            assert!(new.get("unchanged_s").is_none() && new.get("confirmed_ago_s").is_none());
+            assert_eq!(serde_json::from_value::<Proof>(new).expect("a proof"), proof);
+        }
+    }
 }

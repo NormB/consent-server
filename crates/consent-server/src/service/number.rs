@@ -10,7 +10,7 @@ use super::{Outcome, Service, ago_s, number, party};
 use crate::clock::from_text;
 use crate::crypto::base64url;
 use crate::error::Refusal;
-use crate::model::{Act, AttestationWord, DAY_MS, KindWord, Proof};
+use crate::model::{Act, AttestationWord, DAY_MS, KindWord, Proof, Times};
 use crate::stir::{Call, Reason, letter};
 use crate::store::Change;
 
@@ -186,8 +186,7 @@ impl Change<'_> {
         link.retain(|proof| !matches!(proof, Proof::SignedNumber { .. }));
         link.push(Proof::SignedNumber {
             attestation: signed.attestation,
-            unchanged_s: began.saturating_sub(since) / 1000,
-            confirmed_ago_s: ago_s(confirmed, self.now),
+            times: Times::new(began.saturating_sub(since) / 1000, ago_s(confirmed, self.now)),
             token: signed.token,
             test: signed.test,
         });

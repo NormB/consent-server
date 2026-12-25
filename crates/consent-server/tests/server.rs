@@ -897,6 +897,84 @@ fn the_journal_names_nobody() {
     assert!(found.signed >= 3 && found.entries == found.opened, "{found}");
 }
 
+/// Both would lead from a signed record, which nobody can change, to a call or a contact.
+#[test]
+fn a_signed_record_has_no_start_of_a_call_and_no_exact_age() {
+    let server = Server::start("coarse");
+    server.john_is_known();
+    let earlier = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.john_confirms(&earlier, &json!({"party": 0, "link": true, "items": []}));
+    server.advance(HOUR);
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    let all = json!({"party": 0, "link": true, "items": [{"purpose": "train", "scope": "all"}]});
+    server.john_confirms(&call, &all);
+    let journal = server.get("staff", "/v1/journal");
+    for word in ["since", "unchanged_s", "confirmed_ago_s"] {
+        assert!(!journal.to_string().contains(word), "{word}");
+    }
+    let records: Vec<Value> = journal["entries"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|entry| entry["signed"].as_str())
+        .map(|signed| {
+            let text = signed.split('.').nth(1).expect("a text");
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(text).expect("base64")).expect("JSON")
+        })
+        .collect();
+    assert_eq!(records.len(), 1);
+    assert!(records[0].get("since").is_none(), "{}", records[0]);
+    let evidence = json!([{
+        "kind": "confirmation", "channel": "text-message", "unchanged": "at-least-7-days",
+        "confirmed": "within-a-year", "same_number": true,
+    }]);
+    assert_eq!(records[0]["evidence"], evidence);
+    // It still counts from that call on, and not for the one before.
+    assert!(server.is_yes(&call, "train"));
+    assert_eq!(server.why(&earlier, "train"), ["not-covered"]);
+    let later = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.john_confirms(&later, &json!({"party": 0, "link": true, "items": []}));
+    assert!(server.is_yes(&later, "train"));
+}
+
+#[test]
+fn a_yes_counts_only_for_what_its_text_names() {
+    let rules = format!(
+        "{RULES}[[prompt]]\nid = 'record-en'\nversion = 3\npurposes = ['record']\n\
+         [[prompt]]\nid = 'record-en'\nversion = 2\npurposes = ['record', 'train']\n"
+    );
+    let server = Server::with_rules("texts", &rules);
+    server.john_is_known();
+    let refused = Err((409, "not-in-text".to_owned()));
+    let call = server.call(None, JANES_NUMBER);
+    // Not the whole of it: one key was pressed for both.
+    let both = json!({"record": true, "train": true});
+    assert_eq!(server.press(&call, 0, &both), refused);
+    assert_eq!(server.why(&call, "record"), ["no-record"]);
+    server.press(&call, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&call, "record"));
+    // A text that the rules do not have names nothing.
+    let other = server.call(None, JANES_NUMBER);
+    let send = |answers: Value, id: &str, version: u32| {
+        let body = json!({
+            "party": 0, "answers": answers, "by": "key-press", "at": server.time(),
+            "prompt": {"id": id, "version": version, "language": "en"},
+        });
+        server.post("switchboard", &format!("/v1/sessions/{other}/evidence"), &body)
+    };
+    assert_eq!(send(yes(), "record-en", 4), refused);
+    assert_eq!(send(yes(), "record-de", 3), refused);
+    send(yes(), "record-en", 2).expect("filed");
+    assert!(server.is_yes(&other, "record"));
+    // A no counts, whatever the text was, also next to a yes that is refused.
+    assert_eq!(send(json!({"record": false, "train": true}), "record-de", 1), refused);
+    assert_eq!(server.why(&other, "record"), ["refused"]);
+    // The server writes the text of a message itself.
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.john_confirms(&his, &share());
+    assert_eq!(server.ask_for(&his, "share", Some("acme"))["allow"], true);
+}
+
 #[test]
 fn an_erased_person_is_gone_and_a_kept_entry_still_opens() {
     let mut server = Server::start("erase");

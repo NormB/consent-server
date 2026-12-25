@@ -282,6 +282,8 @@ impl Service {
             By::StaffLogin => "staff-login",
         };
         let (mut acts, mut yeses, mut handles) = (Vec::new(), Vec::new(), Vec::new());
+        // A purpose with a yes that the text did not ask for.
+        let mut not_named = None;
         for (word, yes) in &new.answers {
             let Some(rule) = rules.get(&purpose(word)?) else {
                 let text = format!("{word}: the rules do not name this purpose");
@@ -298,7 +300,11 @@ impl Service {
             };
             let handle = random_name("rec_")?;
             handles.push(json!({"purpose": word, "handle": handle}));
-            if *yes {
+            if *yes
+                && !settings.rules.is_asked_by(&new.prompt.id, new.prompt.version, &purpose(word)?)
+            {
+                not_named.get_or_insert(word);
+            } else if *yes {
                 let earlier = store.records(&session_now, Some(word))?;
                 yeses.push((
                     word,
@@ -321,7 +327,14 @@ impl Service {
         }
         // A no is never refused for a formal reason.
         let mut refusal = None;
-        if !yeses.is_empty() {
+        if let Some(word) = not_named {
+            let PromptWord { id, version, .. } = &new.prompt;
+            let text = format!(
+                "{word}: the rules do not say that version {version} of the text {id:?} names this \
+                 purpose, and no yes is filed"
+            );
+            refusal = Some(Refusal::new(409, "not-in-text", text));
+        } else if !yeses.is_empty() {
             refusal = if now.abs_diff(seen) > LATE_MS {
                 let text = "the yes was seen more than 10 seconds from now, and is not filed";
                 Some(Refusal::new(409, "late", text))

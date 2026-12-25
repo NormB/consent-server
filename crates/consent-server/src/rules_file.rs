@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! The operator's file of rules.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use consent::{About, Level, Parties, Purpose, PurposeRule, Rules};
@@ -22,6 +22,17 @@ struct File {
     purpose: BTreeMap<String, Entry>,
     #[serde(default)]
     recipient: BTreeMap<String, RecipientEntry>,
+    #[serde(default)]
+    prompt: Vec<PromptEntry>,
+}
+
+/// A text that is played or read to somebody, and what it asks for.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptEntry {
+    id: String,
+    version: u32,
+    purposes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -65,8 +76,45 @@ pub struct RulesFile {
     pub(crate) operator: Option<String>,
     texts: BTreeMap<Purpose, String>,
     recipients: BTreeMap<String, String>,
+    /// For each text, by its id and version, the purposes that it names.
+    prompts: BTreeMap<(String, u32), BTreeSet<Purpose>>,
     /// Of the file, to see whether it was changed.
     pub(crate) hash: Hash,
+}
+
+/// A use for which this version has no rule: a yes in a call is not enough for it.
+const VOICEPRINT: &str = "voiceprint";
+
+/// What was said is one thing, as sound or as text. So a rule for `transcribe` that makes
+/// the text easier to get than the sound is refused.
+fn check_transcribe(purposes: &BTreeMap<Purpose, PurposeRule>) -> Result<(), String> {
+    let rule = |name: &str| purposes.iter().find(|(purpose, _)| purpose.as_str() == name);
+    let Some((_, text)) = rule("transcribe") else { return Ok(()) };
+    let why = "what was said is one thing, as sound or as text";
+    let Some((_, sound)) = rule("record") else {
+        return Err(format!("transcribe: it needs a rule for record too: {why}"));
+    };
+    let mut weaker = Vec::new();
+    if text.about == About::Participant && sound.about == About::Person {
+        weaker.push("it is about the participant, and record about the person".to_owned());
+    }
+    if text.level < sound.level {
+        let (text, sound) = (text.level.number(), sound.level.number());
+        weaker.push(format!("level is {text}, and {sound} for record"));
+    }
+    if text.parties == Parties::One && sound.parties == Parties::All {
+        weaker.push("parties is one, and all for record".to_owned());
+    }
+    if text.max_age_s > sound.max_age_s {
+        weaker.push(format!("max_age_s is {}, and {} for record", text.max_age_s, sound.max_age_s));
+    }
+    if sound.refuse_same_number && !text.refuse_same_number {
+        weaker.push("refuse_same_number is false, and true for record".to_owned());
+    }
+    if weaker.is_empty() {
+        return Ok(());
+    }
+    Err(format!("transcribe: its rule is weaker than that of record: {}. {why}", weaker.join("; ")))
 }
 
 /// The longest name or text that a message shows, in bytes.
@@ -96,6 +144,12 @@ impl RulesFile {
         let file: File = toml::from_str(text).map_err(|error| files::toml_error(text, &error))?;
         let (mut purposes, mut texts) = (BTreeMap::new(), BTreeMap::new());
         for (name, entry) in file.purpose {
+            if name == VOICEPRINT {
+                return Err(format!(
+                    "{name}: this version has no rule for voice prints: a yes in a call is not \
+                     enough for one"
+                ));
+            }
             let purpose: Purpose = name.parse().map_err(|error| format!("{name:?}: {error}"))?;
             let rule = entry.rule().map_err(|error| format!("{name}: {error}"))?;
             if let Some(text) = entry.text {
@@ -112,11 +166,32 @@ impl RulesFile {
             let name = shown(&word, entry.name)?;
             recipients.insert(word, name);
         }
+        let mut prompts = BTreeMap::new();
+        for PromptEntry { id, version, purposes: named } in file.prompt {
+            let id = shown("prompt", id)?;
+            let mut all = BTreeSet::new();
+            for name in named {
+                let known = purposes.keys().find(|purpose| purpose.as_str() == name);
+                let known = known.ok_or_else(|| {
+                    format!("prompt {id:?}: there is no rule for the purpose {name:?}")
+                })?;
+                all.insert(known.clone());
+            }
+            if all.is_empty() {
+                return Err(format!("prompt {id:?}: it names no purpose"));
+            }
+            if prompts.insert((id.clone(), version), all).is_some() {
+                return Err(format!("prompt {id:?}: version {version} is there twice"));
+            }
+        }
+        let rules = Rules::new(file.version, purposes).map_err(|error| error.to_string())?;
+        check_transcribe(&rules.iter().map(|(name, rule)| (name.clone(), *rule)).collect())?;
         Ok(Self {
-            rules: Rules::new(file.version, purposes).map_err(|error| error.to_string())?,
+            rules,
             operator: file.operator.map(|name| shown("operator", name)).transpose()?,
             texts,
             recipients,
+            prompts,
             hash: hash(&[text.as_bytes()]),
         })
     }
@@ -125,6 +200,34 @@ impl RulesFile {
     #[must_use]
     pub const fn rules(&self) -> &Rules {
         &self.rules
+    }
+
+    /// The texts that are played or read to somebody, each with its id, its version and the
+    /// purposes that it names.
+    pub fn prompts(&self) -> impl Iterator<Item = (&str, u32, impl Iterator<Item = &Purpose>)> {
+        self.prompts.iter().map(|((id, version), named)| (id.as_str(), *version, named.iter()))
+    }
+
+    /// What the file leaves open, as a warning at each start.
+    #[must_use]
+    pub fn gaps(&self) -> Vec<&'static str> {
+        let mut gaps = Vec::new();
+        if self.prompts.is_empty() {
+            gaps.push(
+                "the rules name no [[prompt]]: a yes counts for each purpose that the switchboard \
+                 sends, whatever the text asked for",
+            );
+        }
+        gaps
+    }
+
+    /// Whether a yes to this text can be one to this purpose.
+    pub(crate) fn is_asked_by(&self, id: &str, version: u32, purpose: &Purpose) -> bool {
+        self.prompts.is_empty()
+            || self
+                .prompts
+                .get(&(id.to_owned(), version))
+                .is_some_and(|named| named.contains(purpose))
     }
 
     /// What a message says of a purpose.
@@ -209,9 +312,64 @@ mod tests {
             ("version = 1\noperator = \"a\\nb\"", "one line"),
             ("version = 1\n[recipient.Acme]\nname = 'Acme'", "a-z"),
             ("version = 1\n[recipient.acme]\nname = ''", "acme"),
+            ("version = 1\n[[prompt]]\nid = 'a'\npurposes = ['x']", "version"),
+            ("version = 1\n[[prompt]]\nid = 'a'\nversion = 1\npurposes = []", "no purpose"),
+            ("version = 1\n[[prompt]]\nid = 'a'\nversion = 1\npurposes = ['x']", "\"x\""),
+            (
+                "version = 1\n[purpose.x]\nabout = 'person'\n\
+                 [[prompt]]\nid = 'a'\nversion = 1\npurposes = ['x']\n\
+                 [[prompt]]\nid = 'a'\nversion = 1\npurposes = ['x']",
+                "twice",
+            ),
         ] {
             let message = RulesFile::parse(text).expect_err(text);
             assert!(message.contains(expected), "{text}\n{message}");
         }
+    }
+
+    #[test]
+    fn a_transcript_is_never_easier_to_get_than_the_recording() {
+        let parse = |record: &str, transcribe: &str| {
+            RulesFile::parse(&format!(
+                "version = 1\n[purpose.record]\n{record}\n[purpose.transcribe]\n{transcribe}"
+            ))
+        };
+        let (line, person) = ("about = 'participant'", "about = 'person'");
+        for (record, transcribe) in [
+            (line.to_owned(), line.to_owned()),
+            // Harder is good, in each way.
+            (line.to_owned(), person.to_owned()),
+            (format!("{line}\nparties = 'one'"), line.to_owned()),
+            (line.to_owned(), format!("{line}\nlevel = 1\nmax_age_s = 10")),
+            (line.to_owned(), format!("{line}\nrefuse_same_number = true")),
+        ] {
+            assert!(parse(&record, &transcribe).is_ok(), "{record}\n{transcribe}");
+        }
+        for (record, transcribe, expected) in [
+            (person.to_owned(), format!("{line}\nlevel = 2\nmax_age_s = 0"), "about the person"),
+            (format!("{line}\nlevel = 1"), line.to_owned(), "level is 0, and 1"),
+            (line.to_owned(), format!("{line}\nparties = 'one'"), "parties is one, and all"),
+            (line.to_owned(), format!("{line}\nmax_age_s = 61"), "max_age_s is 61, and 60"),
+            (
+                format!("{line}\nrefuse_same_number = true"),
+                line.to_owned(),
+                "refuse_same_number is false, and true",
+            ),
+        ] {
+            let message = parse(&record, &transcribe).expect_err(&transcribe);
+            assert!(message.starts_with("transcribe: its rule is weaker"), "{message}");
+            // This reason, and no other one.
+            assert!(message.contains(expected) && !message.contains(';'), "{message}");
+        }
+        let alone = "version = 1\n[purpose.transcribe]\nabout = 'participant'";
+        let message = RulesFile::parse(alone).expect_err("refused");
+        assert!(message.contains("transcribe: it needs a rule for record too"), "{message}");
+    }
+
+    #[test]
+    fn a_voice_print_has_no_rule() {
+        let text = "version = 1\n[purpose.voiceprint]\nabout = 'person'";
+        let message = RulesFile::parse(text).expect_err("refused");
+        assert!(message.starts_with("voiceprint: "), "{message}");
     }
 }

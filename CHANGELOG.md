@@ -27,6 +27,12 @@ where to read more.
 - **`consent-server`: `cert create` makes a certificate with ML-DSA-87 too.**
   - Effect: `--algorithm ml-dsa-87` makes one alone. `--days` takes up to 825 days, as in vcon-server.
   - Docs: [Certificates](crates/consent-server/README.md#certificates)
+- **`consent-server`: the rules can say which purposes each text names.**
+  - Was: A yes counted for each purpose that the switchboard sent, whatever the text asked for.
+  - Effect: With a list of texts, a yes for another purpose is refused. A no always counts.
+  - Do: Add a `[[prompt]]` with `id`, `version` and `purposes` for each text. Without any, each start warns.
+  - Limit: The server cannot hear the text. It relies on your list.
+  - Docs: [Which text asks for what](crates/consent-server/README.md#which-text-asks-for-what)
 
 ### Changed
 
@@ -39,6 +45,19 @@ where to read more.
   - Effect: Refused are two of one kind, a key without its certificate, and a certificate of no key and no chain. The message says where.
   - Do: Of two classical ones, such as ECDSA and RSA, keep one. Take out certificates that are in no chain.
   - Docs: [Certificates](crates/consent-server/README.md#certificates)
+- **`consent-server`: `transcribe` may not be easier to get than `record`.**
+  - Was: Each had a rule of its own, and the one for the text could be weaker.
+  - Effect: What was said is one thing, as sound or as text. A weaker rule, or one without `record`, stops the start.
+  - Do: Make `transcribe` at least as strict as `record`, and raise `version`. `check-rules` names what is weaker.
+  - Docs: [A transcript is like the recording](crates/consent-server/README.md#a-transcript-is-like-the-recording)
+- **`consent-server`: a rule for `voiceprint` is refused.**
+  - Was: It was a purpose like any other.
+  - Effect: A yes in a call is not enough for a print of somebody's voice, so the start stops.
+  - Do: Take the rule out.
+- **`consent-server`: a signed record says less about the call and the contact.**
+  - Was: It had the start of the call from which it counts, and the age of the contact in seconds.
+  - Effect: It says only "at least 7 days" and "within a year". The start is in the database alone, covered by a code.
+  - Limit: Records that were signed before keep what they have, and count as before. An older version cannot open the database.
 
 ## [consent-server 0.2.1] - 2026-12-25
 

@@ -55,6 +55,11 @@ text = "share this recording"
 
 [recipient.acme]
 name = "Acme Ltd"
+
+[[prompt]]
+id = "record-en"
+version = 1
+purposes = ["record"]
 END
 consent-server check-rules rules.toml
 ```
@@ -63,6 +68,7 @@ consent-server check-rules rules.toml
 rules, version 1
 record: about the participant, level 0, all parties, ask again within 60 s
 share: about the person, level 2, all parties, ask before each act
+text record-en, version 1: record
 ```
 
 Each program that talks to the server gets a token of its own, and only the rights that
@@ -188,6 +194,11 @@ version = 2
 about = "person"
 level = 0
 allow_weak = true
+
+[[prompt]]
+id = "share-en"
+version = 1
+purposes = ["share"]
 END
 consent-server check-rules weak.toml 2>&1
 ```
@@ -195,6 +206,7 @@ consent-server check-rules weak.toml 2>&1
 ```text
 rules, version 2
 share: about the person, level 0, all parties, ask before each act
+text share-en, version 1: share
 warning: share: whoever says a person's name can agree for them
 ```
 
@@ -206,6 +218,35 @@ warning: share: whoever says a person's name can agree for them
 
 At a SIGHUP the server reads the rules, the tokens and the certificates again. Rules that
 were changed need a higher `version`. They hold for old records too.
+
+### A transcript is like the recording
+
+What was said is one thing, as sound or as text. `transcribe` is the purpose for a transcript and
+for all that is made from one: captions, summaries and notes. Its rule may be stricter than that of
+`record`, and not weaker: otherwise the server does not start, and says what is weaker. A rule for
+`transcribe` without one for `record` is refused too.
+
+A purpose `voiceprint` is refused: a yes in a call is not enough for a print of somebody's voice.
+
+### Which text asks for what
+
+Somebody can agree only to what they were asked. So list each text that you play, with the
+purposes that it names:
+
+```toml
+[[prompt]]
+id = "record-en"
+version = 1
+purposes = ["record", "transcribe"]
+```
+
+A yes for a purpose that its text does not name is refused with 409 and the code `not-in-text`, and
+nothing of that request is filed as a yes. A no counts, whatever the text was. The server cannot
+hear the text: you say what is in it. Give each change of the wording a new version. Messages to a
+contact need no entry, because the server writes them.
+
+If no text is listed, a yes counts for each purpose that the switchboard sends. Each start warns of
+that.
 
 ## Tokens and rights
 
@@ -456,6 +497,9 @@ pretend to be the server. To close that, give clients the authority with ML-DSA 
 **The database file as a whole is not encrypted.** Whoever reads it sees the ids of people as
 your customer system chose them, times and purposes. Give people ids that say nothing, and
 encrypt the disk.
+
+**Nothing ends by age yet.** Call-IDs, the codes of numbers and what was agreed to stay until the
+person is erased, and a deletion of a conversation only marks it, so that every answer is no.
 
 The signatures of [signed numbers](#signed-numbers) are classical: the standard fixes that. A
 classical certificate and its authority stay classical, and as far as we know no public

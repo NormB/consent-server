@@ -134,6 +134,12 @@ impl Service {
         self.settings().rules.rules.clone()
     }
 
+    /// What the rules leave open, see [`RulesFile::gaps`].
+    #[must_use]
+    pub fn rule_gaps(&self) -> Vec<&'static str> {
+        self.settings().rules.gaps()
+    }
+
     /// Whether signed numbers are checked, and whether that is an emulation.
     #[must_use]
     pub fn checks_numbers(&self) -> Option<bool> {

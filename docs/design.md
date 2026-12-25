@@ -75,6 +75,9 @@ other.
 | `participant` | `record`, `transcribe` | 0: no name is needed |
 | `person` | `share`, `train`, `keep`, and any yes for future calls | 2 |
 
+What was said is one thing, as sound or as text. So the rule for `transcribe`, which is also the
+purpose for captions, summaries and notes, may not be weaker than that for `record`.
+
 **Four rules keep Jane's yes from becoming John's:**
 
 1. **A conversation is one of John's only if, in that conversation, the participant was

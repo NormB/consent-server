@@ -390,6 +390,12 @@ fn warn_of_weak(rules: &Rules) {
     }
 }
 
+fn warn_of_gaps(gaps: Vec<&'static str>) {
+    for gap in gaps {
+        eprintln!("warning: {gap}");
+    }
+}
+
 fn stir_test(command: StirTestCommand) -> Outcome {
     match command {
         StirTestCommand::Create { dir, url, days } => {
@@ -427,7 +433,12 @@ fn check_rules(file: &std::path::Path) -> Outcome {
     for (purpose, rule) in file.rules().iter() {
         println!("{purpose}: {}", describe(rule));
     }
+    for (id, version, purposes) in file.prompts() {
+        let purposes: Vec<_> = purposes.map(ToString::to_string).collect();
+        println!("text {id}, version {version}: {}", purposes.join(", "));
+    }
     warn_of_weak(file.rules());
+    warn_of_gaps(file.gaps());
     Ok(())
 }
 
@@ -493,6 +504,7 @@ fn run(options: ServeOptions) -> Outcome {
     }
     let rules = service.rules();
     warn_of_weak(&rules);
+    warn_of_gaps(service.rule_gaps());
     match service.checks_numbers() {
         Some(false) => eprintln!(
             "consent-server: signed numbers are checked with ES256, which STIR/SHAKEN fixes. It is \

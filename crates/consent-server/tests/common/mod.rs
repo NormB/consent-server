@@ -5,7 +5,9 @@
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
 use std::collections::BTreeMap;
+use std::fs::Permissions;
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -52,6 +54,8 @@ pub fn directory(name: &str) -> PathBuf {
     let place = place.join(format!("{name}-{}-{number}", std::process::id()));
     let _ = std::fs::remove_dir_all(&place);
     std::fs::create_dir_all(&place).expect("a directory");
+    // Whatever the umask is: the program refuses a directory in which others can write.
+    std::fs::set_permissions(&place, Permissions::from_mode(0o700)).expect("the rights");
     place
 }
 

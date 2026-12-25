@@ -65,7 +65,9 @@ fn judge(
     question.detail = about.detail.into();
     let records = records
         .iter()
-        .map(|one| one.body.record(one.seq, &one.about, one.replaces, one.disputed, unit))
+        .map(|one| {
+            one.body.record(one.seq, &one.about, one.since, one.replaces, one.disputed, unit)
+        })
         .collect::<Result<Vec<_>, Error>>()?;
     Ok(may_i(&rules.rules, &question, &records, unit.from(now)))
 }

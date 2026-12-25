@@ -14,7 +14,7 @@ use crate::error::Refusal;
 use crate::messages::Message;
 use crate::model::{
     About, Act, AnswerWord, Body, ChannelWord, ContactKind, DAY_MS, DetailWord, KindWord,
-    PromptWord, Proof, Refused, from_word, word,
+    PromptWord, Proof, Refused, Times, from_word, word,
 };
 use crate::rules_file::RulesFile;
 use crate::store::{Change, Filing, Store, person_key};
@@ -130,8 +130,10 @@ fn choose(
             value: String::from_utf8_lossy(&value).into_owned(),
             evidence: Proof::Confirmation {
                 channel,
-                unchanged_s: began.saturating_sub(row.get(4)?) / 1000,
-                confirmed_ago_s: ago_s(row.get(5)?, now),
+                times: Times::new(
+                    began.saturating_sub(row.get(4)?) / 1000,
+                    ago_s(row.get(5)?, now),
+                ),
                 same_number: calling == Some(&search),
             },
         }));

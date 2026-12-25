@@ -25,7 +25,7 @@ const PUBLIC_KEY_FILE: &str = "signing-public-key.pem";
 /// Marks a file as one of this program: "cons".
 const APPLICATION_ID: i32 = 0x636f_6e73;
 /// The format of the tables. A program refuses every other one.
-const FORMAT: i32 = 2;
+const FORMAT: i32 = 3;
 
 /// The kinds of things that are signed.
 const RECORD: &str = "consent-record+json";
@@ -124,6 +124,13 @@ const FORMAT_2: &str = "
     ) STRICT;
 ";
 
+/// What format 3 has more than format 2, which 0.2 made.
+const FORMAT_3: &str = "
+    -- From when on a record counts for all conversations of a person. The signed text does not
+    -- have it, and the code of its subject covers it. NULL for one of 0.2, whose text has it.
+    ALTER TABLE record ADD COLUMN since INTEGER;
+";
+
 /// Where the journal is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Head {
@@ -202,6 +209,7 @@ pub fn init(data: &Path, stop_log: &Path, algorithm: SigningAlgorithm) -> Result
     let transaction = db.transaction()?;
     transaction.execute_batch(TABLES)?;
     transaction.execute_batch(FORMAT_2)?;
+    transaction.execute_batch(FORMAT_3)?;
     transaction.execute("INSERT INTO epoch (id, since) VALUES (?1, 0)", [&epoch])?;
     let zero: Hash = [0; 48];
     let sql = "INSERT INTO head (only, epoch, seq, chain, time, stops, stop_mac)
@@ -222,12 +230,17 @@ fn upgrade(db: &mut Connection) -> Result<(), Error> {
     match format {
         _ if application != APPLICATION_ID => {}
         FORMAT => return Ok(()),
-        1 => {
+        1 | 2 => {
             let transaction = db.transaction()?;
-            transaction.execute_batch(FORMAT_2)?;
+            if format == 1 {
+                transaction.execute_batch(FORMAT_2)?;
+            }
+            transaction.execute_batch(FORMAT_3)?;
             transaction.pragma_update(None, "user_version", FORMAT)?;
             transaction.commit()?;
-            eprintln!("consent-server: the database was one of 0.1 and has the new format now");
+            eprintln!(
+                "consent-server: the database was one of 0.{format} and has the new format now"
+            );
             return Ok(());
         }
         _ => {}
@@ -249,6 +262,8 @@ pub(crate) struct Filed {
     pub(crate) seq: u64,
     pub(crate) about: About,
     pub(crate) body: Body,
+    /// From when on it counts for all conversations of a person.
+    pub(crate) since: Option<u64>,
     pub(crate) replaces: Option<u64>,
     pub(crate) disputed: bool,
 }
@@ -292,7 +307,7 @@ fn store_keys(data: &Path) -> Result<StoreKeys, Error> {
     Ok(StoreKeys::new(&secret))
 }
 
-/// For a check that changes nothing: the journal is the same in both formats.
+/// For a check that changes nothing: the journal is the same in all formats.
 fn check_format(db: &Connection) -> Result<(), Error> {
     let number = |name| db.pragma_query_value(None, name, |row| row.get::<_, i32>(0));
     let is_known = (1..=FORMAT).contains(&number("user_version")?);
@@ -851,11 +866,13 @@ pub struct Verified {
     pub signed: u64,
 }
 
-/// The code over whom a record is about.
-fn subject(salt: &[u8], about: &About) -> String {
-    // The members have a fixed order, so it is always the same text.
+/// The code over whom a record is about, and from when on it counts for all conversations.
+fn subject(salt: &[u8], about: &About, since: Option<u64>) -> String {
+    // The members have a fixed order, so it is always the same text. It ends with its last
+    // brace, so what follows is no part of it.
     let text = serde_json::to_vec(about).unwrap_or_default();
-    base64url(&mac(salt, &[&text]))
+    let since = since.map(|time| time.to_string()).unwrap_or_default();
+    base64url(&mac(salt, &[&text, since.as_bytes()]))
 }
 
 fn about_of(
@@ -947,7 +964,7 @@ fn records(
             EXISTS (
                 SELECT 1 FROM disputed d JOIN dispute x ON x.id = d.dispute
                 WHERE d.record = r.seq AND x.closed IS NULL
-            )
+            ), r.since
         FROM record r JOIN event e USING (seq)
         WHERE NOT r.void AND (?2 IS NULL OR r.purpose = ?2)
             AND ((r.session = ?1 AND r.person IS NULL)
@@ -961,10 +978,11 @@ fn records(
         let handle: String = row.get(6)?;
         let about = about_of(row.get(1)?, row.get(2)?, row.get(3)?)?;
         let (salt, signed): (Vec<u8>, Option<String>) = (row.get(4)?, row.get(5)?);
+        let since = row.get(8)?;
         let mut body = signed
             .and_then(|signed| key.open(RECORD, &signed))
             .and_then(|text| serde_json::from_str::<Body>(&text).ok())
-            .filter(|body| body.handle == handle && body.subject == subject(&salt, &about))
+            .filter(|body| body.handle == handle && body.subject == subject(&salt, &about, since))
             .ok_or_else(|| Error::new(format!("record {handle} was changed in the database")))?;
         // An emulation says nothing about anybody. Its no does no harm.
         if body.test && is_yes(body.answer) && !is_test {
@@ -975,7 +993,9 @@ fn records(
         let replaces = replaces
             .and_then(|name| found.iter().find(|one| one.body.handle == *name))
             .map(|one| one.seq);
-        found.push(Filed { seq: row.get(0)?, about, body, replaces, disputed: row.get(7)? });
+        let since = since.or(body.since);
+        let (seq, disputed) = (row.get(0)?, row.get(7)?);
+        found.push(Filed { seq, about, body, since, replaces, disputed });
     }
     Ok(found)
 }
@@ -1052,10 +1072,9 @@ impl Change<'_> {
     pub(crate) fn file(&mut self, filing: Filing<'_>) -> Result<(), Refusal> {
         let Filing { about, since, origin, mut body } = filing;
         let salt: [u8; 32] = random()?;
-        body.subject = subject(&salt, &about);
+        body.subject = subject(&salt, &about, since);
         let whom = if about.person().is_some() { "person" } else { "participant" };
         whom.clone_into(&mut body.about);
-        body.since = since;
         body.test = self.is_test;
         let evidence = crate::model::evidence(&body.evidence);
         body.level = evidence.iter().map(|one| one.level().number()).max().unwrap_or(0);
@@ -1066,8 +1085,9 @@ impl Change<'_> {
             event["test"] = true.into();
         }
         let seq = self.open_event(&event, Some(&signed))?;
-        let sql = "INSERT INTO record (seq, handle, purpose, session, party, person, salt, origin)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+        let sql = "INSERT INTO record (seq, handle, purpose, session, party, person, salt, origin,
+                since)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
         self.db.execute(
             sql,
             params![
@@ -1078,7 +1098,8 @@ impl Change<'_> {
                 about.party(),
                 about.person(),
                 salt,
-                origin
+                origin,
+                since
             ],
         )?;
         self.touch(about.session(), about.person())
@@ -1418,9 +1439,9 @@ mod tests {
         std::fs::remove_dir_all(&place).expect("removed");
     }
 
-    /// The tables that 0.1 made.
+    /// The tables that 0.1 and 0.2 made.
     #[test]
-    fn a_database_of_0_1_gets_the_new_format() {
+    fn an_older_database_gets_the_new_format() {
         let mut db = Connection::open_in_memory().expect("a database");
         db.execute_batch(TABLES).expect("the tables of 0.1");
         assert!(upgrade(&mut db).is_err(), "it is not marked as one of this program");
@@ -1436,6 +1457,51 @@ mod tests {
         }
         db.pragma_update(None, "user_version", FORMAT + 1).expect("marked");
         assert!(upgrade(&mut db).is_err(), "it comes from a later version");
+    }
+
+    /// 0.2 signed from when on a record counts, and the exact age of a contact.
+    #[test]
+    fn a_record_of_0_2_counts_as_before_and_a_changed_start_does_not() {
+        let place = std::env::temp_dir().join(format!("consent-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, 1000, false).expect("a store");
+        let about = About::Person { person: "per_john".to_owned(), session: None };
+        let salt = [7; 32];
+        let day = crate::model::DAY_MS / 1000;
+        let value = json!({
+            "handle": "rec_old", "time": 1000, "about": "person",
+            "subject": subject(&salt, &about, None), "since": 900, "purpose": "train",
+            "answer": "given", "by": "text-message", "level": 2,
+            "evidence": [{
+                "kind": "confirmation", "channel": "text-message", "unchanged_s": 8 * day,
+                "confirmed_ago_s": 8 * day, "same_number": false,
+            }],
+        });
+        let signed = store.signer.sign(RECORD, &value.to_string()).expect("signed");
+        let filed = store.change(1000, |change| {
+            let seq = change.open_event(&json!({"event": "record"}), Some(&signed))?;
+            let sql = "INSERT INTO record (seq, handle, purpose, person, salt)
+                VALUES (?1, 'rec_old', 'train', 'per_john', ?2)";
+            change.db.execute(sql, params![seq, salt])?;
+            let sql = "INSERT INTO session (id, began, changed) VALUES ('s', 1, 0)";
+            change.db.execute(sql, [])?;
+            let sql = "INSERT INTO party (session, place, kind, person, joined)
+                VALUES ('s', 0, 'human', 'per_john', 1)";
+            change.db.execute(sql, [])?;
+            Ok(())
+        });
+        filed.expect("filed");
+        let session = store.session("s").expect("the session");
+        let found = store.records(&session, None).expect("the records");
+        assert_eq!((found.len(), found[0].since), (1, Some(900)));
+        let levels = crate::model::evidence(&found[0].body.evidence);
+        assert_eq!(levels.iter().map(|one| one.level().number()).max(), Some(2));
+        store.db.execute("UPDATE record SET since = 1", []).expect("changed");
+        assert!(store.records(&session, None).is_err());
+        std::fs::remove_dir_all(&place).expect("removed");
     }
 
     #[test]
