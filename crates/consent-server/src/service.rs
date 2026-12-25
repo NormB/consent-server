@@ -94,15 +94,9 @@ impl Service {
         let is_test = stir.as_ref().is_some_and(Checker::is_test);
         let rules = RulesFile::read(&places.rules)?;
         let tokens = Tokens::read(&places.tokens)?;
-        let mut store = Store::open(&places.data, &places.stop_log, clock.now(), is_test)?;
+        let mut store = Store::open(&places.data, &places.stop_log, is_test)?;
         store.set_rules(clock.now(), &rules)?;
-        // After a restore this is there again, before anybody can ask.
-        if store.ready(clock.now()).is_ok() {
-            store
-                .sweep(clock.now(), rules.keep)
-                .map_err(|refusal| Error::new(format!("what is too old: {}", refusal.detail)))?;
-        }
-        Ok(Self {
+        let service = Self {
             store: Mutex::new(store),
             settings: RwLock::new(Arc::new(Settings { rules, tokens })),
             rules: places.rules.clone(),
@@ -112,7 +106,27 @@ impl Service {
             clock,
             stir,
             wrong: Mutex::default(),
-        })
+        };
+        // After a restore this is there again, before anybody can ask.
+        let now = service.clock.now();
+        let mut store = service.store();
+        if store.ready(now).is_ok() {
+            service.clean(&mut store, now);
+        }
+        drop(store);
+        Ok(service)
+    }
+
+    /// Removes what is too old or was to be deleted. None of it has a yes any more, so a failure
+    /// is no reason to stay away.
+    fn clean(&self, store: &mut Store, now: u64) {
+        if let Err(refusal) = store.sweep(now, self.settings().rules.keep) {
+            eprintln!(
+                "consent-server: not all that is too old or was to be deleted is gone: {}. Each \
+                 checkpoint tries it again",
+                refusal.detail
+            );
+        }
     }
 
     /// Why every answer is no, if that is so.

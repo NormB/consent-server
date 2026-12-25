@@ -69,30 +69,33 @@ impl Service {
             let text = "an objection has session and party, or reference and call_date";
             return Err(Refusal::new(400, "bad-objection", text));
         };
+        let now = self.clock.now();
+        let mut answer = json!({"done": true, "reached": "conversation"});
+        // What may be kept all the same. A server that is not sure of itself does not say.
+        if store.ready(now).is_ok() {
+            answer["other_basis"] = self.settings().rules.offers(now, true).into();
+        }
+        // Of a call that is gone there is nothing left to object to.
+        if session.removed {
+            answer["second_copy"] = store.copy_stops().into();
+            return Ok(answer);
+        }
         // As with a withdrawal: whoever is on the line speaks for all calls of the person that
         // it was taken for, and a reference only for its own call.
-        let person = reached(&store, &session, party)?.filter(|_| is_on_line);
-        let about = match person {
-            Some(person) => About::Person { person: person.to_owned(), session: None },
+        let about = match reached(&store, &session, party)?.filter(|_| is_on_line) {
+            Some(person) => {
+                answer["reached"] = "person".into();
+                About::Person { person: person.to_owned(), session: None }
+            }
             None => About::Participant { session: session.id.clone(), party },
         };
-        let now = self.clock.now();
-        let reached = if person.is_some() { "person" } else { "conversation" };
-        let mut answer = json!({
-            "done": true,
-            "reached": reached,
-            // What may be kept all the same.
-            "other_basis": self.settings().rules.offers(now, true),
-        });
-        // Of a call that is gone there is nothing left to object to.
-        let known = if session.removed { None } else { open_objection(&store, &about)? };
-        let copied = if session.removed || known.is_some() {
-            answer["objection"] = json!(known);
+        let copied = if let Some(known) = open_objection(&store, &about)? {
+            answer["objection"] = known.into();
             store.copy_stops()
         } else {
             let id = random_name("obj_")?;
             answer["objection"] = id.as_str().into();
-            let act = Act::Objection { id, time: now.max(store.head.time), about };
+            let act = Act::Objection { id, time: store.act_time(now), about };
             store.stop(now, &[act], |_| Ok(()))?.1
         };
         answer["second_copy"] = copied.into();
@@ -118,8 +121,10 @@ impl Service {
             let sql = "UPDATE objection SET overruled = ?2 WHERE id = ?1";
             change.db.execute(sql, params![id, crate::model::word(&new.reason)])?;
             change.event("objection-overruled", &json!({"reason": new.reason}))?;
-            change.staff_act(&json!({"by": new.by, "note": new.note, "objection": id}))?;
-            change.touch(session.as_deref(), person.as_deref())?;
+            let (session, person) = (session.as_deref(), person.as_deref());
+            let act = json!({"by": new.by, "note": new.note, "objection": id});
+            change.staff_act(&act, session, person)?;
+            change.touch(session, person)?;
             Ok(json!({"objection": id, "overruled": new.reason}))
         })
     }

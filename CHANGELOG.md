@@ -26,7 +26,7 @@ where to read more.
 
 - **`consent-server`: the database has a new format.**
   - Effect: A database of 0.1 or 0.2 gets it at the first start. Its records still count, and can still be checked.
-  - Do: Back up the data and the stop log before: 0.2 refuses the new format. That start also does deletions that were asked for earlier.
+  - Do: Back up the data and the stop log before: 0.2 refuses the new format. That start also begins the deletions asked for earlier.
 - **`consent-server`: `cert create` writes both certificates into one pair of files.**
   - Was: The one with ML-DSA was in `ml-dsa-cert.pem` and `ml-dsa-key.pem`.
   - Effect: `cert.pem` and `key.pem` hold both, the classical one first. With `--algorithm ml-dsa-65` they hold that one alone.
@@ -41,6 +41,18 @@ where to read more.
   - Effect: What was said is one thing, as sound or as text. A weaker rule, or one without `record`, stops the start.
   - Do: Make `transcribe` at least as strict as `record`, and raise `version`. `check-rules` names what is weaker.
   - Docs: [A transcript is like the recording](crates/consent-server/README.md#a-transcript-is-like-the-recording)
+- **`consent-server`: with `[keep]`, a silence of more than 7 days needs one confirmation.**
+  - Was: Every later time counted. Now a clock that is wrong could end what is stored for good.
+  - Effect: The server is `not-ready`: nothing ends and no yes is given, but each stop counts. Without `[keep]` nothing changes.
+  - Do: If the clock is right, a member of staff sends `POST /v1/release` once.
+  - Docs: [How long it is kept](crates/consent-server/README.md#how-long-it-is-kept)
+- **`consent-server`: a dispute that was closed stays closed after a restore.**
+  - Was: The stop log had only the dispute, so a restore opened it again.
+  - Effect: The closing is in the stop log too, and the answer says so in `second_copy`.
+- **`consent-server`: a person with an open dispute cannot be erased.**
+  - Was: The erasure went through, and the lines stayed disputed.
+  - Effect: The answer is 409 `held`, as for a hold. The open dispute is what somebody still has to look at.
+  - Do: Close the dispute, then erase.
 - **`consent-server`: a rule for `voiceprint` is refused.**
   - Was: It was a purpose like any other.
   - Effect: A yes in a call is not enough for a print of somebody's voice, so the start stops.
@@ -52,7 +64,7 @@ where to read more.
 - **`consent-server`: a deletion removes the data of the call here too.**
   - Was: It marked the call, so that every answer was no and a recorder deleted its files.
   - Effect: Call-IDs, codes, answers and signed records of the call go, in the stop log too. `own_data` says whether it is done.
-  - Do: Back up before the first start: it also does the deletions that were asked for before.
+  - Do: Back up before the first start. It also does 1000 of the deletions asked for before, and each checkpoint 1000 more.
   - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
 
 ### Added
@@ -79,10 +91,10 @@ where to read more.
   - Docs: [How long it is kept](crates/consent-server/README.md#how-long-it-is-kept)
 - **`consent-server`: a hold keeps a conversation, also from a deletion.**
   - Effect: `POST /v1/sessions/ID/hold` goes before a deletion, age and an erasure. Whoever asks gets one of three words as the reason.
-  - Limit: It holds only what this server has. A store of recordings has holds of its own.
+  - Limit: Answers for all calls of its persons stay too. It holds only what this server has. A store of recordings has holds of its own.
   - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
 - **`consent-server`: after a deletion a signed receipt can still answer for a yes.**
-  - Effect: It has the text, its version, the day and salted codes. `POST /v1/receipts` finds it by reference or number.
+  - Effect: It has the text, its version, the day and salted codes. `POST /v1/receipts` finds it by any reference or number, at most 100 at once.
   - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
 - **`consent-server`: a no to the recording ends what is made from it.**
   - Was: Each purpose stood alone. After a no to `record`, a yes to `transcribe` still counted.

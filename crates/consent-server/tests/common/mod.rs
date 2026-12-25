@@ -181,6 +181,8 @@ pub struct Server {
     pub checkpoints: Duration,
     /// How signed numbers are checked.
     pub stir: Option<Stir>,
+    /// It listens without TLS, which is faster.
+    is_plain: bool,
     clients: BTreeMap<&'static str, Client>,
     running: Option<Running>,
 }
@@ -199,7 +201,16 @@ impl Server {
         Self::with_stir(files, ahead, None)
     }
 
+    /// A server without TLS, for a test with very many requests.
+    pub fn plain(name: &str, rules: &str) -> Self {
+        Self::with(Files::new(name, rules), 0, None, true)
+    }
+
     pub fn with_stir(files: Files, ahead: i64, stir: Option<Stir>) -> Self {
+        Self::with(files, ahead, stir, false)
+    }
+
+    fn with(files: Files, ahead: i64, stir: Option<Stir>, is_plain: bool) -> Self {
         let offset = Arc::new(AtomicI64::new(ahead));
         let mut server = Self {
             files,
@@ -208,6 +219,7 @@ impl Server {
             offset,
             checkpoints: Duration::from_secs(600),
             stir,
+            is_plain,
             clients: BTreeMap::new(),
             running: None,
         };
@@ -226,9 +238,16 @@ impl Server {
             Service::open(&self.files.places(), Some(phones), self.clock(), self.stir.clone());
         let service = service.expect("a service");
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-        self.url = format!("https://localhost:{}", listener.local_addr().expect("a port").port());
+        let port = listener.local_addr().expect("a port").port();
+        let (options, settings, scheme) = if self.is_plain {
+            let settings = Settings { allow_http: true, ..Settings::default() };
+            (Options::plain_http(), settings, "http")
+        } else {
+            (Options::https(tls()), settings(), "https")
+        };
+        self.url = format!("{scheme}://localhost:{port}");
         let (stop, stopped) = watch::channel(());
-        let options = Options::https(tls()).checkpoints_every(self.checkpoints).until(stopped);
+        let options = options.checkpoints_every(self.checkpoints).until(stopped);
         let thread = std::thread::spawn(move || serve(service, listener, options));
         self.running = Some((stop, thread));
         self.clients = self
@@ -236,7 +255,7 @@ impl Server {
             .tokens
             .iter()
             .map(|(name, token)| {
-                (*name, Client::new(&self.url, token, &settings()).expect("a client"))
+                (*name, Client::new(&self.url, token, &settings).expect("a client"))
             })
             .collect();
     }
@@ -258,6 +277,18 @@ impl Server {
 
     pub fn advance(&self, ms: i64) {
         self.offset.fetch_add(ms, SeqCst);
+    }
+
+    /// Lets more than a week pass, in which the server was silent. If what is stored has an end,
+    /// somebody has to confirm the time then.
+    pub fn advance_and_confirm(&self, ms: i64) {
+        self.advance(ms);
+        self.confirm_time();
+    }
+
+    pub fn confirm_time(&self) {
+        let body = json!({"by": "A. Clerk", "reason": "the clock is right"});
+        self.post("staff", "/v1/release", &body).expect("the server opens");
     }
 
     pub fn now(&self) -> u64 {
@@ -400,11 +431,17 @@ pub fn why(answer: &Value) -> Vec<String> {
 }
 
 /// The request to share this conversation with Acme.
+pub fn receipts(server: &Server, kind: &str, value: &str) -> Vec<Value> {
+    let body = json!({"call_date": &server.time()[..10], kind: value});
+    let found = server.post("staff", "/v1/receipts", &body).expect("an answer");
+    found["receipts"].as_array().expect("a list").clone()
+}
+
 pub fn share() -> Value {
     json!({"party": 0, "items": [{"purpose": "share", "recipient": "acme"}]})
 }
 
-fn now(offset: i64) -> u64 {
+pub fn now(offset: i64) -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO);
     let now = i64::try_from(now.as_millis()).expect("a time");
     u64::try_from(now + offset).expect("a time after 1970")

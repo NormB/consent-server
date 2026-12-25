@@ -328,7 +328,8 @@ refused as a field. Each start names each basis, and the journal has it with a s
 **The server checks the form, and not whether your reason is a good one.** It does not know what
 your programs keep. They have to keep only these fields, and for no longer than `days`.
 
-- `other_basis` stands beside every no to `call-data`, also for a deleted call. It never stands beside
+- `other_basis` stands beside every no to `call-data`, also for a deleted call, and beside `done` in the
+  answer to an objection. It never stands beside
   `not-ready`: a server that is not sure of itself offers nothing.
 - A yes to `call-data` has no `other_basis`. It says in `fields` what is covered of the call, and in
   `party_fields` what is covered of the parties that agreed. What is about somebody who did not agree
@@ -338,7 +339,8 @@ your programs keep. They have to keep only these fields, and for no longer than 
 their reference for one call, or from the line for all calls of the person it was taken for:
 `POST /v1/objections`. The answer says in `other_basis` what may be kept all the same. A deletion counts as an
 objection. A member of staff can overrule one, with the `reason` `compelling-grounds` or `legal-claims`. The
-stop log has the objection and not that: after a restore, overrule it again.
+stop log has the objection and not that: after a restore, overrule it again. Of a call that is gone there
+is nothing left to object to, and the answer has `done` and no `objection`.
 
 ### How long it is kept
 
@@ -354,10 +356,17 @@ record_days = 365
 | `record_days` | Everything about a call, so many days after its last yes or no has ended. An answer for all calls of a person ends in the same way, when no older call needs it. After that a question about the call gets 404, which is no yes | It stays, and each start warns |
 
 Both are 1 to 3650 days. Choose `record_days` longer than any recorder can be without this server, and
-as long as you may have to show a yes. It is done once a day and at each start, so a restored
-database is cleaned before it answers. What is left are empty entries of the journal, and the
-random names of calls in older acts that have not ended yet. A person's file ends with `DELETE
+as long as you may have to show a yes. It is done once a day and at each start, for at most 1000 calls
+at a time. The next checkpoints do the rest. Until then what is too old has no yes, and a call that
+was to be deleted has `deleted` as its answer. What is left are empty entries of the journal, and the
+random names of calls in acts of the stop log. A person's file ends with `DELETE
 /v1/people/ID`, and not by age. Backups that you made are yours to remove.
+
+**With `[keep]`, a clock that is wrong could end everything for good.** So if the last entry of the
+database is more than 7 days old, the server is `not-ready`: nothing ends and no answer is yes, but a no, a
+withdrawal and a dispute count as always. The message names the day of the last entry. If the clock is
+right, a member of staff sends `POST /v1/release` once. A server that was off for more than a week needs that,
+and so does a copy of the database that is older than a week. One that runs has an entry at each checkpoint.
 
 ### A deletion, and what is left of a yes
 
@@ -376,13 +385,15 @@ This server knows only its own data. A store of recordings has its own holds and
 A member of staff sets a hold with `POST /v1/sessions/ID/hold`: `by`, `reason` (one of these three words)
 and if wanted a `note`. `POST /v1/sessions/ID/hold/end` ends it, with `by` and `note`. A hold goes before
 a deletion, before `[keep]`, and before the erasure of a person, which is refused with 409 and the code
-`held`. An open dispute holds too. Whoever asks for the deletion gets the word, and never the note.
+`held`. An open dispute holds too, also against an erasure. What the call on hold rests on stays with it:
+answers for all calls of a person in it, and closed disputes about them. Whoever asks for the deletion gets the word, and never the note.
 
 Somebody can take a yes back, have it deleted, and say later that they never agreed. So of each yes
 a signed receipt stays: the purpose, the id, version and language of the text, the day, and codes
-with a salt over the reference and the number of the line. It has no name, number or time of day.
+with a salt over the references and the number of the line. Each answer of a line has given it another
+reference, and any of them finds the receipts. It has no name, number or time of day.
 `POST /v1/receipts` finds it for the `reference` or the `number` that somebody brings, with
-`call_date`. A receipt ends when its yes would have, plus `record_days`. If the codes of numbers
+`call_date`. An answer has at most 100, and `more` says whether there are others. A receipt ends when its yes would have, plus `record_days`. If the codes of numbers
 have ended before the deletion, only the reference finds it.
 
 ## Tokens and rights
@@ -395,7 +406,7 @@ have ended before the deletion, only the reference finds it.
 | `record` | See which calls to record, and when the needed consent was there | The gate, together with `ask` |
 | `stop` | Withdraw, object and dispute | Everything that talks to people |
 | `contacts` | Change the contacts of a person, erase a person | The customer system |
-| `resolve` | Close a dispute, overrule an objection, open the server after a restore | Named staff |
+| `resolve` | Close a dispute, overrule an objection, open the server after a restore, confirm its clock | Named staff |
 | `audit` | Read the journal, objections, and who relied on a record | An auditor |
 
 No token can have `evidence` together with `contacts` or `reply`: such a program could make
@@ -432,7 +443,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `GET /v1/disputes/ID` | `audit` | The calls in which the name was claimed, the records, and who relied on them |
 | `POST /v1/disputes/ID/close` | `resolve` | `by`, `reason`, `outcome` (`same-person` or `other-person`), `calls` |
 | `PUT /v1/people/ID`, `DELETE` | `contacts` | All `contacts` of a person, and `staff`; erases a person |
-| `POST /v1/release` | `resolve` | Opens a server that is closed: `by`, `reason` |
+| `POST /v1/release` | `resolve` | Opens a server that is closed, or confirms its clock [after 7 days without an entry](#how-long-it-is-kept): `by`, `reason` |
 | `GET /v1/journal?from=N` | `audit` | The entries, which name nobody |
 | `GET /v1/records/HANDLE/decisions` | `audit` | Every program that was told yes because of a record |
 | `GET /v1/keys`, `GET /health` | none | The public key of the records; whether the server is ready |
@@ -593,8 +604,11 @@ in the stop log, before the server says that it is done.
   stop log has, and begins a new epoch. A yes that was lost stays lost.
 - An erasure blanks what named the person in both files, and a deletion what was about the call. A
   copy that you keep of the stop log still has it.
+- Three kinds of acts stay after a deletion, because an older copy needs them: the end of a hold, the
+  closing of a dispute, and a dispute about all that a person said. They have random names of calls,
+  and the last one the id of the person until an erasure. None has a contact or a number.
 - With `record_days`, acts about calls that are older than that and a year are blank too. By then every
-  yes in a backup from before them has ended.
+  yes in a backup from before them has ended. The end of a hold and the closing of a dispute stay.
 - If the stop log is missing, older or changed, **every answer is no** until a member of staff
   has looked and sent `POST /v1/release`. That is in the journal.
 

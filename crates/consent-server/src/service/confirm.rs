@@ -378,7 +378,7 @@ impl Service {
                     WHERE c.search = ?1 AND a.channel = ?2 AND a.time > ?3 AND a.state != 'no'
                     ORDER BY a.time";
                 let mut statement = store.db().prepare(sql)?;
-                let since = now.saturating_sub(NO_MS);
+                let since = store.act_time(now).saturating_sub(NO_MS);
                 let rows = statement
                     .query_map(params![from, word(&reply.channel), since], |row| {
                         Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -404,7 +404,7 @@ impl Service {
                     let person = Some(person);
                     acts.push(Act::Dispute {
                         id,
-                        time: now,
+                        time: store.act_time(now),
                         person,
                         session,
                         party,

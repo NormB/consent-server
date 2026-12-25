@@ -103,6 +103,16 @@ pub(crate) enum HoldWord {
     Billing,
 }
 
+/// What a member of staff found about a dispute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Found {
+    /// It was that person after all.
+    SamePerson,
+    /// It was somebody else.
+    OtherPerson,
+}
+
 /// The longest time for any yes, in days.
 pub(crate) const MAX_DAYS: u64 = 365;
 
@@ -327,6 +337,13 @@ pub(crate) struct Body {
 }
 
 impl Body {
+    /// The answer that this is from. A no of 0.2 names none and then is one of its own, so that a
+    /// later yes can end it. Of a yes nobody can tell: it could be older than it looks.
+    pub(crate) fn answer(&self) -> Option<&str> {
+        let own = (self.answer != AnswerWord::Given).then_some(self.handle.as_str());
+        self.answer_id.as_deref().or(own)
+    }
+
     /// A no, or a yes that was taken back.
     pub(crate) fn no(what: Refused, answer: AnswerWord, time: u64, by: String) -> Self {
         let Refused { handle, purpose, recipient } = what;
@@ -389,7 +406,7 @@ impl Body {
         let purpose: Purpose = self.purpose.parse().map_err(|_| damaged())?;
         let mut record = Record::new(number, subject, purpose, answer);
         record.replaces = replaces;
-        record.given_in = self.answer_id.as_deref().map(AnswerId::new);
+        record.given_in = self.answer().map(AnswerId::new);
         record.recipient = self.recipient.as_deref().map(Recipient::new);
         record.prompt =
             self.prompt.as_ref().map(|p| Prompt::new(p.id.clone(), p.version, p.language.clone()));
@@ -438,6 +455,15 @@ pub(crate) enum Act {
         /// Lines that were taken for somebody who was erased since.
         #[serde(default)]
         lines: Vec<(String, usize)>,
+    },
+    /// A member of staff has looked at a dispute. It is no stop, but without it a restore would
+    /// open the dispute again, and that would keep what was deleted since.
+    DisputeClosed {
+        id: String,
+        time: u64,
+        outcome: Found,
+        /// The calls in which it was somebody else.
+        calls: Vec<String>,
     },
     /// Somebody does not want that the operator keeps call data for its own interest: of this
     /// call, or of all calls of a person.
@@ -517,24 +543,25 @@ pub(crate) enum Act {
 }
 
 impl Act {
-    /// Whether it says who somebody is.
-    pub(crate) fn names(&self, id: &str) -> bool {
+    /// The person whom it names, if it does.
+    pub(crate) fn person(&self) -> Option<&str> {
         match self {
-            Self::No { about, .. } | Self::Objection { about, .. } => about.person() == Some(id),
-            Self::Dispute { person, .. } => person.as_deref() == Some(id),
+            Self::No { about, .. } | Self::Objection { about, .. } => about.person(),
+            Self::Dispute { person, .. } => person.as_deref(),
             Self::ContactAdded { person, .. }
             | Self::NoStaff { person }
-            | Self::TakenFor { person, .. } => person == id,
+            | Self::TakenFor { person, .. } => Some(person),
             Self::Delete { .. }
             | Self::Hold { .. }
             | Self::HoldEnded { .. }
+            | Self::DisputeClosed { .. }
             | Self::Aged { .. }
             | Self::Erase { .. }
             | Self::ContactEnded { .. }
             | Self::ContactStopped { .. }
             | Self::Joined { .. }
             | Self::Child { .. }
-            | Self::Replayed { .. } => false,
+            | Self::Replayed { .. } => None,
         }
     }
 
@@ -550,6 +577,7 @@ impl Act {
             | Self::Child { session, .. }
             | Self::TakenFor { session, .. } => Some(session),
             Self::Erase { .. }
+            | Self::DisputeClosed { .. }
             | Self::Aged { .. }
             | Self::ContactAdded { .. }
             | Self::ContactEnded { .. }
@@ -559,14 +587,14 @@ impl Act {
         }
     }
 
-    /// When it was done, if it says so.
+    /// When it was done, if it says so. That of a contact is not one of these: it is the time of a
+    /// clock that nobody has confirmed.
     pub(crate) const fn time(&self) -> Option<u64> {
         match self {
             Self::No { time, .. }
             | Self::Dispute { time, .. }
+            | Self::DisputeClosed { time, .. }
             | Self::Objection { time, .. }
-            | Self::ContactAdded { time, .. }
-            | Self::ContactEnded { time, .. }
             | Self::Joined { time, .. } => Some(*time),
             _ => None,
         }
@@ -574,7 +602,8 @@ impl Act {
 
     /// Whether it only concerns answers that end, or one call, and so can go when they have. What
     /// is known of a contact counts for a yes of tomorrow too, and an objection to all calls of a
-    /// person for the next one.
+    /// person for the next one. In a very old copy a hold or a dispute can still be open, so what
+    /// ended it stays.
     pub(crate) const fn ages(&self) -> bool {
         matches!(
             self,
@@ -582,7 +611,6 @@ impl Act {
                 | Self::Dispute { .. }
                 | Self::Delete { .. }
                 | Self::Hold { .. }
-                | Self::HoldEnded { .. }
                 | Self::Joined { .. }
                 | Self::Child { .. }
                 | Self::TakenFor { .. }

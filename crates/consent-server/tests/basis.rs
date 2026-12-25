@@ -187,7 +187,7 @@ fn the_journal_has_each_basis_with_a_signature() {
 
 #[test]
 fn an_objection_ends_a_legitimate_interest_and_nothing_else() {
-    let mut server = start("objection");
+    let server = start("objection");
     let call = server.call(None, JANES_NUMBER);
     let filed = server.press(&call, 0, &json!({"record": true})).expect("filed");
     let object = |server: &Server, body: &Value| {
@@ -241,7 +241,22 @@ fn an_objection_ends_a_legitimate_interest_and_nothing_else() {
     server.post("website", "/v1/withdrawals", &body).expect("deleted");
     let answer = server.ask(&call, "call-data");
     assert_eq!((why(&answer), bases(&answer)), (vec!["deleted".to_owned()], vec!["billing"]));
-    server.stop();
+    // Of a call that is gone there is nothing left to object to, and that is no error.
+    let body = json!({"reference": filed["reference"], "call_date": &server.time()[..10]});
+    let answer = object(&server, &body);
+    assert_eq!((&answer["done"], answer.get("objection")), (&json!(true), None), "{answer}");
+}
+
+#[test]
+fn an_objection_counts_while_the_server_is_not_sure_of_itself_and_names_no_basis() {
+    let server = start("objection-clock");
+    let call = server.call(None, JANES_NUMBER);
+    server.advance(-HOUR);
+    let body = json!({"session": call, "party": 0});
+    let answer = server.post("website", "/v1/objections", &body).expect("done");
+    assert!(answer["objection"].is_string() && answer.get("other_basis").is_none(), "{answer}");
+    server.advance(HOUR + DAY);
+    assert_eq!(bases(&server.ask(&call, "call-data")), ["billing"]);
 }
 
 #[test]

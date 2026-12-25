@@ -2,17 +2,19 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! What has to stay, and what is left of a yes after a deletion.
 
-use rusqlite::OptionalExtension as _;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{Outcome, Service, name, number};
 use crate::Error;
 use crate::clock::day_from_text;
 use crate::crypto::{base64url, is_equal};
 use crate::error::Refusal;
-use crate::model::{Act, DAY_MS, HoldWord};
+use crate::model::{Act, DAY_MS, HoldWord, word};
 use crate::store::{Store, receipt_code};
+
+/// The most receipts that one answer has.
+const MAX_RECEIPTS: usize = 100;
 
 /// Somebody who has to keep a conversation, as for a court.
 #[derive(Debug, Deserialize)]
@@ -39,6 +41,12 @@ pub(crate) struct FindReceipts {
     call_date: String,
     reference: Option<String>,
     number: Option<String>,
+}
+
+/// By what a receipt is looked for.
+enum Kind {
+    Reference,
+    Number,
 }
 
 impl Service {
@@ -73,7 +81,7 @@ impl Service {
             });
         }
         let ((), copied) = store.stop(self.clock.now(), &[act], |change| {
-            change.staff_act(&json!({"by": by, "note": note}))
+            change.staff_act(&json!({"by": by, "note": note}), Some(id), None)
         })?;
         Ok(json!({"held": is_on, "second_copy": copied}))
     }
@@ -85,9 +93,11 @@ impl Service {
         let (kind, value) = match (&asked.reference, &asked.number) {
             (Some(reference), None) => {
                 let digits: String = reference.chars().filter(char::is_ascii_digit).collect();
-                ("reference", base64url(&store.keys.search("reference", &[&digits])))
+                (Kind::Reference, base64url(&store.keys.search("reference", &[&digits])))
             }
-            (None, Some(text)) => ("number", super::confirm::search(&store.keys, &number(text)?)),
+            (None, Some(text)) => {
+                (Kind::Number, super::confirm::search(&store.keys, &number(text)?))
+            }
             _ => {
                 let text = "it has call_date, and reference or number";
                 return Err(Refusal::new(400, "bad-request", text));
@@ -101,27 +111,38 @@ impl Service {
             JOIN event e USING (seq) WHERE s.began BETWEEN ?1 AND ?2 ORDER BY t.seq";
         let mut statement = store.db().prepare(sql)?;
         let mut rows = statement.query(days)?;
-        let mut found = Vec::new();
+        let (mut found, mut has_more) = (Vec::new(), false);
         while let Some(row) = rows.next()? {
             let (salt, signed): (Vec<u8>, String) = (row.get(0)?, row.get(1)?);
             let receipt = store
                 .open_record(&signed)
                 .ok_or_else(|| Error::new("a receipt was changed in the database"))?;
             let code = receipt_code(&salt, &value);
-            if is_equal(receipt[kind].as_str().unwrap_or_default().as_bytes(), code.as_bytes()) {
+            let is_it = |one: &Value| {
+                is_equal(one.as_str().unwrap_or_default().as_bytes(), code.as_bytes())
+            };
+            let is_found = match kind {
+                Kind::Number => is_it(&receipt["number"]),
+                Kind::Reference => {
+                    receipt["references"].as_array().is_some_and(|all| all.iter().any(is_it))
+                }
+            };
+            if is_found {
+                if found.len() == MAX_RECEIPTS {
+                    has_more = true;
+                    break;
+                }
                 found.push(json!({"receipt": receipt, "signed": signed}));
             }
         }
-        Ok(json!({"receipts": found}))
+        Ok(json!({"receipts": found, "more": has_more}))
     }
 
-    /// Why a person cannot be erased now, if a conversation of theirs is on hold.
+    /// Why a person cannot be erased now, if a conversation of theirs is on hold or there is an
+    /// open dispute about them.
     pub(super) fn held_for(store: &Store, person: &str) -> Result<(), Refusal> {
-        let sql = "SELECT s.hold FROM session s JOIN party p ON p.session = s.id
-            WHERE p.person = ?1 AND s.hold IS NOT NULL LIMIT 1";
-        let hold: Option<String> =
-            store.db().query_row(sql, [person], |row| row.get(0)).optional()?;
-        let Some(hold) = hold else { return Ok(()) };
+        let Some(hold) = store.hold_of(person)? else { return Ok(()) };
+        let hold = word(&hold);
         let text =
             format!("a conversation of this person is on hold, and nothing is erased: {hold}");
         Err(Refusal::new(409, "held", text))

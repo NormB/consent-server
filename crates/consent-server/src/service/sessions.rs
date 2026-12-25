@@ -188,8 +188,8 @@ impl Service {
             return Err(Refusal::new(400, "too-many", "that are too many parties"));
         }
         let now = self.clock.now();
-        let joined =
-            Act::Joined { session: id.to_owned(), party: place, kind: new.kind, time: now };
+        let (session, time) = (id.to_owned(), store.act_time(now));
+        let joined = Act::Joined { session, party: place, kind: new.kind, time };
         let child = Act::Child { session: id.to_owned(), party: place };
         let acts = if new.child { vec![joined, child] } else { vec![joined] };
         let ((), copied) = store.stop(now, &acts, |change| change.add_party(id, place, new))?;
@@ -319,7 +319,7 @@ impl Service {
             } else {
                 acts.push(Act::No {
                     handle,
-                    time: now,
+                    time: store.act_time(now),
                     about,
                     purpose: word.clone(),
                     recipient: new.recipient.clone(),
