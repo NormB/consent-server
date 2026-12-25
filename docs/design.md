@@ -1,6 +1,6 @@
 # Design of consent-server
 
-State: 23 December 2026. **Version 0.2 is built**: levels 0, 1 and 2, and one recorder. What is
+State: 25 December 2026. **Version 0.3 is built**: levels 0, 1 and 2, and one recorder. What is
 for later is a plan, and says so. This document says how it works and why. The exact
 rules are in [spec.md](spec.md); where the two differ, the specification holds.
 
@@ -509,6 +509,7 @@ something was written, not whether it was true.
 |---|---|
 | **0.1**, built | The server with levels 0 and 2, messages through a program of the operator, withdrawal, dispute and the withdrawal reference, "who relied on it", journal and stop log, and one recorder that really stops |
 | **0.2**, built | Level 1: the check of signed numbers, with the lists of the United States, and an emulation for tests |
+| **0.3**, built | What is made from a recording ends with it; what a text asks for; the end of stored data by age, deletion with a receipt, and holds; what is kept of a call without a yes, and objections |
 | After that | Questions from vcon-server and sipnab; a page where people see and stop their consents; tools for AI agents that may ask and stop; level 3; representatives; a second server |
 
 No dates are promised. Shape: a library without network, files or clock (`consent`), one

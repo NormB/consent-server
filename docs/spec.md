@@ -1,6 +1,6 @@
 # Specification of consent-server, version 1
 
-State: 23 December 2026. **Version 0.2 is built**: each rule names its test. The rules for
+State: 25 December 2026. **Version 0.3 is built**: each rule names its test. The rules for
 signed numbers were tested with an authority of our own, and not yet on a carrier's line. The
 reasons are in [design.md](design.md).
 
