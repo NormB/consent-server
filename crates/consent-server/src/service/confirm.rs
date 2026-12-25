@@ -205,7 +205,8 @@ fn read(text: &str) -> Said {
 }
 
 fn read_items(text: &str) -> Result<(Shown, Proof), Refusal> {
-    Ok(serde_json::from_str(text).map_err(|error| crate::Error::new(error.to_string()))?)
+    Ok(serde_json::from_str(text)
+        .map_err(|error| crate::Error::new(crate::json_error::problem(&error)))?)
 }
 
 /// A question to a contact.

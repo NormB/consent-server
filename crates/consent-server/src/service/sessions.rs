@@ -400,7 +400,7 @@ impl Service {
             let Some(calls) = calls else { continue };
             let calls = crate::crypto::unseal(&store.keys.fields, "calls", &calls)?;
             let calls: Value = serde_json::from_slice(&calls)
-                .map_err(|error| crate::Error::new(error.to_string()))?;
+                .map_err(|error| crate::Error::new(crate::json_error::problem(&error)))?;
             found.push(json!({
                 "session": id,
                 "call_ids": calls,

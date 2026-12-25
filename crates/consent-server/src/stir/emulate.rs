@@ -29,7 +29,7 @@ use super::der::{BITS, IA5, INTEGER, OBJECT_ID, OCTETS, SEQUENCE, UTC_TIME, der,
 use super::trust::{
     ADMINISTRATOR, LIST, LIST_SIGNER, REVOKED, REVOKED_SIGNER, TEST_NAME, certificates,
 };
-use super::{certificate, letter};
+use super::{certificate, letter, of_file};
 use crate::certificate::{MadeCertificates, make_certificate};
 use crate::crypto::{base64url, random};
 use crate::{Error, Tls, files};
@@ -291,9 +291,9 @@ pub fn identity(directory: &Path, token: &TestToken<'_>) -> Result<String, Error
     }
     let who = provider(token.case);
     let url = format!("{}/{who}.pem", files::read(&directory.join("url"))?.trim());
-    let key = files::read_private(&directory.join(format!("{who}-key.pem")))?;
-    let key = PrivateKeyDer::from_pem_slice(key.as_bytes())
-        .map_err(|error| Error::new(error.to_string()))?;
+    let path = directory.join(format!("{who}-key.pem"));
+    let key = PrivateKeyDer::from_pem_slice(files::read_private(&path)?.as_bytes())
+        .map_err(|error| of_file(&path)(files::pem_error(&error)))?;
     let mut iat = OffsetDateTime::now_utc().unix_timestamp();
     if token.case == TestCase::Expired {
         iat -= 3600;

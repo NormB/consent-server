@@ -15,7 +15,7 @@ use crate::crypto::{
 use crate::error::Refusal;
 use crate::model::{About, Act, AnswerWord, Body, PromptWord, Proof, Refused, from_word, word};
 use crate::stop_log::{self, Line, Mark, StopLog};
-use crate::{Error, files};
+use crate::{Error, files, json_error};
 
 const DATABASE: &str = "consent.sqlite";
 const STORE_KEY: &str = "store-key";
@@ -913,7 +913,7 @@ fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal>
     while let Some(row) = rows.next()? {
         let link: String = row.get(6)?;
         let mut link: Vec<Proof> =
-            serde_json::from_str(&link).map_err(|error| Error::new(error.to_string()))?;
+            serde_json::from_str(&link).map_err(|error| Error::new(json_error::problem(&error)))?;
         if row.get(7)? && !is_test {
             link.clear();
         }

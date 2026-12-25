@@ -20,6 +20,20 @@ where to read more.
   - Effect: `parties` is named beside the first sentence, with both of its values.
   - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
 
+## [consent-server 0.2.1] - 2026-12-25
+
+### Changed
+
+- **`consent-server`: messages name the file or option and the kind of fault.**
+  - Effect: A PEM file that cannot be read is named. Rules, tokens and JSON have the line of the fault.
+
+## [consent-client 0.2.1] - 2026-12-25
+
+### Changed
+
+- **`consent-client`: messages name the option and the kind of fault.**
+  - Effect: A wrong value has the name of its option, and a wrong address is named as the address of the server.
+
 ## [consent-server 0.2.0] - 2026-12-23
 
 ### Added

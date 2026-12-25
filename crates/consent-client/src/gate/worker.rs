@@ -176,7 +176,7 @@ impl Worker {
         let path = format!("/v1/recordings?recorder={}", self.options.recorder);
         let mut answer = self.client.request("GET", &path, &Value::Null)?;
         serde_json::from_value(answer["recordings"].take())
-            .map_err(|error| Error::NoAnswer(error.to_string()))
+            .map_err(|_| Error::NoAnswer("the list of recordings is not good".to_owned()))
     }
 
     fn look_at(&self, recordings: &[Recording]) {

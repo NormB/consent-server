@@ -23,11 +23,11 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Semaphore, watch};
 use tokio_rustls::TlsAcceptor;
 
-use crate::Error;
 use crate::error::Refusal;
 use crate::service::{Outcome, Service};
 use crate::tls::{Tls, has_ml_kem};
 use crate::tokens::{Caller, Right};
+use crate::{Error, json_error};
 
 /// The most connections at a time. Others wait.
 const MAX_CONNECTIONS: u32 = 1024;
@@ -346,7 +346,7 @@ impl Asked<'_> {
     /// The body. A name that is not known is refused, so nobody can state a level.
     fn read<T: DeserializeOwned>(&self) -> Result<T, Refusal> {
         serde_json::from_slice(self.body)
-            .map_err(|error| Refusal::new(400, "bad-request", error.to_string()))
+            .map_err(|error| Refusal::new(400, "bad-request", json_error::problem(&error)))
     }
 
     fn parameter(&self, name: &str) -> Option<&str> {

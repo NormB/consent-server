@@ -13,6 +13,7 @@ mod crypto;
 mod error;
 mod files;
 mod http;
+mod json_error;
 mod messages;
 mod model;
 mod rules_file;

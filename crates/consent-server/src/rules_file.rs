@@ -93,7 +93,7 @@ impl RulesFile {
     }
 
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
-        let file: File = toml::from_str(text).map_err(|error| error.to_string())?;
+        let file: File = toml::from_str(text).map_err(|error| files::toml_error(text, &error))?;
         let (mut purposes, mut texts) = (BTreeMap::new(), BTreeMap::new());
         for (name, entry) in file.purpose {
             let purpose: Purpose = name.parse().map_err(|error| format!("{name:?}: {error}"))?;
@@ -199,7 +199,7 @@ mod tests {
             ("version = 1\nfail_open = true", "fail_open"),
             ("version = 1\n[purpose.x]\nabout = 'person'\nlevle = 0", "levle"),
             ("version = 1\n[purpose.x]\nlevel = 0", "about"),
-            ("version = 1\n[purpose.x]\nabout = 'voice'", "voice"),
+            ("version = 1\n[purpose.x]\nabout = 'voice'", "participant"),
             ("version = 1\n[purpose.x]\nabout = 'person'\nlevel = 4", "no level 4"),
             ("version = 1\n[purpose.x]\nabout = 'person'\nlevel = 3", "only the levels 0, 1 and 2"),
             ("version = 1\n[purpose.x]\nabout = 'person'\nlevel = 1", "allow_weak"),
