@@ -24,7 +24,22 @@ struct File {
     recipient: BTreeMap<String, RecipientEntry>,
     #[serde(default)]
     prompt: Vec<PromptEntry>,
+    #[serde(default)]
+    keep: Keep,
 }
+
+/// How many days something stays when it is needed no more. Without a number it stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Keep {
+    /// Call-IDs and the codes of numbers, after the call.
+    pub(crate) call_days: Option<u64>,
+    /// Everything about a call, after its last yes or no has ended.
+    pub(crate) record_days: Option<u64>,
+}
+
+/// The longest time in `[keep]`: ten years.
+const MAX_KEEP: u64 = 3650;
 
 /// A text that is played or read to somebody, and what it asks for.
 #[derive(Deserialize)]
@@ -78,6 +93,7 @@ pub struct RulesFile {
     recipients: BTreeMap<String, String>,
     /// For each text, by its id and version, the purposes that it names.
     prompts: BTreeMap<(String, u32), BTreeSet<Purpose>>,
+    pub(crate) keep: Keep,
     /// Of the file, to see whether it was changed.
     pub(crate) hash: Hash,
 }
@@ -166,6 +182,12 @@ impl RulesFile {
             let name = shown(&word, entry.name)?;
             recipients.insert(word, name);
         }
+        let Keep { call_days, record_days } = file.keep;
+        for (name, days) in [("call_days", call_days), ("record_days", record_days)] {
+            if days.is_some_and(|days| !(1..=MAX_KEEP).contains(&days)) {
+                return Err(format!("keep: {name} is 1 to {MAX_KEEP}"));
+            }
+        }
         let mut prompts = BTreeMap::new();
         for PromptEntry { id, version, purposes: named } in file.prompt {
             let id = shown("prompt", id)?;
@@ -192,6 +214,7 @@ impl RulesFile {
             texts,
             recipients,
             prompts,
+            keep: file.keep,
             hash: hash(&[text.as_bytes()]),
         })
     }
@@ -218,7 +241,23 @@ impl RulesFile {
                  sends, whatever the text asked for",
             );
         }
+        if self.keep.call_days.is_none() {
+            gaps.push(
+                "the rules have no call_days in [keep]: Call-IDs and the codes of numbers stay for \
+                 ever",
+            );
+        }
+        if self.keep.record_days.is_none() {
+            gaps.push("the rules have no record_days in [keep]: what was agreed to stays for ever");
+        }
         gaps
+    }
+
+    /// How many days Call-IDs and the codes of numbers stay after the call, and everything about
+    /// it after its last yes or no has ended. `None`: they stay.
+    #[must_use]
+    pub const fn keep_days(&self) -> (Option<u64>, Option<u64>) {
+        (self.keep.call_days, self.keep.record_days)
     }
 
     /// Whether a yes to this text can be one to this purpose.
@@ -315,6 +354,9 @@ mod tests {
             ("version = 1\n[[prompt]]\nid = 'a'\npurposes = ['x']", "version"),
             ("version = 1\n[[prompt]]\nid = 'a'\nversion = 1\npurposes = []", "no purpose"),
             ("version = 1\n[[prompt]]\nid = 'a'\nversion = 1\npurposes = ['x']", "\"x\""),
+            ("version = 1\n[keep]\ncall_days = 0", "call_days"),
+            ("version = 1\n[keep]\nrecord_days = 3651", "record_days"),
+            ("version = 1\n[keep]\ndays = 1", "days"),
             (
                 "version = 1\n[purpose.x]\nabout = 'person'\n\
                  [[prompt]]\nid = 'a'\nversion = 1\npurposes = ['x']\n\

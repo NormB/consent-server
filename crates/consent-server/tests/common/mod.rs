@@ -177,6 +177,8 @@ pub struct Server {
     pub url: String,
     pub phones: Phones,
     offset: Arc<AtomicI64>,
+    /// How often it makes a checkpoint, from its next start on.
+    pub checkpoints: Duration,
     /// How signed numbers are checked.
     pub stir: Option<Stir>,
     clients: BTreeMap<&'static str, Client>,
@@ -204,6 +206,7 @@ impl Server {
             url: String::new(),
             phones: Phones::default(),
             offset,
+            checkpoints: Duration::from_secs(600),
             stir,
             clients: BTreeMap::new(),
             running: None,
@@ -225,7 +228,7 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         self.url = format!("https://localhost:{}", listener.local_addr().expect("a port").port());
         let (stop, stopped) = watch::channel(());
-        let options = Options::https(tls()).until(stopped);
+        let options = Options::https(tls()).checkpoints_every(self.checkpoints).until(stopped);
         let thread = std::thread::spawn(move || serve(service, listener, options));
         self.running = Some((stop, thread));
         self.clients = self

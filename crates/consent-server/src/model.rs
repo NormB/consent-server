@@ -93,6 +93,19 @@ impl From<AttestationWord> for Attestation {
     }
 }
 
+/// Why the data of a conversation has to stay. Whoever asks for its deletion gets this word, so
+/// it is never a text that somebody wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum HoldWord {
+    LegalHold,
+    Dispute,
+    Billing,
+}
+
+/// The longest time for any yes, in days.
+pub(crate) const MAX_DAYS: u64 = 365;
+
 /// What the file of a person said about a contact when it was used. The exact times would
 /// say when the contact was filed, so a record has only what the level asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,9 +409,26 @@ pub(crate) enum Act {
         #[serde(default)]
         lines: Vec<(String, usize)>,
     },
-    /// Whoever keeps the recordings of this conversation has to delete them.
+    /// Whoever keeps the recordings of this conversation has to delete them, and its data here
+    /// goes too, unless something keeps it.
     Delete {
         session: String,
+        /// The numbers of the acts about it, which are blank now.
+        #[serde(default)]
+        blanks: Vec<u64>,
+    },
+    /// Nothing about this conversation is removed, for this reason.
+    Hold {
+        session: String,
+        reason: HoldWord,
+    },
+    HoldEnded {
+        session: String,
+    },
+    /// These acts are older than any yes that a copy of the database from before them can have,
+    /// and are blank now.
+    Aged {
+        blanks: Vec<u64>,
     },
     /// `person` is a code over the id: this act stays when the person is gone.
     Erase {
@@ -458,12 +488,74 @@ impl Act {
             | Self::NoStaff { person }
             | Self::TakenFor { person, .. } => person == id,
             Self::Delete { .. }
+            | Self::Hold { .. }
+            | Self::HoldEnded { .. }
+            | Self::Aged { .. }
             | Self::Erase { .. }
             | Self::ContactEnded { .. }
             | Self::ContactStopped { .. }
             | Self::Joined { .. }
             | Self::Child { .. }
             | Self::Replayed { .. } => false,
+        }
+    }
+
+    /// The conversation that it is about, if it is one.
+    pub(crate) fn session(&self) -> Option<&str> {
+        match self {
+            Self::No { about, .. } => about.session(),
+            Self::Dispute { session, .. } => session.as_deref(),
+            Self::Delete { session, .. }
+            | Self::Hold { session, .. }
+            | Self::HoldEnded { session }
+            | Self::Joined { session, .. }
+            | Self::Child { session, .. }
+            | Self::TakenFor { session, .. } => Some(session),
+            Self::Erase { .. }
+            | Self::Aged { .. }
+            | Self::ContactAdded { .. }
+            | Self::ContactEnded { .. }
+            | Self::ContactStopped { .. }
+            | Self::NoStaff { .. }
+            | Self::Replayed { .. } => None,
+        }
+    }
+
+    /// When it was done, if it says so.
+    pub(crate) const fn time(&self) -> Option<u64> {
+        match self {
+            Self::No { time, .. }
+            | Self::Dispute { time, .. }
+            | Self::ContactAdded { time, .. }
+            | Self::ContactEnded { time, .. }
+            | Self::Joined { time, .. } => Some(*time),
+            _ => None,
+        }
+    }
+
+    /// Whether it only concerns answers that end, and so can go when they have. What is known of
+    /// a contact counts for a yes of tomorrow too.
+    pub(crate) const fn ages(&self) -> bool {
+        matches!(
+            self,
+            Self::No { .. }
+                | Self::Dispute { .. }
+                | Self::Delete { .. }
+                | Self::Hold { .. }
+                | Self::HoldEnded { .. }
+                | Self::Joined { .. }
+                | Self::Child { .. }
+                | Self::TakenFor { .. }
+        )
+    }
+
+    /// The acts that it says are blank.
+    pub(crate) fn blanks(&self) -> &[u64] {
+        match self {
+            Self::Delete { blanks, .. } | Self::Erase { blanks, .. } | Self::Aged { blanks } => {
+                blanks
+            }
+            _ => &[],
         }
     }
 }

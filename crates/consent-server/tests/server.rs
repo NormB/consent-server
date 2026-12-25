@@ -390,7 +390,11 @@ fn a_reference_stops_its_conversation_and_no_other() {
     // As people read it out.
     let spoken = format!("{} {} {}", &mine[..4], &mine[4..7], &mine[7..]);
     let done = withdraw(&spoken, today).expect("done");
-    assert_eq!(done, json!({"done": true, "reached": "conversation", "second_copy": true}));
+    let expected = json!({
+        "done": true, "reached": "conversation", "second_copy": true,
+        "own_data": {"state": "later", "why": "not-over"},
+    });
+    assert_eq!(done, expected);
     assert_eq!(server.why(&one, "record"), ["deleted"]);
     let agreed = json!({"purpose": "record"});
     let path = format!("/v1/sessions/{one}/agreed");
@@ -1062,6 +1066,239 @@ fn an_erasure_brings_no_withdrawn_yes_back() {
     check(&server);
     server.restart(|files| files.restore(&backup));
     check(&server);
+}
+
+/// A call of John that is over, with a yes of the line and one of his own. Returns its name, the
+/// reference and the handle of the first yes.
+fn finished_call(server: &Server) -> (String, String, String) {
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    let answer = server.press(&call, 0, &yes()).expect("filed");
+    server.john_confirms(&call, &share());
+    server.post("switchboard", &format!("/v1/sessions/{call}/end"), &json!({})).expect("over");
+    let word = |value: &Value| value.as_str().expect("a word").to_owned();
+    (call, word(&answer["reference"]), word(&answer["records"][0]["handle"]))
+}
+
+fn delete(server: &Server, reference: &str) -> Value {
+    let body = json!({"reference": reference, "call_date": &server.time()[..10], "delete": true});
+    server.post("website", "/v1/withdrawals", &body).expect("done")
+}
+
+/// Whether this text is anywhere in the database.
+fn is_stored(server: &Server, text: &str) -> bool {
+    let read = |name: &str| std::fs::read(server.files.place.join("data").join(name));
+    let mut database = read("consent.sqlite").expect("the database");
+    database.extend(read("consent.sqlite-wal").unwrap_or_default());
+    database.windows(text.len()).any(|bytes| bytes == text.as_bytes())
+}
+
+/// How many acts of the stop log have their text, and how many are blank.
+fn acts(server: &Server) -> (usize, usize) {
+    let path = server.files.place.join("stop-log").join("stops.log");
+    let text = std::fs::read_to_string(path).expect("the stop log");
+    let blank = text.lines().filter(|line| line.split(' ').nth(1) == Some("-")).count();
+    (text.lines().count() - blank, blank)
+}
+
+fn receipts(server: &Server, kind: &str, value: &str) -> Vec<Value> {
+    let body = json!({"call_date": &server.time()[..10], kind: value});
+    let found = server.post("staff", "/v1/receipts", &body).expect("an answer");
+    found["receipts"].as_array().expect("a list").clone()
+}
+
+#[test]
+fn a_deletion_removes_the_call_and_leaves_a_receipt() {
+    let mut server = Server::start("delete");
+    server.john_is_known();
+    let (other, ..) = finished_call(&server);
+    server.advance(HOUR);
+    let (call, reference, handle) = finished_call(&server);
+    let day = server.time()[..10].to_owned();
+    let decision = server.ask(&call, "record")["decision"].as_str().expect("a yes").to_owned();
+    let stop = json!({"session": call, "party": 0, "purpose": "train"});
+    server.post("website", "/v1/withdrawals", &stop).expect("done");
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    assert!(is_stored(&server, &handle));
+    assert_eq!(receipts(&server, "reference", &reference), Vec::<Value>::new());
+
+    let (_, blank) = acts(&server);
+    let removed = json!({
+        "done": true, "second_copy": true, "reached": "conversation",
+        "own_data": {"state": "removed"},
+    });
+    assert_eq!(delete(&server, &reference), removed);
+    assert!(acts(&server).1 > blank, "what was withdrawn in this call is in no act any more");
+    let check = |server: &Server| {
+        for (purpose, recipient) in [("record", None), ("share", Some("acme"))] {
+            assert_eq!(why(&server.ask_for(&call, purpose, recipient)), ["deleted"]);
+        }
+        assert!(!is_stored(server, &handle), "the record is gone");
+        // Whoever holds a yes hears of it, and so does whoever recorded.
+        let renew = format!("/v1/decisions/{decision}/renew");
+        let renewed = server.post("recorder", &renew, &json!({})).expect("an answer");
+        assert_eq!(why(&renewed), ["deleted"]);
+        let agreed = format!("/v1/sessions/{call}/agreed");
+        let agreed = server.post("recorder", &agreed, &json!({"purpose": "record"}));
+        assert_eq!(agreed.expect("an answer")["state"], "deleted");
+        assert!(server.is_yes(&other, "record"), "another call is as it was");
+
+        // John says that he never agreed, and brings the reference or his number.
+        let by_reference = receipts(server, "reference", &reference);
+        let texts: Vec<_> = by_reference.iter().map(|one| &one["receipt"]["purpose"]).collect();
+        assert_eq!(texts, ["record", "share"]);
+        let first = &by_reference[0]["receipt"];
+        assert_eq!(first["prompt"], json!({"id": "record-en", "version": 3, "language": "en"}));
+        assert_eq!((&first["day"], &first["answer"]), (&json!(day), &json!("given")));
+        assert_eq!(receipts(server, "number", JOHNS_NUMBER), by_reference);
+        assert_eq!(receipts(server, "number", JANES_NUMBER), Vec::<Value>::new());
+        for text in [JOHN, JOHNS_NUMBER, &call, &handle, &reference] {
+            assert!(!first.to_string().contains(text), "{text}");
+        }
+        // Asked again, it is done.
+        assert_eq!(delete(server, &reference), removed);
+        let hold = json!({"by": "A. Clerk", "reason": "legal-hold"});
+        let late = server.post("staff", &format!("/v1/sessions/{call}/hold"), &hold);
+        assert_eq!(late, Err((409, "removed".to_owned())));
+    };
+    check(&server);
+    server.restart(|files| files.restore(&backup));
+    check(&server);
+    server.stop();
+    let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
+    verify(&data, Some(&stop_log), None).expect("a good journal");
+}
+
+#[test]
+fn a_deletion_during_a_call_is_done_after_its_end() {
+    let mut server = Server::start("delete-later");
+    server.checkpoints = std::time::Duration::from_millis(20);
+    server.restart(|_| ());
+    let call = server.call(None, JANES_NUMBER);
+    let reference = server.press(&call, 0, &yes()).expect("filed")["reference"].clone();
+    let reference = reference.as_str().expect("a reference");
+    let later = json!({"state": "later", "why": "not-over"});
+    assert_eq!(delete(&server, reference)["own_data"], later);
+    assert_eq!(server.why(&call, "record"), ["deleted"]);
+    server.post("switchboard", &format!("/v1/sessions/{call}/end"), &json!({})).expect("over");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while receipts(&server, "reference", reference).is_empty() {
+        assert!(std::time::Instant::now() < end, "no checkpoint did it");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(delete(&server, reference)["own_data"], json!({"state": "removed"}));
+}
+
+#[test]
+fn a_hold_goes_before_a_deletion_and_says_why() {
+    let mut server = Server::start("hold");
+    server.john_is_known();
+    let (call, reference, handle) = finished_call(&server);
+    let path = format!("/v1/sessions/{call}/hold");
+    let hold = json!({"by": "A. Clerk", "reason": "legal-hold", "note": "case 17"});
+    let end = json!({"by": "A. Clerk", "note": "case 17 is over"});
+    let text = json!({"by": "A. Clerk", "reason": "case 17"});
+    assert_eq!(server.post("staff", &path, &text), Err((400, "bad-request".to_owned())));
+    assert_eq!(server.post("website", &path, &hold), Err((403, "no-right".to_owned())));
+    let on = server.post("staff", &path, &hold).expect("on hold");
+    assert_eq!(on, json!({"held": true, "second_copy": true}));
+    assert!(server.is_yes(&call, "record"), "a hold changes no answer");
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+
+    let kept = json!({"state": "held", "why": "legal-hold"});
+    assert_eq!(delete(&server, &reference)["own_data"], kept);
+    let person = format!("/v1/people/{JOHN}");
+    for restore in [false, true] {
+        server.restart(|files| {
+            if restore {
+                files.restore(&backup);
+            }
+        });
+        assert_eq!(server.why(&call, "record"), ["deleted"]);
+        assert!(is_stored(&server, &handle), "it stays");
+        let erased = server.send("customers", "DELETE", &person, &Value::Null);
+        assert_eq!(erased, Err((409, "held".to_owned())));
+    }
+
+    // A dispute that is open needs it too.
+    let dispute = json!({"session": call, "party": 0, "about": call});
+    let opened = server.post("website", "/v1/disputes", &dispute).expect("a dispute");
+    server.post("staff", &format!("{path}/end"), &end).expect("over");
+    server.restart(|_| ());
+    assert!(is_stored(&server, &handle));
+    let kept = json!({"state": "held", "why": "dispute"});
+    assert_eq!(delete(&server, &reference)["own_data"], kept);
+    let close = format!("/v1/disputes/{}/close", opened["dispute"].as_str().expect("a name"));
+    let looked = json!({"by": "A. Clerk", "reason": "it was him", "outcome": "same-person"});
+    server.post("staff", &close, &looked).expect("closed");
+    server.restart(|_| ());
+    assert!(!is_stored(&server, &handle), "what waited is done");
+    assert_eq!(server.why(&call, "record"), ["deleted"]);
+    assert_eq!(receipts(&server, "reference", &reference).len(), 2);
+}
+
+#[test]
+fn what_is_too_old_ends_and_no_yes_comes_back() {
+    let rules = format!("{RULES}[keep]\ncall_days = 7\nrecord_days = 20\n");
+    let mut server = Server::with_rules("age", &rules);
+    server.john_is_known();
+    let (call, reference, handle) = finished_call(&server);
+    let (kept, _, kept_handle) = finished_call(&server);
+    let hold = json!({"by": "A. Clerk", "reason": "legal-hold"});
+    server.post("staff", &format!("/v1/sessions/{kept}/hold"), &hold).expect("on hold");
+    let deleted = finished_call(&server);
+    delete(&server, &deleted.1);
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    let link = json!({"party": 0, "link": true});
+    // A person gets three messages in an hour.
+    server.advance(2 * HOUR);
+    server.confirm(&call, &link).expect("a code");
+
+    // The codes of the numbers go first, and the yes of the line still counts.
+    server.advance(8 * DAY);
+    server.restart(|_| ());
+    assert!(server.is_yes(&call, "record"));
+    assert_eq!(server.confirm(&call, &link), Err((409, "too-old".to_owned())));
+    server.confirm(&kept, &link).expect("nothing ends that is on hold");
+    let stop = json!({"session": call, "party": 0});
+    server.post("website", "/v1/withdrawals", &stop).expect("done");
+    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+
+    // John's yes for the call lives a year, and all of it 20 days more.
+    server.advance(370 * DAY);
+    server.restart(|_| ());
+    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+    assert!(is_stored(&server, &handle));
+    let (_, blank) = acts(&server);
+    server.advance(20 * DAY);
+    server.restart(|_| ());
+    let gone = |server: &Server, call: &str| {
+        let ask = json!({"purpose": "record", "session": call, "used_by": "x"});
+        server.post("recorder", "/v1/decisions", &ask) == Err((404, "unknown-session".to_owned()))
+    };
+    assert!(gone(&server, &call) && gone(&server, &deleted.0));
+    assert!(!is_stored(&server, &handle) && !is_stored(&server, &call));
+    assert!(is_stored(&server, &kept_handle), "it is on hold");
+    let body = json!({"call_date": "2020-01-01", "reference": reference});
+    assert_eq!(
+        server.post("staff", "/v1/receipts", &body).expect("an answer")["receipts"],
+        json!([])
+    );
+    assert!(acts(&server).1 > blank, "no act has it any more");
+
+    // The old copy has all of it again, and no act that says "withdrawn".
+    server.restart(|files| files.restore(&backup));
+    assert!(gone(&server, &call) && gone(&server, &deleted.0));
+    assert!(!is_stored(&server, &handle));
+    assert!(!server.is_yes(&kept, "record"));
+    server.stop();
+    let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
+    verify(&data, Some(&stop_log), None).expect("a good journal");
 }
 
 fn signed_records(server: &Server) -> usize {

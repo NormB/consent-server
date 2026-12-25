@@ -437,6 +437,13 @@ fn check_rules(file: &std::path::Path) -> Outcome {
         let purposes: Vec<_> = purposes.map(ToString::to_string).collect();
         println!("text {id}, version {version}: {}", purposes.join(", "));
     }
+    let (calls, records) = file.keep_days();
+    if let Some(days) = calls {
+        println!("Call-IDs and codes of numbers end {days} days after the call");
+    }
+    if let Some(days) = records {
+        println!("all else ends {days} days after the last yes or no of a call has ended");
+    }
     warn_of_weak(file.rules());
     warn_of_gaps(file.gaps());
     Ok(())

@@ -4,6 +4,7 @@
 
 mod answers;
 mod confirm;
+mod keep;
 mod number;
 mod people;
 mod sessions;
@@ -94,6 +95,12 @@ impl Service {
         let tokens = Tokens::read(&places.tokens)?;
         let mut store = Store::open(&places.data, &places.stop_log, clock.now(), is_test)?;
         store.set_rules(clock.now(), rules.rules.version(), &rules.hash)?;
+        // After a restore this is there again, before anybody can ask.
+        if store.ready(clock.now()).is_ok() {
+            store
+                .sweep(clock.now(), rules.keep)
+                .map_err(|refusal| Error::new(format!("what is too old: {}", refusal.detail)))?;
+        }
         Ok(Self {
             store: Mutex::new(store),
             settings: RwLock::new(Arc::new(Settings { rules, tokens })),
@@ -169,14 +176,21 @@ impl Service {
         Ok(())
     }
 
-    /// Adds a random entry to the journal and signs how far it is.
+    /// Removes what is older than the rules say, does the deletions that had to wait, adds a
+    /// random entry to the journal and signs how far it is.
     ///
     /// # Errors
     ///
     /// If it cannot be written, or while the server is [`closed`](Self::closed).
     pub fn checkpoint(&self) -> Result<(), Error> {
-        let done = self.store().checkpoint(self.clock.now());
-        done.map_err(|refusal| Error::new(format!("no checkpoint: {}", refusal.detail)))
+        let mut store = self.store();
+        let now = self.clock.now();
+        store
+            .checkpoint(now)
+            .map_err(|refusal| Error::new(format!("no checkpoint: {}", refusal.detail)))?;
+        store
+            .sweep(now, self.settings().rules.keep)
+            .map_err(|refusal| Error::new(format!("what is too old: {}", refusal.detail)))
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -241,6 +255,15 @@ fn name(what: &str, text: &str, max: usize) -> Result<(), Refusal> {
 fn party(session: &Session, place: usize) -> Result<&crate::store::Party, Refusal> {
     let found = session.parties.get(place);
     found.ok_or_else(|| Refusal::new(404, "unknown-party", "the session has no such party"))
+}
+
+/// Nobody can say any more from which number this call came, so nothing new is confirmed for it.
+fn too_old(session: &Session) -> Result<(), Refusal> {
+    if session.aged {
+        let text = "this call is too long ago: the codes of its numbers were removed";
+        return Err(Refusal::new(409, "too-old", text));
+    }
+    Ok(())
 }
 
 /// A telephone number as E.164 has it, without the marks that people put in it.

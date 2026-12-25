@@ -14,7 +14,7 @@ use crate::clock::from_text;
 use crate::crypto::{random_below, random_name, seal};
 use crate::error::Refusal;
 use crate::model::{
-    About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, PromptWord, Proof, word,
+    About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, MAX_DAYS, PromptWord, Proof, word,
 };
 use crate::store::{Change, Filed, Filing, is_yes, person_key};
 
@@ -24,9 +24,8 @@ const MAX_PARTIES: usize = 64;
 /// Evidence that was seen so long before or after it came is late, in milliseconds.
 const LATE_MS: u64 = 10_000;
 
-/// How long the yes of a line lasts, in days, and the longest time for any yes.
+/// How long the yes of a line lasts, in days.
 const LINE_DAYS: u64 = 90;
-const MAX_DAYS: u64 = 365;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,6 +179,10 @@ impl Service {
     pub(crate) fn join(&self, id: &str, new: &NewParty) -> Outcome {
         let mut store = self.store();
         let session = store.session(id)?;
+        if session.removed {
+            let text = "the data of this conversation was removed";
+            return Err(Refusal::new(409, "removed", text));
+        }
         let place = session.parties.len();
         if place >= MAX_PARTIES {
             return Err(Refusal::new(400, "too-many", "that are too many parties"));

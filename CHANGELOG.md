@@ -33,6 +33,19 @@ where to read more.
   - Do: Add a `[[prompt]]` with `id`, `version` and `purposes` for each text. Without any, each start warns.
   - Limit: The server cannot hear the text. It relies on your list.
   - Docs: [Which text asks for what](crates/consent-server/README.md#which-text-asks-for-what)
+- **`consent-server`: what is stored can end by age.**
+  - Was: Nothing ended by age.
+  - Effect: `[keep]` has `call_days` for Call-IDs and codes of numbers, and `record_days` for all else about a call.
+  - Do: Choose both. Without them everything stays, and each start warns.
+  - Limit: A person's file ends with an erasure, and not by age. Backups are yours to remove.
+  - Docs: [How long it is kept](crates/consent-server/README.md#how-long-it-is-kept)
+- **`consent-server`: a hold keeps a conversation, also from a deletion.**
+  - Effect: `POST /v1/sessions/ID/hold` goes before a deletion, age and an erasure. Whoever asks gets one of three words as the reason.
+  - Limit: It holds only what this server has. A store of recordings has holds of its own.
+  - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
+- **`consent-server`: after a deletion a signed receipt can still answer for a yes.**
+  - Effect: It has the text, its version, the day and salted codes. `POST /v1/receipts` finds it by reference or number.
+  - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
 
 ### Changed
 
@@ -58,6 +71,11 @@ where to read more.
   - Was: It had the start of the call from which it counts, and the age of the contact in seconds.
   - Effect: It says only "at least 7 days" and "within a year". The start is in the database alone, covered by a code.
   - Limit: Records that were signed before keep what they have, and count as before. An older version cannot open the database.
+- **`consent-server`: a deletion removes the data of the call here too.**
+  - Was: It marked the call, so that every answer was no and a recorder deleted its files.
+  - Effect: Call-IDs, codes, answers and signed records of the call go, in the stop log too. `own_data` says whether it is done.
+  - Do: Back up before the first start: it also does the deletions that were asked for before.
+  - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
 
 ## [consent-server 0.2.1] - 2026-12-25
 

@@ -14,6 +14,7 @@ use crate::crypto::{
 };
 use crate::error::Refusal;
 use crate::model::{About, Act, AnswerWord, Body, PromptWord, Proof, Refused, from_word, word};
+use crate::rules_file::Keep;
 use crate::stop_log::{self, Line, Mark, StopLog};
 use crate::{Error, files, json_error};
 
@@ -21,6 +22,10 @@ const DATABASE: &str = "consent.sqlite";
 const STORE_KEY: &str = "store-key";
 const SIGNING_KEY: &str = "signing-key.pem";
 const PUBLIC_KEY_FILE: &str = "signing-public-key.pem";
+
+mod keep;
+
+pub(crate) use keep::{REMEMBERED_MS, receipt_code};
 
 /// Marks a file as one of this program: "cons".
 const APPLICATION_ID: i32 = 0x636f_6e73;
@@ -129,6 +134,29 @@ const FORMAT_3: &str = "
     -- From when on a record counts for all conversations of a person. The signed text does not
     -- have it, and the code of its subject covers it. NULL for one of 0.2, whose text has it.
     ALTER TABLE record ADD COLUMN since INTEGER;
+    -- Why it has to stay, and the entry of the journal that says since when.
+    ALTER TABLE session ADD COLUMN hold TEXT;
+    ALTER TABLE session ADD COLUMN hold_seq INTEGER;
+    -- Its Call-IDs and the codes of its numbers were removed.
+    ALTER TABLE session ADD COLUMN aged INTEGER NOT NULL DEFAULT 0;
+    -- All of its data was removed.
+    ALTER TABLE session ADD COLUMN removed INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX session_deleted ON session (id) WHERE deleted AND NOT removed;
+    CREATE INDEX record_origin ON record (origin);
+    CREATE INDEX decision_session ON decision (session);
+    CREATE INDEX asked_session ON asked (session);
+    CREATE INDEX dispute_session ON dispute (session);
+    CREATE INDEX token_session ON token (session);
+    CREATE INDEX reference_session ON reference (session);
+    -- What is left of a yes after a deletion. The entry of the journal has codes with this salt.
+    CREATE TABLE receipt (
+        seq INTEGER PRIMARY KEY, session TEXT NOT NULL, party INTEGER NOT NULL, salt BLOB NOT NULL,
+        ends INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX receipt_session ON receipt (session);
+    -- To find the entries of a decision and of a dispute, which name records.
+    CREATE INDEX event_about ON event (coalesce(body ->> '$.decision', body ->> '$.dispute'))
+        WHERE coalesce(body ->> '$.decision', body ->> '$.dispute') IS NOT NULL;
 ";
 
 /// Where the journal is.
@@ -177,6 +205,8 @@ pub(crate) struct Store {
     failed: bool,
     /// It runs with an emulation of signed numbers.
     is_test: bool,
+    /// The day on which all that was too old was last removed, and under which rules.
+    swept: Option<(u64, Keep)>,
     _lock: File,
 }
 
@@ -283,6 +313,10 @@ pub(crate) struct Session {
     pub(crate) began: u64,
     pub(crate) ended: Option<u64>,
     pub(crate) deleted: bool,
+    /// Its Call-IDs and the codes of its numbers were removed.
+    pub(crate) aged: bool,
+    /// All of its data was removed.
+    pub(crate) removed: bool,
     pub(crate) parties: Vec<Party>,
 }
 
@@ -349,7 +383,7 @@ fn read_act(keys: &StoreKeys, line: &Line) -> Result<Option<Act>, Error> {
     act.map(Some).map_err(|_| Error::new("an act of the stop log cannot be read"))
 }
 
-/// Whether an erasure says of each blank line that it blanked it. Without that somebody
+/// Whether another act says of each blank line that it blanked it. Without that somebody
 /// else could take a withdrawal out of the file, and the chain would still hold.
 fn blanks_are_listed(keys: &StoreKeys, lines: &[Line]) -> Result<bool, Error> {
     let mut blank: Vec<_> =
@@ -358,8 +392,8 @@ fn blanks_are_listed(keys: &StoreKeys, lines: &[Line]) -> Result<bool, Error> {
         return Ok(true);
     }
     for line in lines {
-        if let Some(Act::Erase { blanks, .. }) = read_act(keys, line)? {
-            blank.retain(|number| !blanks.contains(number));
+        if let Some(act) = read_act(keys, line)? {
+            blank.retain(|number| !act.blanks().contains(number));
         }
     }
     Ok(blank.is_empty())
@@ -379,7 +413,7 @@ fn examine(
     };
     let unclear = |why: &str| Ok(Finding::Unclear(why.to_owned()));
     if !blanks_are_listed(keys, &found.lines)? {
-        return unclear("an act was taken out of the stop log, and no erasure did it");
+        return unclear("an act was taken out of the stop log, and no erasure or deletion did it");
     }
     let mut restored = false;
     let mut marks = vec![(found.mark, None)];
@@ -498,6 +532,7 @@ impl Store {
             closed: None,
             failed: false,
             is_test,
+            swept: None,
             _lock: lock,
         };
         let compared = match found {
@@ -514,7 +549,11 @@ impl Store {
             Finding::Fits(false) => {}
             Finding::Fits(true) => drop(self.copy_stops()),
             Finding::Unclear(why) => return Ok(Err(why)),
-            Finding::Behind(missing) => self.catch_up(&missing, now)?,
+            Finding::Behind(missing) => {
+                self.catch_up(&missing, now)?;
+                // What an act removed again is overwritten in the file too.
+                self.truncate()?;
+            }
         }
         self.rewrite_stops();
         Ok(Ok(()))
@@ -527,7 +566,7 @@ impl Store {
         self.change_at(now, |change| {
             for (act, line) in acts.iter().zip(missing) {
                 change.add_stop(line)?;
-                // One without its text was about somebody who is erased further on.
+                // One without its text is about somebody or something that is removed further on.
                 if let Some(act) = act {
                     change.apply(act)?;
                 }
@@ -663,7 +702,7 @@ impl Store {
 
     /// Writes the acts to the stop log that it could not take earlier. Returns whether
     /// it has them all.
-    fn copy_stops(&mut self) -> bool {
+    pub(crate) fn copy_stops(&mut self) -> bool {
         let copy = |store: &mut Self| -> Result<(), Error> {
             let lines = read_lines(&store.db, "WHERE NOT copied")?;
             if !lines.is_empty() {
@@ -787,6 +826,11 @@ impl Store {
     pub(crate) fn truncate(&self) -> Result<(), Error> {
         self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
+    }
+
+    /// The text of a record or a receipt, if this server signed it.
+    pub(crate) fn open_record(&self, signed: &str) -> Option<Value> {
+        serde_json::from_str(&self.signer.public().open(RECORD, signed)?).ok()
     }
 
     pub(crate) fn db(&self) -> &Connection {
@@ -917,9 +961,11 @@ fn keep_good(db: &Connection, proofs: &mut Vec<Proof>, is_test: bool) -> Result<
 }
 
 fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal> {
-    let sql = "SELECT began, ended, deleted FROM session WHERE id = ?1";
-    let found = db.query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
-    let Some((began, ended, deleted)) = found.optional()? else {
+    let sql = "SELECT began, ended, deleted, aged, removed FROM session WHERE id = ?1";
+    let found = db.query_row(sql, [id], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+    });
+    let Some((began, ended, deleted, aged, removed)) = found.optional()? else {
         return Err(Refusal::new(404, "unknown-session", "there is no such session"));
     };
     let sql = "SELECT place, kind, joined, child, person, number, link, test FROM party
@@ -945,7 +991,7 @@ fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal>
             link,
         });
     }
-    Ok(Session { id: id.to_owned(), began, ended, deleted, parties })
+    Ok(Session { id: id.to_owned(), began, ended, deleted, aged, removed, parties })
 }
 
 /// The records about a conversation and the persons in it, for one purpose. Each
@@ -1156,11 +1202,13 @@ impl Change<'_> {
                 }
                 self.dispute(id, *time, person.as_deref(), session.as_deref(), *party, lines)
             }
-            Act::Delete { session } => {
-                self.db.execute("UPDATE session SET deleted = 1 WHERE id = ?1", [session])?;
-                self.event("delete", &json!({}))?;
-                self.touch(Some(session), None)
+            Act::Delete { session, blanks } => {
+                self.blank_stops(blanks)?;
+                if self.has_session(session)? { self.delete(session) } else { Ok(()) }
             }
+            Act::Hold { session, reason } => self.hold(session, Some(*reason)),
+            Act::HoldEnded { session } => self.hold(session, None),
+            Act::Aged { blanks } => self.blank_stops(blanks),
             Act::Erase { person, keep, blanks } => {
                 self.blank_stops(blanks)?;
                 match self.find_person(person)? {
@@ -1346,6 +1394,9 @@ impl Change<'_> {
 
     /// Removes the text of the acts that named a person. Their place in the chain stays.
     fn blank_stops(&self, numbers: &[u64]) -> Result<(), Refusal> {
+        if numbers.is_empty() {
+            return Ok(());
+        }
         let sql = "UPDATE stop SET act = NULL WHERE number IN (SELECT value FROM json_each(?1))";
         self.db.execute(sql, [json!(numbers).to_string()])?;
         self.db.execute("UPDATE head SET rewrite = 1", [])?;

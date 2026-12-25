@@ -35,7 +35,8 @@ pub(crate) struct Withdraw {
     /// Only this use. Without it all of them.
     purpose: Option<String>,
     recipient: Option<String>,
-    /// The recordings of the conversation are to be deleted too. Only with a reference.
+    /// The recordings of the conversation and its data here are to be deleted too. Only with a
+    /// reference.
     #[serde(default)]
     delete: bool,
 }
@@ -150,6 +151,24 @@ impl Service {
             let text = "delete: a deletion needs the reference of the call";
             return Err(Refusal::new(400, "bad-withdrawal", text));
         }
+        let now = self.clock.now();
+        if session.removed {
+            return Ok(json!({
+                "done": true, "second_copy": store.copy_stops(), "reached": "conversation",
+                "own_data": {"state": "removed"},
+            }));
+        }
+        let kept = if new.delete { store.what_keeps(&session.id, now)? } else { None };
+        if new.delete && kept.is_none() {
+            // It ends every yes for this conversation, so a withdrawal has nothing to add.
+            let act = store.deletion(&session.id)?;
+            let ((), copied) = store.stop(now, &[act], |_| Ok(()))?;
+            let copied = store.clear()? && copied;
+            return Ok(json!({
+                "done": true, "second_copy": copied, "reached": "conversation",
+                "own_data": {"state": "removed"},
+            }));
+        }
         let person = reached(&store, &session, place)?.map(ToOwned::to_owned);
         // The line, and the person whom it was taken for: in this call with a reference,
         // and in all of them for somebody who is on the line.
@@ -170,7 +189,6 @@ impl Service {
             all.dedup();
             all
         };
-        let now = self.clock.now();
         let mut acts = Vec::new();
         for purpose in purposes {
             for about in &whom {
@@ -187,11 +205,15 @@ impl Service {
             }
         }
         if new.delete {
-            acts.push(Act::Delete { session: session.id.clone() });
+            acts.push(Act::Delete { session: session.id.clone(), blanks: Vec::new() });
         }
         let ((), copied) = store.stop(now, &acts, |_| Ok(()))?;
         let reached = if person.is_some() && whole { "person" } else { "conversation" };
-        Ok(json!({"done": true, "second_copy": copied, "reached": reached}))
+        let mut answer = json!({"done": true, "second_copy": copied, "reached": reached});
+        if let Some(kept) = kept {
+            answer["own_data"] = kept.to_json();
+        }
+        Ok(answer)
     }
 
     /// The line that a reference was given to. The day of the call has to fit too, give

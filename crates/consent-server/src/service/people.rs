@@ -206,6 +206,7 @@ impl Service {
     pub(crate) fn erase(&self, id: &str, keep: bool) -> Outcome {
         let mut store = self.store();
         person_key(store.db(), &store.keys, id)?;
+        Self::held_for(&store, id)?;
         // A dispute that is open still holds for the lines that were taken for them. The
         // act that opened it names the person and goes, so another one says the same.
         let mut acts = Vec::new();

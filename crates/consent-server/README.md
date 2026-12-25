@@ -60,6 +60,10 @@ name = "Acme Ltd"
 id = "record-en"
 version = 1
 purposes = ["record"]
+
+[keep]
+call_days = 30
+record_days = 365
 END
 consent-server check-rules rules.toml
 ```
@@ -69,6 +73,8 @@ rules, version 1
 record: about the participant, level 0, all parties, ask again within 60 s
 share: about the person, level 2, all parties, ask before each act
 text record-en, version 1: record
+Call-IDs and codes of numbers end 30 days after the call
+all else ends 365 days after the last yes or no of a call has ended
 ```
 
 Each program that talks to the server gets a token of its own, and only the rights that
@@ -199,6 +205,10 @@ allow_weak = true
 id = "share-en"
 version = 1
 purposes = ["share"]
+
+[keep]
+call_days = 30
+record_days = 365
 END
 consent-server check-rules weak.toml 2>&1
 ```
@@ -207,6 +217,8 @@ consent-server check-rules weak.toml 2>&1
 rules, version 2
 share: about the person, level 0, all parties, ask before each act
 text share-en, version 1: share
+Call-IDs and codes of numbers end 30 days after the call
+all else ends 365 days after the last yes or no of a call has ended
 warning: share: whoever says a person's name can agree for them
 ```
 
@@ -248,6 +260,51 @@ contact need no entry, because the server writes them.
 If no text is listed, a yes counts for each purpose that the switchboard sends. Each start warns of
 that.
 
+### How long it is kept
+
+```toml
+[keep]
+call_days = 30
+record_days = 365
+```
+
+| Name | What ends | Default |
+|---|---|---|
+| `call_days` | Call-IDs and the codes of numbers, so many days after the call. For such a call no contact is asked any more | It stays, and each start warns |
+| `record_days` | Everything about a call, so many days after its last yes or no has ended. An answer for all calls of a person ends in the same way, when no older call needs it. After that a question about the call gets 404, which is no yes | It stays, and each start warns |
+
+Both are 1 to 3650 days. Choose `record_days` longer than any recorder can be without this server, and
+as long as you may have to show a yes. It is done once a day and at each start, so a restored
+database is cleaned before it answers. What is left are empty entries of the journal, and the
+random names of calls in older acts that have not ended yet. A person's file ends with `DELETE
+/v1/people/ID`, and not by age. Backups that you made are yours to remove.
+
+### A deletion, and what is left of a yes
+
+A withdrawal with `delete` removes what is stored here about the conversation: Call-IDs, codes of
+numbers, who was on the line, answers and their signed records. Every later question gets a no with `deleted`,
+which also tells a recorder to delete. The answer says in `own_data` what became of the data here:
+
+| `state` | Meaning |
+|---|---|
+| `removed` | It is gone |
+| `later` | `why` is `not-over`: the call goes on. It is removed at the first checkpoint after its end |
+| `held` | It has to stay, and `why` is `legal-hold`, `dispute` or `billing`. No answer is yes in the meantime |
+
+This server knows only its own data. A store of recordings has its own holds and its own answer.
+
+A member of staff sets a hold with `POST /v1/sessions/ID/hold`: `by`, `reason` (one of these three words)
+and if wanted a `note`. `POST /v1/sessions/ID/hold/end` ends it, with `by` and `note`. A hold goes before
+a deletion, before `[keep]`, and before the erasure of a person, which is refused with 409 and the code
+`held`. An open dispute holds too. Whoever asks for the deletion gets the word, and never the note.
+
+Somebody can take a yes back, have it deleted, and say later that they never agreed. So of each yes
+a signed receipt stays: the purpose, the id, version and language of the text, the day, and codes
+with a salt over the reference and the number of the line. It has no name, number or time of day.
+`POST /v1/receipts` finds it for the `reference` or the `number` that somebody brings, with
+`call_date`. A receipt ends when its yes would have, plus `record_days`. If the codes of numbers
+have ended before the deletion, only the reference finds it.
+
 ## Tokens and rights
 
 | Right | It lets a program | For |
@@ -286,6 +343,8 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/sessions/ID/agreed` | `record` | The intervals in which the consent that the rule needs was there |
 | `GET /v1/recordings?recorder=NAME` | `record` | The calls that a gate is to look after |
 | `POST /v1/withdrawals` | `stop` | `session` and `party`, or `reference` and `call_date`, and then `delete` and `client` too if wanted; `purpose` for one use only |
+| `POST /v1/sessions/ID/hold`, `/hold/end` | `resolve` | Nothing of this conversation is removed, or it can be again: `by`, `note`, and for a hold the `reason` |
+| `POST /v1/receipts` | `audit` | What is left of a yes after a deletion: `call_date`, and `reference` or `number` |
 | `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about` |
 | `GET /v1/disputes/ID` | `audit` | The calls in which the name was claimed, the records, and who relied on them |
 | `POST /v1/disputes/ID/close` | `resolve` | `by`, `reason`, `outcome` (`same-person` or `other-person`), `calls` |
@@ -449,8 +508,10 @@ in the stop log, before the server says that it is done.
   apart from it: whoever has both can read the contacts.
 - At each start the server compares both. If the database is behind, it does again what the
   stop log has, and begins a new epoch. A yes that was lost stays lost.
-- An erasure blanks what named the person in both files. A copy that you keep of the stop log
-  still has it.
+- An erasure blanks what named the person in both files, and a deletion what was about the call. A
+  copy that you keep of the stop log still has it.
+- With `record_days`, acts about calls that are older than that and a year are blank too. By then every
+  yes in a backup from before them has ended.
 - If the stop log is missing, older or changed, **every answer is no** until a member of staff
   has looked and sent `POST /v1/release`. That is in the journal.
 
@@ -497,9 +558,6 @@ pretend to be the server. To close that, give clients the authority with ML-DSA 
 **The database file as a whole is not encrypted.** Whoever reads it sees the ids of people as
 your customer system chose them, times and purposes. Give people ids that say nothing, and
 encrypt the disk.
-
-**Nothing ends by age yet.** Call-IDs, the codes of numbers and what was agreed to stay until the
-person is erased, and a deletion of a conversation only marks it, so that every answer is no.
 
 The signatures of [signed numbers](#signed-numbers) are classical: the standard fixes that. A
 classical certificate and its authority stay classical, and as far as we know no public

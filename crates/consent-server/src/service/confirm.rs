@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::sessions::{ScopeWord, replaced};
-use super::{Outcome, Service, ago_s, number, party, purpose, recipient};
+use super::{Outcome, Service, ago_s, number, party, purpose, recipient, too_old};
 use crate::crypto::{StoreKeys, base64url, is_equal, random, random_below, random_name, unseal};
 use crate::error::Refusal;
 use crate::messages::Message;
 use crate::model::{
-    About, Act, AnswerWord, Body, ChannelWord, ContactKind, DAY_MS, DetailWord, KindWord,
+    About, Act, AnswerWord, Body, ChannelWord, ContactKind, DAY_MS, DetailWord, KindWord, MAX_DAYS,
     PromptWord, Proof, Refused, Times, from_word, word,
 };
 use crate::rules_file::RulesFile;
@@ -263,6 +263,7 @@ impl Service {
         let mut store = self.store();
         let now = self.clock.now();
         let session = store.session(id)?;
+        too_old(&session)?;
         let line = party(&session, new.party)?;
         if line.kind != KindWord::Human {
             return Err(Refusal::new(409, "not-a-person", "a program can give no consent"));
@@ -513,7 +514,7 @@ impl Change<'_> {
                     recipient: item.recipient.clone(),
                     answer: AnswerWord::Given,
                     detail: Some(item.detail.unwrap_or(DetailWord::Full)),
-                    until: Some(self.now + 365 * DAY_MS),
+                    until: Some(self.now + MAX_DAYS * DAY_MS),
                     prompt: Some(PromptWord {
                         id: "message".to_owned(),
                         version: u32::try_from(asked.shown.rules).unwrap_or(u32::MAX),

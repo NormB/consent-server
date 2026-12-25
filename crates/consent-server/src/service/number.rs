@@ -6,18 +6,16 @@ use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Outcome, Service, ago_s, number, party};
+use super::{Outcome, Service, ago_s, number, party, too_old};
 use crate::clock::from_text;
 use crate::crypto::base64url;
 use crate::error::Refusal;
 use crate::model::{Act, AttestationWord, DAY_MS, KindWord, Proof, Times};
 use crate::stir::{Call, Reason, letter};
-use crate::store::Change;
+use crate::store::{Change, REMEMBERED_MS};
 
 /// The number of a call has to be reported so soon after the call came, in milliseconds.
 const LATE_MS: u64 = 10_000;
-/// How long a token is remembered. It cannot be good any more long before.
-const REMEMBERED_MS: u64 = 25 * 60 * 60 * 1000;
 /// The most `Identity` headers of one call.
 const MAX_HEADERS: usize = 8;
 
@@ -85,6 +83,7 @@ impl Service {
         let request = digits(&new.request)?;
         {
             let session = self.store().session(id)?;
+            too_old(&session)?;
             if party(&session, new.party)?.kind != KindWord::Human {
                 return Err(Refusal::new(409, "not-a-person", "a program has no number"));
             }
