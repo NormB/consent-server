@@ -24,7 +24,7 @@ does not make a recording lawful.";
 const NO_CERTIFICATE: &str = "\
 there is no certificate for TLS. For a first try, make one, and add it to this command:
   consent-server cert create --name localhost --dir ./tls
-  --tls-cert ./tls/ml-dsa-cert.pem --tls-key ./tls/ml-dsa-key.pem
+  --tls-cert ./tls/cert.pem --tls-key ./tls/key.pem
 Behind a proxy with TLS on this machine, add --allow-http instead: while the server is down, any \
 local program can then take its port and say yes in its place.";
 
@@ -112,12 +112,13 @@ struct ServeOptions {
     /// The address to listen on.
     #[arg(long, default_value = "127.0.0.1:8445")]
     listen: SocketAddr,
-    /// The certificate of the server in PEM, with those that vouch for it. Can be there
-    /// twice, for one with ML-DSA and a classical one.
+    /// The certificate of the server in PEM, with those that vouch for it. The file can
+    /// have two, one with ML-DSA (FIPS 204) and a classical one, or the option is there
+    /// twice. Each client gets the one that it can check.
     #[arg(long, value_name = "PEM", requires = "tls_key")]
     tls_cert: Vec<PathBuf>,
-    /// The private key of the certificate, which only its owner can read. As often as
-    /// --tls-cert, in the same order.
+    /// The private key of each certificate in the file of --tls-cert. Only its owner can
+    /// read this file. The option is there as often as --tls-cert, in the same order.
     #[arg(long, value_name = "PEM", requires = "tls_cert")]
     tls_key: Vec<PathBuf>,
     /// Let clients in that offer no key exchange with ML-KEM (FIPS 203), and TLS 1.2.
@@ -290,10 +291,11 @@ enum Case {
 
 #[derive(Debug, Subcommand)]
 enum CertCommand {
-    /// Write two certificates for --tls-cert and --tls-key, and ca.pem, which clients
-    /// take with --ca. One is post-quantum, with ML-DSA-65 of FIPS 204, and one is
-    /// classical, for clients that have no ML-DSA in TLS. Nobody else trusts them. The
-    /// keys that signed them are not kept.
+    /// Write cert.pem for --tls-cert, key.pem for --tls-key, and ca.pem, which clients
+    /// take with --ca. Each has two parts: a classical one first, for clients that have
+    /// no ML-DSA in TLS, and a post-quantum one, with ML-DSA-65 of FIPS 204. Nobody else
+    /// trusts these certificates. The keys that signed them are not kept. A file that is
+    /// there already is never overwritten.
     Create {
         /// The name or the IP address of the server, as in its address. Can be
         /// repeated. With localhost the loopback addresses are in it too.
@@ -302,7 +304,7 @@ enum CertCommand {
         /// The directory for the files.
         #[arg(long)]
         dir: PathBuf,
-        /// For how many days the certificate is good, at most 397.
+        /// For how many days the certificate is good, at most 825.
         #[arg(long, default_value_t = 90)]
         days: u16,
         /// Which certificates to make.
@@ -313,11 +315,14 @@ enum CertCommand {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CertificateAlgorithm {
-    /// One of each.
+    /// One with ECDSA P-256 and one with ML-DSA-65, in the same files.
     Both,
-    /// Post-quantum: FIPS 204.
+    /// Post-quantum: ML-DSA-65 (FIPS 204). A client without it cannot connect.
     #[value(name = "ml-dsa-65")]
     MlDsa65,
+    /// Post-quantum: ML-DSA-87. A client without it cannot connect.
+    #[value(name = "ml-dsa-87")]
+    MlDsa87,
     /// Classical: ECDSA with P-256.
     Es256,
 }
@@ -362,6 +367,7 @@ fn main() -> ExitCode {
             let which = match algorithm {
                 CertificateAlgorithm::Both => MadeCertificates::Both,
                 CertificateAlgorithm::MlDsa65 => MadeCertificates::MlDsa,
+                CertificateAlgorithm::MlDsa87 => MadeCertificates::MlDsa87,
                 CertificateAlgorithm::Es256 => MadeCertificates::Classical,
             };
             make_certificate(&dir, &name, days, which).map_err(Into::into)
@@ -381,6 +387,12 @@ fn warn_of_weak(rules: &Rules) {
         let is_claim = rules.get(purpose).is_some_and(|rule| rule.level == Level::Claimed);
         let who = if is_claim { "says a person's name" } else { "has a person's telephone" };
         eprintln!("warning: {purpose}: whoever {who} can agree for them");
+    }
+}
+
+fn warn_of_gaps(gaps: Vec<String>) {
+    for gap in gaps {
+        eprintln!("warning: {gap}");
     }
 }
 
@@ -421,7 +433,22 @@ fn check_rules(file: &std::path::Path) -> Outcome {
     for (purpose, rule) in file.rules().iter() {
         println!("{purpose}: {}", describe(rule));
     }
+    for (id, version, purposes) in file.prompts() {
+        let purposes: Vec<_> = purposes.map(ToString::to_string).collect();
+        println!("text {id}, version {version}: {}", purposes.join(", "));
+    }
+    for basis in file.bases() {
+        println!("{basis}");
+    }
+    let (calls, records) = file.keep_days();
+    if let Some(days) = calls {
+        println!("Call-IDs and codes of numbers end {days} days after the call");
+    }
+    if let Some(days) = records {
+        println!("all else ends {days} days after the last yes or no of a call has ended");
+    }
     warn_of_weak(file.rules());
+    warn_of_gaps(file.gaps(&Clock::default()));
     Ok(())
 }
 
@@ -487,6 +514,10 @@ fn run(options: ServeOptions) -> Outcome {
     }
     let rules = service.rules();
     warn_of_weak(&rules);
+    warn_of_gaps(service.rule_gaps());
+    for basis in service.bases() {
+        eprintln!("consent-server: {basis}");
+    }
     match service.checks_numbers() {
         Some(false) => eprintln!(
             "consent-server: signed numbers are checked with ES256, which STIR/SHAKEN fixes. It is \
@@ -533,5 +564,6 @@ fn describe(rule: &PurposeRule) -> String {
         seconds => format!("ask again within {seconds} s"),
     };
     let other = if rule.refuse_same_number { ", not by the calling number" } else { "" };
-    format!("about {about}, level {}, {parties}, {age}{other}", rule.level.number())
+    let from = rule.from.as_ref().map(|source| format!(", made from {source}")).unwrap_or_default();
+    format!("about {about}, level {}, {parties}, {age}{other}{from}", rule.level.number())
 }

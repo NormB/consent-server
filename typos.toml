@@ -6,6 +6,8 @@ extend-exclude = [
   "LICENSE*",
   "LICENSES/",
   "Cargo.lock",
+  # Keys, codes and what is sealed.
+  "crates/consent-server/tests/made-by-0.2.1/",
 ]
 
 [default]

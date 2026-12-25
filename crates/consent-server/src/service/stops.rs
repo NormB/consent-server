@@ -10,7 +10,7 @@ use super::{Outcome, Service, lock, name, party, purpose, recipient};
 use crate::clock::{day, day_from_text, to_text};
 use crate::crypto::{base64url, random_name};
 use crate::error::Refusal;
-use crate::model::{About, Act, AnswerWord, Proof};
+use crate::model::{About, Act, AnswerWord, Found, Proof};
 use crate::store::{Session, Store, handles_of};
 
 /// How many wrong references one client of a caller can send in a minute, and all of
@@ -35,7 +35,8 @@ pub(crate) struct Withdraw {
     /// Only this use. Without it all of them.
     purpose: Option<String>,
     recipient: Option<String>,
-    /// The recordings of the conversation are to be deleted too. Only with a reference.
+    /// The recordings of the conversation and its data here are to be deleted too. Only with a
+    /// reference.
     #[serde(default)]
     delete: bool,
 }
@@ -47,15 +48,6 @@ pub(crate) struct Dispute {
     party: usize,
     /// The call that it is about. Without it: everything in the name of this person.
     about: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Found {
-    /// It was that person after all.
-    SamePerson,
-    /// It was somebody else.
-    OtherPerson,
 }
 
 #[derive(Debug, Deserialize)]
@@ -76,6 +68,16 @@ pub(crate) struct Release {
     reason: String,
 }
 
+/// Somebody on a line, or somebody with a reference and the day of the call.
+pub(super) struct Whom<'a> {
+    pub(super) session: Option<&'a str>,
+    pub(super) party: Option<usize>,
+    pub(super) reference: Option<&'a str>,
+    pub(super) call_date: Option<&'a str>,
+    /// Whoever sent the reference to the caller.
+    pub(super) client: Option<&'a str>,
+}
+
 fn is_staff(db: &Connection, person: &str) -> Result<bool, Refusal> {
     let sql = "SELECT staff FROM person WHERE id = ?1";
     Ok(db.query_row(sql, [person], |row| row.get(0)).optional()?.unwrap_or(false))
@@ -83,7 +85,7 @@ fn is_staff(db: &Connection, person: &str) -> Result<bool, Refusal> {
 
 /// The person whom a line was taken for, if a stop from this line reaches them. A
 /// member of staff is reached only with a login.
-fn reached<'a>(
+pub(super) fn reached<'a>(
     store: &Store,
     session: &'a Session,
     place: usize,
@@ -127,28 +129,38 @@ impl Service {
     pub(crate) fn withdraw(&self, caller: &str, new: &Withdraw) -> Outcome {
         recipient(new.recipient.as_deref())?;
         let mut store = self.store();
-        let (session, place, whole) = match new {
-            Withdraw { session: Some(id), party: Some(place), reference: None, .. } => {
-                (store.session(id)?, *place, true)
-            }
-            Withdraw {
-                session: None, reference: Some(reference), call_date: Some(date), ..
-            } => {
-                let client = new.client.as_deref().unwrap_or_default();
-                if !client.is_empty() {
-                    name("client", client, 64)?;
-                }
-                let (id, place) = self.find_reference(&store, (caller, client), reference, date)?;
-                (store.session(&id)?, place, false)
-            }
-            _ => {
-                let text = "a withdrawal has session and party, or reference and call_date";
-                return Err(Refusal::new(400, "bad-withdrawal", text));
-            }
+        let whom = Whom {
+            session: new.session.as_deref(),
+            party: new.party,
+            reference: new.reference.as_deref(),
+            call_date: new.call_date.as_deref(),
+            client: new.client.as_deref(),
+        };
+        let Some((session, place, whole)) = self.find_line(&store, caller, &whom)? else {
+            let text = "a withdrawal has session and party, or reference and call_date";
+            return Err(Refusal::new(400, "bad-withdrawal", text));
         };
         if new.delete && whole {
             let text = "delete: a deletion needs the reference of the call";
             return Err(Refusal::new(400, "bad-withdrawal", text));
+        }
+        let now = store.act_time(self.clock.now());
+        if session.removed {
+            return Ok(json!({
+                "done": true, "second_copy": store.copy_stops(), "reached": "conversation",
+                "own_data": {"state": "removed"},
+            }));
+        }
+        let kept = if new.delete { store.what_keeps(&session.id, now)? } else { None };
+        if new.delete && kept.is_none() {
+            // It ends every yes for this conversation, so a withdrawal has nothing to add.
+            let acts = store.deletions(std::slice::from_ref(&session.id))?;
+            let ((), copied) = store.stop(now, &acts, |_| Ok(()))?;
+            let copied = store.clear()? && copied;
+            return Ok(json!({
+                "done": true, "second_copy": copied, "reached": "conversation",
+                "own_data": {"state": "removed"},
+            }));
         }
         let person = reached(&store, &session, place)?.map(ToOwned::to_owned);
         // The line, and the person whom it was taken for: in this call with a reference,
@@ -170,28 +182,63 @@ impl Service {
             all.dedup();
             all
         };
-        let now = self.clock.now();
+        let answer_id = random_name("ans_")?;
         let mut acts = Vec::new();
         for purpose in purposes {
             for about in &whom {
                 acts.push(Act::No {
                     handle: random_name("rec_")?,
-                    time: now.max(store.head.time),
+                    time: store.act_time(now),
                     about: about.clone(),
                     purpose: purpose.clone(),
                     recipient: new.recipient.clone(),
                     answer: AnswerWord::Withdrawn,
                     prompt: None,
                     by: if whole { "line" } else { "reference" }.to_owned(),
+                    answer_id: Some(answer_id.clone()),
                 });
             }
         }
         if new.delete {
-            acts.push(Act::Delete { session: session.id.clone() });
+            acts.push(Act::Delete { session: session.id.clone(), blanks: Vec::new() });
         }
         let ((), copied) = store.stop(now, &acts, |_| Ok(()))?;
         let reached = if person.is_some() && whole { "person" } else { "conversation" };
-        Ok(json!({"done": true, "second_copy": copied, "reached": reached}))
+        let mut answer = json!({"done": true, "second_copy": copied, "reached": reached});
+        if let Some(kept) = kept {
+            answer["own_data"] = kept.to_json();
+        }
+        Ok(answer)
+    }
+
+    /// The line of somebody, and whether they are on it. `None` if `whom` says too little or too
+    /// much.
+    pub(super) fn find_line(
+        &self,
+        store: &Store,
+        caller: &str,
+        whom: &Whom<'_>,
+    ) -> Result<Option<(Session, usize, bool)>, Refusal> {
+        Ok(match *whom {
+            Whom { session: Some(id), party: Some(place), reference: None, .. } => {
+                Some((store.session(id)?, place, true))
+            }
+            Whom {
+                session: None,
+                reference: Some(reference),
+                call_date: Some(date),
+                client,
+                ..
+            } => {
+                let client = client.unwrap_or_default();
+                if !client.is_empty() {
+                    name("client", client, 64)?;
+                }
+                let (id, place) = self.find_reference(store, (caller, client), reference, date)?;
+                Some((store.session(&id)?, place, false))
+            }
+            _ => None,
+        })
     }
 
     /// The line that a reference was given to. The day of the call has to fit too, give
@@ -257,17 +304,17 @@ impl Service {
             None if person.is_some() => (None, new.party),
             None => (Some(session.id.clone()), new.party),
         };
-        let id = random_name("dis_")?;
+        let (id, now) = (random_name("dis_")?, self.clock.now());
         let act = Act::Dispute {
             id: id.clone(),
-            time: self.clock.now(),
+            time: store.act_time(now),
             person,
             session,
             party: place,
             refused: Vec::new(),
             lines: Vec::new(),
         };
-        let ((), copied) = store.stop(self.clock.now(), &[act], |_| Ok(()))?;
+        let ((), copied) = store.stop(now, &[act], |_| Ok(()))?;
         Ok(json!({"dispute": id, "second_copy": copied}))
     }
 
@@ -314,49 +361,31 @@ impl Service {
         name("by", &close.by, 128)?;
         name("reason", &close.reason, 1000)?;
         let mut store = self.store();
-        store.change(self.clock.now(), |change| {
-            let sql = "SELECT person, session FROM dispute WHERE id = ?1 AND closed IS NULL";
-            let found: Option<(Option<String>, Option<String>)> =
-                change.db.query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
-            let Some((person, session)) = found else {
-                return Err(Refusal::new(404, "unknown-dispute", "there is no such open dispute"));
-            };
-            if close.outcome == Found::OtherPerson && session.is_none() && close.calls.is_empty() {
-                let text = "calls: name the calls in which it was somebody else";
-                return Err(Refusal::new(400, "no-calls", text));
-            }
-            change
-                .db
-                .execute("UPDATE dispute SET closed = ?2 WHERE id = ?1", params![id, change.now])?;
-            if close.outcome == Found::OtherPerson {
-                let calls = if close.calls.is_empty() {
-                    session.iter().cloned().collect()
-                } else {
-                    close.calls.clone()
-                };
-                for call in &calls {
-                    // What somebody else agreed to in this name never counts again, and
-                    // the call is no longer one of this person.
-                    let sql = "UPDATE record SET void = 1 WHERE person = ?1
-                        AND (session = ?2 OR origin = ?2) AND handle IN
-                        (SELECT handle FROM record JOIN event USING (seq)
-                            WHERE body ->> '$.record.answer' = 'given')";
-                    change.db.execute(sql, params![person, call])?;
-                    let sql = "UPDATE party SET person = NULL, link = '[]'
-                        WHERE session = ?2 AND person = ?1";
-                    change.db.execute(sql, params![person, call])?;
-                    change.touch(Some(call), None)?;
-                }
-            }
-            let outcome = match close.outcome {
-                Found::SamePerson => "same-person",
-                Found::OtherPerson => "other-person",
-            };
-            change.event("dispute-closed", &json!({"dispute": id, "outcome": outcome}))?;
-            change.staff_act(&json!({"by": close.by, "reason": close.reason}))?;
-            change.touch(session.as_deref(), person.as_deref())?;
-            Ok(json!({}))
-        })
+        let now = self.clock.now();
+        // What was disputed can be a yes again.
+        store.ready(now).map_err(|why| Refusal::new(503, "not-ready", why))?;
+        let sql = "SELECT person, session FROM dispute WHERE id = ?1 AND closed IS NULL";
+        let found: Option<(Option<String>, Option<String>)> =
+            store.db().query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        let Some((person, session)) = found else {
+            return Err(Refusal::new(404, "unknown-dispute", "there is no such open dispute"));
+        };
+        let calls = match close.outcome {
+            Found::SamePerson => Vec::new(),
+            Found::OtherPerson if close.calls.is_empty() => session.iter().cloned().collect(),
+            Found::OtherPerson => close.calls.clone(),
+        };
+        if close.outcome == Found::OtherPerson && calls.is_empty() {
+            let text = "calls: name the calls in which it was somebody else";
+            return Err(Refusal::new(400, "no-calls", text));
+        }
+        let (time, outcome) = (store.act_time(now), close.outcome);
+        let act = Act::DisputeClosed { id: id.to_owned(), time, outcome, calls };
+        let ((), copied) = store.stop(now, &[act], |change| {
+            let act = json!({"by": close.by, "reason": close.reason});
+            change.staff_act(&act, session.as_deref(), person.as_deref())
+        })?;
+        Ok(json!({"second_copy": copied}))
     }
 
     /// Opens a server that is closed.
@@ -369,6 +398,8 @@ impl Service {
             return Err(Refusal::new(409, "not-closed", "the server is not closed"));
         }
         store.release(now, &release.by, &release.reason)?;
+        // What waited for that.
+        self.clean(&mut store, now);
         Ok(json!({"position": {"epoch": store.head.epoch, "seq": store.head.seq}}))
     }
 

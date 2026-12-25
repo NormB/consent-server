@@ -22,23 +22,44 @@ fn good_rules_are_described_and_weak_ones_named() {
         "good.toml",
         "version = 3\n[purpose.record]\nabout = 'participant'\n\
          [purpose.keep]\nabout = 'person'\nrefuse_same_number = true\n\
-         [purpose.share]\nabout = 'person'\nlevel = 0\nallow_weak = true\n\
-         [purpose.train]\nabout = 'person'\n",
+         [purpose.share]\nabout = 'person'\nlevel = 0\nallow_weak = true\nfrom = 'record'\n\
+         [purpose.train]\nabout = 'person'\nfrom = 'record'\n\
+         [purpose.call-data]\nabout = 'participant'\n\
+         [basis.billing]\nlawful_basis = 'contract'\nfields = ['from', 'start']\ndays = 180\n\
+         document = 'section 2'\nresponsible = 'role:billing'\nreview = 9999-12-31\n\
+         [[prompt]]\nid = 'hello'\nversion = 2\npurposes = ['share', 'record']\n\
+         [keep]\ncall_days = 30\nrecord_days = 400\n",
     );
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "rules, version 3\n\
+         call-data: about the participant, level 0, all parties, ask again within 60 s\n\
          keep: about the person, level 2, all parties, ask before each act, not by the \
          calling number\n\
          record: about the participant, level 0, all parties, ask again within 60 s\n\
-         share: about the person, level 0, all parties, ask before each act\n\
-         train: about the person, level 2, all parties, ask before each act\n"
+         share: about the person, level 0, all parties, ask before each act, made from record\n\
+         train: about the person, level 2, all parties, ask before each act, made from record\n\
+         text hello, version 2: record, share\n\
+         basis billing: contract, keeps from, start for 180 days without a yes, until 9999-12-31 \
+         (role:billing, section 2)\n\
+         Call-IDs and codes of numbers end 30 days after the call\n\
+         all else ends 400 days after the last yes or no of a call has ended\n"
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "warning: share: whoever says a person's name can agree for them\n"
     );
+}
+
+#[test]
+fn rules_without_a_text_or_an_end_are_named() {
+    let output = check("no-text.toml", "version = 1\n[purpose.record]\nabout = 'participant'\n");
+    assert!(output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    for gap in ["name no [[prompt]]", "have no call_days", "have no record_days"] {
+        assert!(error.contains(&format!("warning: the rules {gap}")), "{error}");
+    }
 }
 
 #[test]

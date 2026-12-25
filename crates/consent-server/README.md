@@ -51,10 +51,20 @@ about = "participant"
 
 [purpose.share]
 about = "person"
+from = "record"
 text = "share this recording"
 
 [recipient.acme]
 name = "Acme Ltd"
+
+[[prompt]]
+id = "record-en"
+version = 1
+purposes = ["record"]
+
+[keep]
+call_days = 30
+record_days = 365
 END
 consent-server check-rules rules.toml
 ```
@@ -62,7 +72,10 @@ consent-server check-rules rules.toml
 ```text
 rules, version 1
 record: about the participant, level 0, all parties, ask again within 60 s
-share: about the person, level 2, all parties, ask before each act
+share: about the person, level 2, all parties, ask before each act, made from record
+text record-en, version 1: record
+Call-IDs and codes of numbers end 30 days after the call
+all else ends 365 days after the last yes or no of a call has ended
 ```
 
 Each program that talks to the server gets a token of its own, and only the rights that
@@ -83,7 +96,6 @@ option for the same one is left out:
 
 ```sh
 consent-server serve --data data --stop-log stop-log --rules rules.toml --tokens tokens.toml \
-  --tls-cert tls/ml-dsa-cert.pem --tls-key tls/ml-dsa-key.pem \
   --tls-cert tls/cert.pem --tls-key tls/key.pem \
   --allow-stop-log-on-same-volume > server.log 2>&1 &
 echo $! > server.pid
@@ -174,6 +186,7 @@ ok: 6 entries, 6 of them with their text, 3 signed records
 | `max_age_s` | For how many seconds a yes may be used, at most 900. 0: ask before each act | 60 for a participant, 0 for a person |
 | `refuse_same_number` | `true` refuses a confirmation by the telephone that is calling | `false` |
 | `allow_weak` | `true` lets a purpose about a person have level 0 or 1 | `false` |
+| `from` | The purpose that this one is [made from](#what-is-made-from-a-recording) | `record` for `transcribe`, else none |
 
 A purpose that is not in the file is never allowed. There is no setting for the
 opposite. A name that is not in this table is refused.
@@ -189,6 +202,15 @@ version = 2
 about = "person"
 level = 0
 allow_weak = true
+
+[[prompt]]
+id = "share-en"
+version = 1
+purposes = ["share"]
+
+[keep]
+call_days = 30
+record_days = 365
 END
 consent-server check-rules weak.toml 2>&1
 ```
@@ -196,6 +218,9 @@ consent-server check-rules weak.toml 2>&1
 ```text
 rules, version 2
 share: about the person, level 0, all parties, ask before each act
+text share-en, version 1: share
+Call-IDs and codes of numbers end 30 days after the call
+all else ends 365 days after the last yes or no of a call has ended
 warning: share: whoever says a person's name can agree for them
 ```
 
@@ -204,9 +229,172 @@ warning: share: whoever says a person's name can agree for them
 | `operator` | Who asks, as a message to a contact says it. Without it no contact is asked |
 | `text`, for a purpose | What such a message says of this use. Without it, the name of the purpose |
 | `[recipient.WORD]` with `name` | The name of a recipient in such a message. In the interface it is `WORD` |
+| `[basis.NAME]` | What you keep of a call [without a yes](#call-data-without-a-yes) |
 
 At a SIGHUP the server reads the rules, the tokens and the certificates again. Rules that
 were changed need a higher `version`. They hold for old records too.
+
+### A transcript is like the recording
+
+What was said is one thing, as sound or as text. `transcribe` is the purpose for a transcript and
+for all that is made from one: captions, summaries and notes. Its rule may be stricter than that of
+`record`, and not weaker: otherwise the server does not start, and says what is weaker. A rule for
+`transcribe` without one for `record` is refused too.
+
+### What is made from a recording
+
+Whoever says no to a recording also says no to its transcript, and to what is shared or trained with
+it. So a rule can say what a purpose is made from:
+
+```toml
+[purpose.share]
+about = "person"
+from = "record"
+```
+
+- **A no to the source is a no here**, and so is a withdrawal. The reason is `source-refused` or
+  `source-withdrawn`. It ends with a yes to this purpose in a later answer: somebody can choose the
+  text and not the sound. In one answer the no wins.
+- **A yes holds only while that to the source does.** A yes names both records, the source in `sources`.
+- **Nobody has to be asked for the source.** For captions that are not stored, a yes to `transcribe`
+  is enough.
+- **The rule may not be weaker than that of the source**, as with a transcript.
+
+`transcribe` is always made from `record`. For `share`, `train` and `analyze`, each start warns if the
+rule has no `from` and there is a rule for what it could name. A `from` without a rule, or one that
+leads back to the purpose, is refused.
+
+A purpose `voiceprint` is refused: a yes in a call is not enough for a print of somebody's voice.
+
+### Which text asks for what
+
+Somebody can agree only to what they were asked. So list each text that you play, with the
+purposes that it names:
+
+```toml
+[[prompt]]
+id = "record-en"
+version = 1
+purposes = ["record", "transcribe"]
+```
+
+A yes for a purpose that its text does not name is refused with 409 and the code `not-in-text`, and
+nothing of that request is filed as a yes. A no counts, whatever the text was. The server cannot
+hear the text: you say what is in it. Give each change of the wording a new version. Messages to a
+contact need no entry, because the server writes them.
+
+If no text is listed, a yes counts for each purpose that the switchboard sends. Each start warns of
+that.
+
+### Call data without a yes
+
+An invoice needs the numbers and the length of a call, whatever the caller said. That is no consent,
+and this server never calls it one: the answer for the purpose `call-data` stays `"allow": false`. Beside
+it stands what you keep for another reason, and for how long:
+
+```toml
+[purpose.call-data]
+about = "participant"
+
+[basis.billing]
+lawful_basis = "legal_obligation"
+fields = ["from", "to", "start", "duration"]
+days = 180
+document = "records of processing, section 2"
+responsible = "role:billing"
+review = 2027-06-30
+```
+
+```json
+{"allow": false, "reasons": [{"code": "no-record", "party": 0}],
+ "other_basis": [{"name": "billing", "lawful_basis": "legal_obligation", "days": 180,
+                  "fields": ["from", "to", "start", "duration"]}]}
+```
+
+Everything in a basis is required:
+
+| Name | Values |
+|---|---|
+| `lawful_basis` | `contract`, `legal_obligation` or `legitimate_interests`. `consent` is refused: that is a yes |
+| `fields` | Of `from`, `to`, `start`, `duration`, `outcome`, `call_id` (only as a code with a key), `ip`, `user_agent`, `stir_result`, `account` |
+| `days` | 1 to 3650. Above 400 each start warns |
+| `document` | Where you wrote down why this basis is a good one |
+| `responsible` | Who answers for it, as a role: `role:billing` |
+| `review` | The last day on which it is offered. After it each start warns |
+
+Keys that were pressed, a location, the `Identity` token, names, free text and anything that was said are
+refused as a field. Each start names each basis, and the journal has it with a signature.
+
+**The server checks the form, and not whether your reason is a good one.** It does not know what
+your programs keep. They have to keep only these fields, and for no longer than `days`.
+
+- `other_basis` stands beside every no to `call-data`, also for a deleted call, and beside `done` in the
+  answer to an objection. It never stands beside
+  `not-ready`: a server that is not sure of itself offers nothing.
+- A yes to `call-data` has no `other_basis`. It says in `fields` what is covered of the call, and in
+  `party_fields` what is covered of the parties that agreed. What is about somebody who did not agree
+  is not covered, also with `parties = "one"`.
+
+**An objection** ends each basis of `legitimate_interests`, and no other one. Somebody sends it with
+their reference for one call, or from the line for all calls of the person it was taken for:
+`POST /v1/objections`. The answer says in `other_basis` what may be kept all the same. A deletion counts as an
+objection. A member of staff can overrule one, with the `reason` `compelling-grounds` or `legal-claims`. The
+stop log has the objection and not that: after a restore, overrule it again. Of a call that is gone there
+is nothing left to object to, and the answer has `done` and no `objection`.
+
+### How long it is kept
+
+```toml
+[keep]
+call_days = 30
+record_days = 365
+```
+
+| Name | What ends | Default |
+|---|---|---|
+| `call_days` | Call-IDs and the codes of numbers, so many days after the call. For such a call no contact is asked any more | It stays, and each start warns |
+| `record_days` | Everything about a call, so many days after its last yes or no has ended. An answer for all calls of a person ends in the same way, when no older call needs it. After that a question about the call gets 404, which is no yes | It stays, and each start warns |
+
+Both are 1 to 3650 days. Choose `record_days` longer than any recorder can be without this server, and
+as long as you may have to show a yes. It is done once a day and at each start, for at most 1000 calls
+at a time. The next checkpoints do the rest. Until then what is too old has no yes, and a call that
+was to be deleted has `deleted` as its answer. What is left are empty entries of the journal, and the
+random names of calls in acts of the stop log. A person's file ends with `DELETE
+/v1/people/ID`, and not by age. Backups that you made are yours to remove.
+
+**With `[keep]`, a clock that is wrong could end everything for good.** So if the last entry of the
+database is more than 7 days old, the server is `not-ready`: nothing ends and no answer is yes, but a no, a
+withdrawal and a dispute count as always. The message names the day of the last entry. If the clock is
+right, a member of staff sends `POST /v1/release` once. A server that was off for more than a week needs that,
+and so does a copy of the database that is older than a week. One that runs has an entry at each checkpoint.
+
+### A deletion, and what is left of a yes
+
+A withdrawal with `delete` removes what is stored here about the conversation: Call-IDs, codes of
+numbers, who was on the line, answers and their signed records. Every later question gets a no with `deleted`,
+which also tells a recorder to delete. The answer says in `own_data` what became of the data here:
+
+| `state` | Meaning |
+|---|---|
+| `removed` | It is gone |
+| `later` | `why` is `not-over`: the call goes on. It is removed at the first checkpoint after its end |
+| `held` | It has to stay, and `why` is `legal-hold`, `dispute` or `billing`. No answer is yes in the meantime |
+
+This server knows only its own data. A store of recordings has its own holds and its own answer.
+
+A member of staff sets a hold with `POST /v1/sessions/ID/hold`: `by`, `reason` (one of these three words)
+and if wanted a `note`. `POST /v1/sessions/ID/hold/end` ends it, with `by` and `note`. A hold goes before
+a deletion, before `[keep]`, and before the erasure of a person, which is refused with 409 and the code
+`held`. An open dispute holds too, also against an erasure. What the call on hold rests on stays with it:
+answers for all calls of a person in it, and closed disputes about them. Whoever asks for the deletion gets the word, and never the note.
+
+Somebody can take a yes back, have it deleted, and say later that they never agreed. So of each yes
+a signed receipt stays: the purpose, the id, version and language of the text, the day, and codes
+with a salt over the references and the number of the line. Each answer of a line has given it another
+reference, and any of them finds the receipts. It has no name, number or time of day.
+`POST /v1/receipts` finds it for the `reference` or the `number` that somebody brings, with
+`call_date`. An answer has at most 100, and `more` says whether there are others. A receipt ends when its yes would have, plus `record_days`. If the codes of numbers
+have ended before the deletion, only the reference finds it.
 
 ## Tokens and rights
 
@@ -216,10 +404,10 @@ were changed need a higher `version`. They hold for old records too.
 | `reply` | Deliver what a contact answered | The program that has the messages |
 | `ask` | Ask "may I?" | Whatever uses a conversation |
 | `record` | See which calls to record, and when the needed consent was there | The gate, together with `ask` |
-| `stop` | Withdraw and dispute | Everything that talks to people |
+| `stop` | Withdraw, object and dispute | Everything that talks to people |
 | `contacts` | Change the contacts of a person, erase a person | The customer system |
-| `resolve` | Close a dispute, open the server after a restore | Named staff |
-| `audit` | Read the journal, and who relied on a record | An auditor |
+| `resolve` | Close a dispute, overrule an objection, open the server after a restore, confirm its clock | Named staff |
+| `audit` | Read the journal, objections, and who relied on a record | An auditor |
 
 No token can have `evidence` together with `contacts` or `reply`: such a program could make
 up somebody who agrees. A token made with `--agent` is for a program with AI. It can have
@@ -246,11 +434,16 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/sessions/ID/agreed` | `record` | The intervals in which the consent that the rule needs was there |
 | `GET /v1/recordings?recorder=NAME` | `record` | The calls that a gate is to look after |
 | `POST /v1/withdrawals` | `stop` | `session` and `party`, or `reference` and `call_date`, and then `delete` and `client` too if wanted; `purpose` for one use only |
+| `POST /v1/objections` | `stop` | Ends each [legitimate interest](#call-data-without-a-yes) in the data of a call, or of all calls of a person: `session` and `party`, or `reference`, `call_date` and `client` |
+| `GET /v1/objections/ID` | `audit` | Whose it is, and whether it was overruled |
+| `POST /v1/objections/ID/overrule` | `resolve` | The data is kept all the same: `by`, `reason`, and if wanted a `note` |
+| `POST /v1/sessions/ID/hold`, `/hold/end` | `resolve` | Nothing of this conversation is removed, or it can be again: `by`, `note`, and for a hold the `reason` |
+| `POST /v1/receipts` | `audit` | What is left of a yes after a deletion: `call_date`, and `reference` or `number` |
 | `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about` |
 | `GET /v1/disputes/ID` | `audit` | The calls in which the name was claimed, the records, and who relied on them |
 | `POST /v1/disputes/ID/close` | `resolve` | `by`, `reason`, `outcome` (`same-person` or `other-person`), `calls` |
 | `PUT /v1/people/ID`, `DELETE` | `contacts` | All `contacts` of a person, and `staff`; erases a person |
-| `POST /v1/release` | `resolve` | Opens a server that is closed: `by`, `reason` |
+| `POST /v1/release` | `resolve` | Opens a server that is closed, or confirms its clock [after 7 days without an entry](#how-long-it-is-kept): `by`, `reason` |
 | `GET /v1/journal?from=N` | `audit` | The entries, which name nobody |
 | `GET /v1/records/HANDLE/decisions` | `audit` | Every program that was told yes because of a record |
 | `GET /v1/keys`, `GET /health` | none | The public key of the records; whether the server is ready |
@@ -344,7 +537,7 @@ echo $! > stir-test.pid
 consent-server init --data test-data --stop-log test-stop-log
 consent-server serve --data test-data --stop-log test-stop-log --listen 127.0.0.1:8447 \
   --rules rules.toml --tokens tokens.toml --stir-test-trust stir-test \
-  --tls-cert tls/ml-dsa-cert.pem --tls-key tls/ml-dsa-key.pem \
+  --tls-cert tls/cert.pem --tls-key tls/key.pem \
   --allow-stop-log-on-same-volume > test-server.log 2>&1 &
 echo $! > test-server.pid
 cat > switchboard <<'END'
@@ -409,19 +602,52 @@ in the stop log, before the server says that it is done.
   apart from it: whoever has both can read the contacts.
 - At each start the server compares both. If the database is behind, it does again what the
   stop log has, and begins a new epoch. A yes that was lost stays lost.
-- An erasure blanks what named the person in both files. A copy that you keep of the stop log
-  still has it.
+- An erasure blanks what named the person in both files, and a deletion what was about the call. A
+  copy that you keep of the stop log still has it.
+- Three kinds of acts stay after a deletion, because an older copy needs them: the end of a hold, the
+  closing of a dispute, and a dispute about all that a person said. They have random names of calls,
+  and the last one the id of the person until an erasure. None has a contact or a number.
+- With `record_days`, acts about calls that are older than that and a year are blank too. By then every
+  yes in a backup from before them has ended. The end of a hold and the closing of a dispute stay.
 - If the stop log is missing, older or changed, **every answer is no** until a member of staff
   has looked and sent `POST /v1/release`. That is in the journal.
 
 Somebody who restores both together to one old moment is not noticed.
+
+## Certificates
+
+The certificate proves which server this is. With a key for ML-DSA
+([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)) that proof is post-quantum too. As far as
+we know no public authority issues such a certificate, so it is for a private network. A server can
+have two: one with ML-DSA, and a classical one for clients that have no ML-DSA in TLS.
+
+- `consent-server cert create` writes both into `cert.pem`, their keys into `key.pem` and both
+  authorities into `ca.pem`, the classical one first. `--algorithm es256`, `ml-dsa-65` or
+  `ml-dsa-87` makes one alone. It never overwrites a file. vcon-server and sipnab have the same
+  command, and the files fit.
+- The server takes the certificates of a file in any order, with those that vouch for them. Other
+  programs mostly read the first: put one pair after the other, each certificate before those that
+  vouch for it.
+- Certificates can also be in files of their own. Then `--tls-cert` and `--tls-key` are there twice.
+- A client that says it checks ML-DSA gets that certificate. Every other client gets the classical
+  one, and so does one that offers cipher suites of TLS 1.2 alone, which has none for ML-DSA. Such
+  a client needs `--allow-classical-tls`.
+- So a client with ML-DSA has to trust the authority of that certificate. `ca.pem` has both. If
+  yours are two, give the clients both before you start the server with two certificates.
+- Two certificates of one kind, a key without its certificate, or a certificate that has no key and
+  is in the chain of no other stop the start. The message has the file, the place in it and the reason. At a SIGHUP the same
+  is refused, and the old certificates stay.
+
+A client that trusts both authorities still trusts the classical one: whoever breaks ECDSA can
+pretend to be the server. To close that, give clients the authority with ML-DSA alone, or
+`--require-post-quantum-certificate`.
 
 ## What is protected, and how
 
 | What | How |
 |---|---|
 | Connections | TLS 1.3 with ML-KEM ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)) only. `--allow-classical-tls` lets others in, and each start warns |
-| Certificates | ML-DSA ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)) for clients that can check it, and a classical one for others. A client can demand the first with `--require-post-quantum-certificate` |
+| Certificates | ML-DSA ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)) for clients that can check it, and a [classical one](#certificates) for others. A client can demand the first with `--require-post-quantum-certificate` |
 | Records and checkpoints | Signed with ML-DSA-65, or ML-DSA-87 with `init --algorithm ml-dsa-87`. There is no classical choice. `alg` is in each signature |
 | Contacts, Call-IDs, names of staff | AES-256-GCM, contacts under a key for each person, which an erasure destroys |
 | Finding a number | HMAC-SHA-384 with a secret key |

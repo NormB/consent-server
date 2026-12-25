@@ -6,7 +6,7 @@
 //!
 //! These signatures are ES256: the standard fixes that. They are not post-quantum.
 
-mod certificate;
+pub(crate) mod certificate;
 mod der;
 mod emulate;
 mod fetch;

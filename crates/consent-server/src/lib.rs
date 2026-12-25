@@ -7,6 +7,7 @@
 //! **This library makes no promise about its names:** what is stable is the command
 //! and the interface over HTTPS.
 
+mod basis;
 mod certificate;
 mod clock;
 mod crypto;

@@ -14,7 +14,7 @@ use crate::clock::from_text;
 use crate::crypto::{random_below, random_name, seal};
 use crate::error::Refusal;
 use crate::model::{
-    About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, PromptWord, Proof, word,
+    About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, MAX_DAYS, PromptWord, Proof, word,
 };
 use crate::store::{Change, Filed, Filing, is_yes, person_key};
 
@@ -24,9 +24,8 @@ const MAX_PARTIES: usize = 64;
 /// Evidence that was seen so long before or after it came is late, in milliseconds.
 const LATE_MS: u64 = 10_000;
 
-/// How long the yes of a line lasts, in days, and the longest time for any yes.
+/// How long the yes of a line lasts, in days.
 const LINE_DAYS: u64 = 90;
-const MAX_DAYS: u64 = 365;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,13 +179,17 @@ impl Service {
     pub(crate) fn join(&self, id: &str, new: &NewParty) -> Outcome {
         let mut store = self.store();
         let session = store.session(id)?;
+        if session.removed {
+            let text = "the data of this conversation was removed";
+            return Err(Refusal::new(409, "removed", text));
+        }
         let place = session.parties.len();
         if place >= MAX_PARTIES {
             return Err(Refusal::new(400, "too-many", "that are too many parties"));
         }
         let now = self.clock.now();
-        let joined =
-            Act::Joined { session: id.to_owned(), party: place, kind: new.kind, time: now };
+        let (session, time) = (id.to_owned(), store.act_time(now));
+        let joined = Act::Joined { session, party: place, kind: new.kind, time };
         let child = Act::Child { session: id.to_owned(), party: place };
         let acts = if new.child { vec![joined, child] } else { vec![joined] };
         let ((), copied) = store.stop(now, &acts, |change| change.add_party(id, place, new))?;
@@ -281,7 +284,10 @@ impl Service {
             By::Speech => "speech",
             By::StaffLogin => "staff-login",
         };
+        let answer_id = random_name("ans_")?;
         let (mut acts, mut yeses, mut handles) = (Vec::new(), Vec::new(), Vec::new());
+        // A purpose with a yes that the text did not ask for.
+        let mut not_named = None;
         for (word, yes) in &new.answers {
             let Some(rule) = rules.get(&purpose(word)?) else {
                 let text = format!("{word}: the rules do not name this purpose");
@@ -298,8 +304,12 @@ impl Service {
             };
             let handle = random_name("rec_")?;
             handles.push(json!({"purpose": word, "handle": handle}));
-            if *yes {
-                let earlier = store.records(&session_now, Some(word))?;
+            if *yes
+                && !settings.rules.is_asked_by(&new.prompt.id, new.prompt.version, &purpose(word)?)
+            {
+                not_named.get_or_insert(word);
+            } else if *yes {
+                let earlier = store.records(&session_now, Some(&[word.as_str()]))?;
                 yeses.push((
                     word,
                     about.clone(),
@@ -309,19 +319,27 @@ impl Service {
             } else {
                 acts.push(Act::No {
                     handle,
-                    time: now,
+                    time: store.act_time(now),
                     about,
                     purpose: word.clone(),
                     recipient: new.recipient.clone(),
                     answer: AnswerWord::Refused,
                     prompt: Some(new.prompt.clone()),
                     by: by.to_owned(),
+                    answer_id: Some(answer_id.clone()),
                 });
             }
         }
         // A no is never refused for a formal reason.
         let mut refusal = None;
-        if !yeses.is_empty() {
+        if let Some(word) = not_named {
+            let PromptWord { id, version, .. } = &new.prompt;
+            let text = format!(
+                "{word}: the rules do not say that version {version} of the text {id:?} names this \
+                 purpose, and no yes is filed"
+            );
+            refusal = Some(Refusal::new(409, "not-in-text", text));
+        } else if !yeses.is_empty() {
             refusal = if now.abs_diff(seen) > LATE_MS {
                 let text = "the yes was seen more than 10 seconds from now, and is not filed";
                 Some(Refusal::new(409, "late", text))
@@ -369,6 +387,7 @@ impl Service {
                         evidence: evidence.clone(),
                         level: 0,
                         replaces,
+                        answer_id: Some(answer_id.clone()),
                         test: false,
                     },
                 })?;

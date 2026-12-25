@@ -35,9 +35,9 @@ impl Process {
             .arg("--tokens")
             .arg(files.place.join("tokens.toml"))
             .arg("--tls-cert")
-            .arg(tls.join("ml-dsa-cert.pem"))
+            .arg(tls.join("cert.pem"))
             .arg("--tls-key")
-            .arg(tls.join("ml-dsa-key.pem"))
+            .arg(tls.join("key.pem"))
             .stderr(Stdio::piped());
         if let Some(point) = crash {
             command.env("CONSENT_SERVER_TEST_CRASH", point);

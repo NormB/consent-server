@@ -8,13 +8,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::sessions::{ScopeWord, replaced};
-use super::{Outcome, Service, ago_s, number, party, purpose, recipient};
+use super::{Outcome, Service, ago_s, number, party, purpose, recipient, too_old};
 use crate::crypto::{StoreKeys, base64url, is_equal, random, random_below, random_name, unseal};
 use crate::error::Refusal;
 use crate::messages::Message;
 use crate::model::{
-    About, Act, AnswerWord, Body, ChannelWord, ContactKind, DAY_MS, DetailWord, KindWord,
-    PromptWord, Proof, Refused, from_word, word,
+    About, Act, AnswerWord, Body, ChannelWord, ContactKind, DAY_MS, DetailWord, KindWord, MAX_DAYS,
+    PromptWord, Proof, Refused, Times, from_word, word,
 };
 use crate::rules_file::RulesFile;
 use crate::store::{Change, Filing, Store, person_key};
@@ -130,8 +130,10 @@ fn choose(
             value: String::from_utf8_lossy(&value).into_owned(),
             evidence: Proof::Confirmation {
                 channel,
-                unchanged_s: began.saturating_sub(row.get(4)?) / 1000,
-                confirmed_ago_s: ago_s(row.get(5)?, now),
+                times: Times::new(
+                    began.saturating_sub(row.get(4)?) / 1000,
+                    ago_s(row.get(5)?, now),
+                ),
                 same_number: calling == Some(&search),
             },
         }));
@@ -261,6 +263,7 @@ impl Service {
         let mut store = self.store();
         let now = self.clock.now();
         let session = store.session(id)?;
+        too_old(&session)?;
         let line = party(&session, new.party)?;
         if line.kind != KindWord::Human {
             return Err(Refusal::new(409, "not-a-person", "a program can give no consent"));
@@ -375,7 +378,7 @@ impl Service {
                     WHERE c.search = ?1 AND a.channel = ?2 AND a.time > ?3 AND a.state != 'no'
                     ORDER BY a.time";
                 let mut statement = store.db().prepare(sql)?;
-                let since = now.saturating_sub(NO_MS);
+                let since = store.act_time(now).saturating_sub(NO_MS);
                 let rows = statement
                     .query_map(params![from, word(&reply.channel), since], |row| {
                         Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -401,7 +404,7 @@ impl Service {
                     let person = Some(person);
                     acts.push(Act::Dispute {
                         id,
-                        time: now,
+                        time: store.act_time(now),
                         person,
                         session,
                         party,
@@ -491,11 +494,12 @@ impl Change<'_> {
         self.db.execute(sql, params![asked.contact, self.now])?;
         let Some(session) = &asked.session else { return Ok(()) };
         let session = self.session(session)?;
+        let answer_id = random_name("ans_")?;
         for item in &asked.shown.items {
             let all = item.scope == Some(ScopeWord::All);
             let person = asked.person.clone();
             let about = About::Person { person, session: (!all).then(|| session.id.clone()) };
-            let earlier = self.records(&session, Some(&item.purpose))?;
+            let earlier = self.records(&session, Some(&[item.purpose.as_str()]))?;
             let replaces = replaced(&earlier, &about, item.recipient.as_deref());
             self.file(Filing {
                 since: all.then_some(session.began),
@@ -511,7 +515,7 @@ impl Change<'_> {
                     recipient: item.recipient.clone(),
                     answer: AnswerWord::Given,
                     detail: Some(item.detail.unwrap_or(DetailWord::Full)),
-                    until: Some(self.now + 365 * DAY_MS),
+                    until: Some(self.now + MAX_DAYS * DAY_MS),
                     prompt: Some(PromptWord {
                         id: "message".to_owned(),
                         version: u32::try_from(asked.shown.rules).unwrap_or(u32::MAX),
@@ -521,6 +525,7 @@ impl Change<'_> {
                     evidence: vec![asked.evidence.clone()],
                     level: 0,
                     replaces,
+                    answer_id: Some(answer_id.clone()),
                     test: false,
                 },
             })?;

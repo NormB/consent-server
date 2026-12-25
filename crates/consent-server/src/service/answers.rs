@@ -2,13 +2,14 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! "May I?"
 
-use consent::{Code, Decision, No, Question, Recipient, Yes, may_i};
+use consent::{Basis, Code, Decision, No, Question, Recipient, Yes, may_i};
 use rusqlite::{OptionalExtension as _, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Outcome, Service, conversation, name, purpose, recipient};
 use crate::Error;
+use crate::basis::{CALL_DATA, covered};
 use crate::clock::to_text;
 use crate::crypto::random_name;
 use crate::error::Refusal;
@@ -65,7 +66,9 @@ fn judge(
     question.detail = about.detail.into();
     let records = records
         .iter()
-        .map(|one| one.body.record(one.seq, &one.about, one.replaces, one.disputed, unit))
+        .map(|one| {
+            one.body.record(one.seq, &one.about, one.since, one.replaces, one.disputed, unit)
+        })
         .collect::<Result<Vec<_>, Error>>()?;
     Ok(may_i(&rules.rules, &question, &records, unit.from(now)))
 }
@@ -104,17 +107,17 @@ fn no(store: &Store, no: &No) -> Value {
     })
 }
 
-fn yes(store: &Store, yes: &Yes, decision: &str, records: &[Filed]) -> Value {
+fn yes(store: &Store, yes: &Yes, decision: &str, purpose: &str, records: &[Filed]) -> Value {
+    let filed = |basis: &Basis| records.iter().find(|one| one.seq == basis.record);
     let basis = yes.basis.iter().map(|basis| {
-        let record = records.iter().find(|one| one.seq == basis.record);
         json!({
             "party": basis.party,
-            "record": record.map(|one| &one.body.handle),
+            "record": filed(basis).map(|one| &one.body.handle),
             "level": basis.level.number(),
             "method": basis.method,
         })
     });
-    json!({
+    let mut answer = json!({
         "allow": true,
         "decision": decision,
         "agreed_since": to_text(yes.agreed_since.unix() * 1000),
@@ -122,16 +125,42 @@ fn yes(store: &Store, yes: &Yes, decision: &str, records: &[Filed]) -> Value {
         "basis": basis.collect::<Vec<_>>(),
         "rules": yes.rules,
         "position": position(store),
-    })
+    });
+    // What it is made from, and so ends with.
+    if !yes.sources.is_empty() {
+        let sources = yes.sources.iter().map(|basis| {
+            let record = filed(basis);
+            json!({
+                "party": basis.party,
+                "record": record.map(|one| &one.body.handle),
+                "purpose": record.map(|one| &one.body.purpose),
+            })
+        });
+        answer["sources"] = sources.collect();
+    }
+    if purpose == CALL_DATA {
+        let parties: Vec<_> = yes.basis.iter().map(|basis| basis.party).collect();
+        covered(&mut answer, &parties);
+    }
+    answer
+}
+
+/// The numbers of the records that a yes rests on, each once.
+fn rests_on(yes: &Yes) -> Vec<u64> {
+    let mut records: Vec<_> =
+        yes.basis.iter().chain(&yes.sources).map(|basis| basis.record).collect();
+    records.sort_unstable();
+    records.dedup();
+    records
 }
 
 impl Change<'_> {
     /// Stores which records a decision rests on. Returns whether one is new.
     fn rests_on(&self, decision: &str, yes: &Yes) -> Result<bool, Refusal> {
         let mut is_new = false;
-        for basis in &yes.basis {
+        for record in rests_on(yes) {
             let sql = "INSERT OR IGNORE INTO basis (decision, record) VALUES (?1, ?2)";
-            is_new |= self.db.prepare_cached(sql)?.execute(params![decision, basis.record])? == 1;
+            is_new |= self.db.prepare_cached(sql)?.execute(params![decision, record])? == 1;
         }
         Ok(is_new)
     }
@@ -139,7 +168,8 @@ impl Change<'_> {
 
 /// The handles of the records that a yes rests on.
 fn handles<'a>(yes: &Yes, records: &'a [Filed]) -> Vec<&'a str> {
-    let rests = |one: &&Filed| yes.basis.iter().any(|basis| basis.record == one.seq);
+    let numbers = rests_on(yes);
+    let rests = |one: &&Filed| numbers.contains(&one.seq);
     records.iter().filter(rests).map(|one| one.body.handle.as_str()).collect()
 }
 
@@ -157,14 +187,28 @@ impl Service {
             return Ok(Err(plain_no(store, rules, "not-ready", &why)));
         }
         let session = store.session(session)?;
+        // What may be kept all the same. It is beside a no, so nobody can take it for a yes.
+        let with_basis = |mut no: Value, has_objection: bool| {
+            if about.purpose == CALL_DATA {
+                let offers = rules.offers(now, has_objection);
+                if !offers.is_empty() {
+                    no["other_basis"] = offers.into();
+                }
+            }
+            no
+        };
         if session.deleted {
             let text = "somebody of this conversation asked for its deletion";
-            return Ok(Err(plain_no(store, rules, "deleted", text)));
+            // Whoever wants it gone also objects.
+            return Ok(Err(with_basis(plain_no(store, rules, "deleted", text), true)));
         }
-        let records = store.records(&session, Some(about.purpose))?;
+        let records = store.records(&session, Some(&rules.with_sources(about.purpose)))?;
         Ok(match judge(rules, &session, &records, about, now, false)? {
             Decision::Yes(yes) => Ok((yes, records)),
-            Decision::No(reasons) => Err(no(store, &reasons)),
+            Decision::No(reasons) => {
+                let has_objection = store.has_objection(&session.id)?;
+                Err(with_basis(no(store, &reasons), has_objection))
+            }
         })
     }
 
@@ -207,7 +251,7 @@ impl Service {
             change.event("decision", &text)?;
             Ok(())
         })?;
-        Ok(yes(&store, &given, &id, &records))
+        Ok(yes(&store, &given, &id, &ask.purpose, &records))
     }
 
     /// The same question again, for a long act. A yes that rests on nothing new is not
@@ -233,23 +277,19 @@ impl Service {
         let about = About { purpose: &purpose, recipient: recipient.as_deref(), detail };
         match self.decide(&store, rules, &session, &about)? {
             Ok((given, records)) => {
-                let known: u64 = store.db().query_row(
-                    "SELECT count(*) FROM basis WHERE decision = ?1
-                        AND record IN (SELECT value FROM json_each(?2))",
-                    params![
-                        id,
-                        json!(given.basis.iter().map(|b| b.record).collect::<Vec<_>>()).to_string()
-                    ],
-                    |row| row.get(0),
-                )?;
-                if known != given.basis.len() as u64 {
+                let wanted = rests_on(&given);
+                let sql = "SELECT count(*) FROM basis WHERE decision = ?1
+                    AND record IN (SELECT value FROM json_each(?2))";
+                let values = params![id, json!(wanted).to_string()];
+                let known: u64 = store.db().query_row(sql, values, |row| row.get(0))?;
+                if known != wanted.len() as u64 {
                     store.change(self.clock.now(), |change| {
                         change.rests_on(id, &given)?;
                         let records = handles(&given, &records);
                         change.event("decision", &json!({"decision": id, "records": records}))
                     })?;
                 }
-                Ok(yes(&store, &given, id, &records))
+                Ok(yes(&store, &given, id, &purpose, &records))
             }
             Err(no) => {
                 if store.ready(self.clock.now()).is_ok() {
@@ -299,7 +339,8 @@ impl Service {
         if session.deleted {
             return Ok(answer("deleted", &[]));
         }
-        let records = store.records(&session, Some(&asked.purpose))?;
+        let records =
+            store.records(&session, Some(&settings.rules.with_sources(&asked.purpose)))?;
         if records.iter().any(|one| one.disputed) {
             return Ok(answer("disputed", &[]));
         }

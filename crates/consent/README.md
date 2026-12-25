@@ -22,6 +22,10 @@ chooses: the library does not guess the law.
 - **A no** means that it is not on file. It does not mean that the act is
   unlawful.
 
+A purpose can be made from another one, as a transcript is from a recording: `PurposeRule::from`. Then a
+no to the source is a no to this too, until a yes to this in a later answer, and a yes holds only while
+that to the source does. The records need `given_in` for that: which of them were one answer.
+
 The library opens no file and no socket, and has no clock: the caller gives it the
 records and the time. The caller also says what was checked. It checks no
 signature and sends no message itself.

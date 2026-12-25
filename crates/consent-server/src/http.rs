@@ -421,6 +421,19 @@ impl Asked<'_> {
                 service.recordings(self.parameter("recorder").unwrap_or_default())
             }
 
+            ["v1", "sessions", id, "hold"] if post => {
+                self.by(Right::Resolve)?;
+                service.hold(id, &self.read()?)
+            }
+            ["v1", "sessions", id, "hold", "end"] if post => {
+                self.by(Right::Resolve)?;
+                service.end_hold(id, &self.read()?)
+            }
+            ["v1", "receipts"] if post => {
+                self.by(Right::Audit)?;
+                service.receipts(&self.read()?)
+            }
+
             ["v1", "withdrawals"] if post => {
                 let caller = self.by(Right::Stop)?;
                 service.withdraw(&caller.name, &self.read()?)
@@ -436,6 +449,18 @@ impl Asked<'_> {
             ["v1", "disputes", id, "close"] if post => {
                 self.by(Right::Resolve)?;
                 service.close_dispute(id, &self.read()?)
+            }
+            ["v1", "objections"] if post => {
+                let caller = self.by(Right::Stop)?;
+                service.object(&caller.name, &self.read()?)
+            }
+            ["v1", "objections", id] if get => {
+                self.by(Right::Audit)?;
+                service.objection(id)
+            }
+            ["v1", "objections", id, "overrule"] if post => {
+                self.by(Right::Resolve)?;
+                service.overrule(id, &self.read()?)
             }
             ["v1", "release"] if post => {
                 self.by(Right::Resolve)?;

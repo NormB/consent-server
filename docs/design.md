@@ -1,6 +1,6 @@
 # Design of consent-server
 
-State: 23 December 2026. **Version 0.2 is built**: levels 0, 1 and 2, and one recorder. What is
+State: 25 December 2026. **Version 0.3 is built**: levels 0, 1 and 2, and one recorder. What is
 for later is a plan, and says so. This document says how it works and why. The exact
 rules are in [spec.md](spec.md); where the two differ, the specification holds.
 
@@ -74,6 +74,19 @@ other.
 |---|---|---|
 | `participant` | `record`, `transcribe` | 0: no name is needed |
 | `person` | `share`, `train`, `keep`, and any yes for future calls | 2 |
+
+What was said is one thing, as sound or as text. So the rule for `transcribe`, which is also the
+purpose for captions, summaries and notes, may not be weaker than that for `record`.
+
+**What is made from a recording ends with it.** A purpose can name its source with `from`. A no to the
+source is a no to it, until a yes to it in a later answer. Each record has a random word for the
+answer in which it was given, because an order in time alone would let one answer say no to
+the sound and yes to its text. In doubt the no wins.
+
+**Another reason in law is not consent.** What an operator keeps of a call for an invoice stands in
+`other_basis`, beside `allow: false`. So a program that does not know the field keeps nothing. It is for call
+data alone, from a closed list of fields, and an objection ends what rests on an interest of
+the operator.
 
 **Four rules keep Jane's yes from becoming John's:**
 
@@ -496,6 +509,7 @@ something was written, not whether it was true.
 |---|---|
 | **0.1**, built | The server with levels 0 and 2, messages through a program of the operator, withdrawal, dispute and the withdrawal reference, "who relied on it", journal and stop log, and one recorder that really stops |
 | **0.2**, built | Level 1: the check of signed numbers, with the lists of the United States, and an emulation for tests |
+| **0.3**, built | What is made from a recording ends with it; what a text asks for; the end of stored data by age, deletion with a receipt, and holds; what is kept of a call without a yes, and objections |
 | After that | Questions from vcon-server and sipnab; a page where people see and stop their consents; tools for AI agents that may ask and stop; level 3; representatives; a second server |
 
 No dates are promised. Shape: a library without network, files or clock (`consent`), one

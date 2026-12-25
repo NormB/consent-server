@@ -4,8 +4,8 @@
 //! in milliseconds since 1970, UTC.
 
 use consent::{
-    Answer, Attestation, Channel, Contact, ConversationId, Detail, Evidence, PartyKind, PersonId,
-    Prompt, Purpose, Recipient, Record, Scope, Subject, Time,
+    Answer, AnswerId, Attestation, Channel, Contact, ConversationId, Detail, Evidence, PartyKind,
+    PersonId, Prompt, Purpose, Recipient, Record, Scope, Subject, Time,
 };
 use serde::{Deserialize, Serialize};
 
@@ -93,6 +93,105 @@ impl From<AttestationWord> for Attestation {
     }
 }
 
+/// Why the data of a conversation has to stay. Whoever asks for its deletion gets this word, so
+/// it is never a text that somebody wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum HoldWord {
+    LegalHold,
+    Dispute,
+    Billing,
+}
+
+/// What a member of staff found about a dispute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Found {
+    /// It was that person after all.
+    SamePerson,
+    /// It was somebody else.
+    OtherPerson,
+}
+
+/// The longest time for any yes, in days.
+pub(crate) const MAX_DAYS: u64 = 365;
+
+/// What the file of a person said about a contact when it was used. The exact times would
+/// say when the contact was filed, so a record has only what the level asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredTimes")]
+pub(crate) struct Times {
+    /// How long the contact had been on file when the call began.
+    unchanged: Unchanged,
+    /// How long ago it was confirmed to be the person's.
+    confirmed: Confirmed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Unchanged {
+    #[serde(rename = "at-least-7-days")]
+    Long,
+    #[serde(rename = "less-than-7-days")]
+    Short,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Confirmed {
+    #[serde(rename = "within-a-year")]
+    Lately,
+    #[serde(rename = "more-than-a-year-ago")]
+    LongAgo,
+}
+
+/// As they are written now, and as 0.2 wrote them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredTimes {
+    Words { unchanged: Unchanged, confirmed: Confirmed },
+    Exact { unchanged_s: u64, confirmed_ago_s: u64 },
+}
+
+impl From<StoredTimes> for Times {
+    fn from(stored: StoredTimes) -> Self {
+        match stored {
+            StoredTimes::Words { unchanged, confirmed } => Self { unchanged, confirmed },
+            StoredTimes::Exact { unchanged_s, confirmed_ago_s } => {
+                Self::new(unchanged_s, confirmed_ago_s)
+            }
+        }
+    }
+}
+
+const UNCHANGED_S: u64 = 7 * DAY_MS / 1000;
+const CONFIRMED_S: u64 = 365 * DAY_MS / 1000;
+
+impl Times {
+    pub(crate) const fn new(unchanged_s: u64, confirmed_ago_s: u64) -> Self {
+        Self {
+            unchanged: if unchanged_s >= UNCHANGED_S { Unchanged::Long } else { Unchanged::Short },
+            confirmed: if confirmed_ago_s <= CONFIRMED_S {
+                Confirmed::Lately
+            } else {
+                Confirmed::LongAgo
+            },
+        }
+    }
+
+    /// As the library judges it.
+    const fn contact(self) -> Contact {
+        Contact::Personal {
+            unchanged_s: match self.unchanged {
+                Unchanged::Long => UNCHANGED_S,
+                Unchanged::Short => 0,
+            },
+            confirmed_ago_s: match self.confirmed {
+                Confirmed::Lately => CONFIRMED_S,
+                Confirmed::LongAgo => u64::MAX,
+            },
+        }
+    }
+}
+
 /// Evidence as it is stored. Each kind has been checked by the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -102,8 +201,8 @@ pub(crate) enum Proof {
     /// is the person's alone.
     SignedNumber {
         attestation: AttestationWord,
-        unchanged_s: u64,
-        confirmed_ago_s: u64,
+        #[serde(flatten)]
+        times: Times,
         /// A code over the token: if it comes in a second call, it counts in neither.
         token: String,
         /// It comes from an emulation. It counts only for a server that runs with one.
@@ -113,9 +212,8 @@ pub(crate) enum Proof {
     /// that is the person's alone.
     Confirmation {
         channel: ChannelWord,
-        /// How long the contact had been on file when the call began.
-        unchanged_s: u64,
-        confirmed_ago_s: u64,
+        #[serde(flatten)]
+        times: Times,
         same_number: bool,
     },
 }
@@ -124,22 +222,18 @@ impl From<&Proof> for Evidence {
     fn from(proof: &Proof) -> Self {
         match *proof {
             Proof::StaffLogin => Self::StaffLogin,
-            Proof::SignedNumber { attestation, unchanged_s, confirmed_ago_s, .. } => {
-                Self::SignedNumber {
-                    attestation: attestation.into(),
-                    checks_passed: true,
-                    contact: Contact::Personal { unchanged_s, confirmed_ago_s },
-                }
-            }
-            Proof::Confirmation { channel, unchanged_s, confirmed_ago_s, same_number } => {
-                Self::Confirmation {
-                    channel: channel.into(),
-                    contact: Contact::Personal { unchanged_s, confirmed_ago_s },
-                    code_from_call: true,
-                    reached_contact: true,
-                    same_number,
-                }
-            }
+            Proof::SignedNumber { attestation, times, .. } => Self::SignedNumber {
+                attestation: attestation.into(),
+                checks_passed: true,
+                contact: times.contact(),
+            },
+            Proof::Confirmation { channel, times, same_number } => Self::Confirmation {
+                channel: channel.into(),
+                contact: times.contact(),
+                code_from_call: true,
+                reached_contact: true,
+                same_number,
+            },
         }
     }
 }
@@ -212,8 +306,9 @@ pub(crate) struct Body {
     /// `participant` or `person`.
     pub(crate) about: String,
     pub(crate) subject: String,
-    /// For a person: all conversations that began at this time or later.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Only in records of 0.2: for a person all conversations that began at this time or
+    /// later. It is the start of a call, so now only the working tables have it.
+    #[serde(default, skip_serializing)]
     pub(crate) since: Option<u64>,
     pub(crate) purpose: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,6 +327,9 @@ pub(crate) struct Body {
     pub(crate) level: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) replaces: Option<String>,
+    /// A random word that all records of one answer have. Those of 0.2 have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) answer_id: Option<String>,
     /// It was filed while the server ran with an emulation of signed numbers. Such a yes
     /// is none for a server that does not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -239,12 +337,45 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    /// The record as the library judges it. `replaces` is the number of the record
-    /// that this one names.
+    /// The answer that this is from. A no of 0.2 names none and then is one of its own, so that a
+    /// later yes can end it. Of a yes nobody can tell: it could be older than it looks.
+    pub(crate) fn answer(&self) -> Option<&str> {
+        let own = (self.answer != AnswerWord::Given).then_some(self.handle.as_str());
+        self.answer_id.as_deref().or(own)
+    }
+
+    /// A no, or a yes that was taken back.
+    pub(crate) fn no(what: Refused, answer: AnswerWord, time: u64, by: String) -> Self {
+        let Refused { handle, purpose, recipient } = what;
+        Self {
+            handle,
+            time,
+            about: String::new(),
+            subject: String::new(),
+            since: None,
+            purpose,
+            recipient,
+            answer,
+            detail: None,
+            until: None,
+            prompt: None,
+            by,
+            evidence: Vec::new(),
+            level: 0,
+            replaces: None,
+            answer_id: None,
+            test: false,
+        }
+    }
+
+    /// The record as the library judges it. `since` is from when on it counts for all
+    /// conversations of a person, and `replaces` the number of the record that this one
+    /// names.
     pub(crate) fn record(
         &self,
         number: u64,
         about: &About,
+        since: Option<u64>,
         replaces: Option<u64>,
         disputed: bool,
         unit: Unit,
@@ -256,7 +387,7 @@ impl Body {
             }
             About::Person { person, session } => Subject::Person {
                 person: PersonId::new(person),
-                scope: match (session, self.since) {
+                scope: match (session, since) {
                     (Some(session), _) => Scope::One(ConversationId::new(session)),
                     (None, Some(since)) => Scope::Since(unit.from(since)),
                     (None, None) => return Err(damaged()),
@@ -275,6 +406,7 @@ impl Body {
         let purpose: Purpose = self.purpose.parse().map_err(|_| damaged())?;
         let mut record = Record::new(number, subject, purpose, answer);
         record.replaces = replaces;
+        record.given_in = self.answer().map(AnswerId::new);
         record.recipient = self.recipient.as_deref().map(Recipient::new);
         record.prompt =
             self.prompt.as_ref().map(|p| Prompt::new(p.id.clone(), p.version, p.language.clone()));
@@ -308,6 +440,8 @@ pub(crate) enum Act {
         answer: AnswerWord,
         prompt: Option<PromptWord>,
         by: String,
+        #[serde(default)]
+        answer_id: Option<String>,
     },
     /// Every use of what was filed for a person, or in one call for them.
     Dispute {
@@ -322,9 +456,43 @@ pub(crate) enum Act {
         #[serde(default)]
         lines: Vec<(String, usize)>,
     },
-    /// Whoever keeps the recordings of this conversation has to delete them.
+    /// A member of staff has looked at a dispute. It is no stop, but without it a restore would
+    /// open the dispute again, and that would keep what was deleted since.
+    DisputeClosed {
+        id: String,
+        time: u64,
+        outcome: Found,
+        /// The calls in which it was somebody else.
+        calls: Vec<String>,
+    },
+    /// Somebody does not want that the operator keeps call data for its own interest: of this
+    /// call, or of all calls of a person.
+    Objection {
+        id: String,
+        time: u64,
+        #[serde(flatten)]
+        about: About,
+    },
+    /// Whoever keeps the recordings of this conversation has to delete them, and its data here
+    /// goes too, unless something keeps it.
     Delete {
         session: String,
+        /// The numbers of the acts about it, which are blank now.
+        #[serde(default)]
+        blanks: Vec<u64>,
+    },
+    /// Nothing about this conversation is removed, for this reason.
+    Hold {
+        session: String,
+        reason: HoldWord,
+    },
+    HoldEnded {
+        session: String,
+    },
+    /// These acts are older than any yes that a copy of the database from before them can have,
+    /// and are blank now.
+    Aged {
+        blanks: Vec<u64>,
     },
     /// `person` is a code over the id: this act stays when the person is gone.
     Erase {
@@ -375,21 +543,88 @@ pub(crate) enum Act {
 }
 
 impl Act {
-    /// Whether it says who somebody is.
-    pub(crate) fn names(&self, id: &str) -> bool {
+    /// The person whom it names, if it does.
+    pub(crate) fn person(&self) -> Option<&str> {
         match self {
-            Self::No { about, .. } => about.person() == Some(id),
-            Self::Dispute { person, .. } => person.as_deref() == Some(id),
+            Self::No { about, .. } | Self::Objection { about, .. } => about.person(),
+            Self::Dispute { person, .. } => person.as_deref(),
             Self::ContactAdded { person, .. }
             | Self::NoStaff { person }
-            | Self::TakenFor { person, .. } => person == id,
+            | Self::TakenFor { person, .. } => Some(person),
             Self::Delete { .. }
+            | Self::Hold { .. }
+            | Self::HoldEnded { .. }
+            | Self::DisputeClosed { .. }
+            | Self::Aged { .. }
             | Self::Erase { .. }
             | Self::ContactEnded { .. }
             | Self::ContactStopped { .. }
             | Self::Joined { .. }
             | Self::Child { .. }
-            | Self::Replayed { .. } => false,
+            | Self::Replayed { .. } => None,
+        }
+    }
+
+    /// The conversation that it is about, if it is one.
+    pub(crate) fn session(&self) -> Option<&str> {
+        match self {
+            Self::No { about, .. } | Self::Objection { about, .. } => about.session(),
+            Self::Dispute { session, .. } => session.as_deref(),
+            Self::Delete { session, .. }
+            | Self::Hold { session, .. }
+            | Self::HoldEnded { session }
+            | Self::Joined { session, .. }
+            | Self::Child { session, .. }
+            | Self::TakenFor { session, .. } => Some(session),
+            Self::Erase { .. }
+            | Self::DisputeClosed { .. }
+            | Self::Aged { .. }
+            | Self::ContactAdded { .. }
+            | Self::ContactEnded { .. }
+            | Self::ContactStopped { .. }
+            | Self::NoStaff { .. }
+            | Self::Replayed { .. } => None,
+        }
+    }
+
+    /// When it was done, if it says so. That of a contact is not one of these: it is the time of a
+    /// clock that nobody has confirmed.
+    pub(crate) const fn time(&self) -> Option<u64> {
+        match self {
+            Self::No { time, .. }
+            | Self::Dispute { time, .. }
+            | Self::DisputeClosed { time, .. }
+            | Self::Objection { time, .. }
+            | Self::Joined { time, .. } => Some(*time),
+            _ => None,
+        }
+    }
+
+    /// Whether it only concerns answers that end, or one call, and so can go when they have. What
+    /// is known of a contact counts for a yes of tomorrow too, and an objection to all calls of a
+    /// person for the next one. In a very old copy a hold or a dispute can still be open, so what
+    /// ended it stays.
+    pub(crate) const fn ages(&self) -> bool {
+        matches!(
+            self,
+            Self::No { .. }
+                | Self::Dispute { .. }
+                | Self::Delete { .. }
+                | Self::Hold { .. }
+                | Self::Joined { .. }
+                | Self::Child { .. }
+                | Self::TakenFor { .. }
+                | Self::Objection { about: About::Participant { .. }, .. }
+        )
+    }
+
+    /// The acts that it says are blank.
+    pub(crate) fn blanks(&self) -> &[u64] {
+        match self {
+            Self::Delete { blanks, .. } | Self::Erase { blanks, .. } | Self::Aged { blanks } => {
+                blanks
+            }
+            _ => &[],
         }
     }
 }
@@ -427,4 +662,30 @@ pub(crate) fn word<T: Serialize>(value: &T) -> String {
 pub(crate) fn from_word<T: for<'a> Deserialize<'a>>(text: &str) -> Result<T, Error> {
     serde_json::from_value(serde_json::Value::String(text.to_owned()))
         .map_err(|_| Error::new(format!("the database has the word {text:?}, which is not known")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_times_of_0_2_are_read_and_not_written_again() {
+        let day = DAY_MS / 1000;
+        for (unchanged_s, confirmed_ago_s, level) in [
+            (7 * day, 365 * day, 2),
+            (400 * day, 0, 2),
+            (7 * day - 1, 0, 0),
+            (7 * day, 365 * day + 1, 0),
+        ] {
+            let old = serde_json::json!({
+                "kind": "confirmation", "channel": "text-message", "unchanged_s": unchanged_s,
+                "confirmed_ago_s": confirmed_ago_s, "same_number": false,
+            });
+            let proof: Proof = serde_json::from_value(old).expect("a proof");
+            assert_eq!(Evidence::from(&proof).level().number(), level);
+            let new = serde_json::to_value(&proof).expect("a text");
+            assert!(new.get("unchanged_s").is_none() && new.get("confirmed_ago_s").is_none());
+            assert_eq!(serde_json::from_value::<Proof>(new).expect("a proof"), proof);
+        }
+    }
 }

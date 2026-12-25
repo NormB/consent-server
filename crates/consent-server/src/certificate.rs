@@ -8,25 +8,28 @@ use std::path::Path;
 
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_65, SignatureAlgorithm,
+    KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_65, PKCS_ML_DSA_87, SignatureAlgorithm,
 };
 use time::{Duration, OffsetDateTime};
 
 use crate::{Error, files};
 
-/// The longest time for which a certificate is made, in days.
-const MAX_DAYS: u16 = 397;
+/// The longest time for which a certificate is made, in days. Some systems refuse one
+/// that is good for longer.
+const MAX_DAYS: u16 = 825;
 
 /// Which certificates [`make_certificate`] makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MadeCertificates {
-    /// One with ECDSA and P-256: `cert.pem` and `key.pem`.
+    /// One with ECDSA and P-256.
     Classical,
-    /// One with ML-DSA-65 ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)):
-    /// `ml-dsa-cert.pem` and `ml-dsa-key.pem`.
+    /// One with ML-DSA-65 ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)).
     MlDsa,
-    /// Both. A client gets the first that it can check.
+    /// One with ML-DSA-87.
+    MlDsa87,
+    /// One with ECDSA and P-256, and after it in the same files one with ML-DSA-65. A
+    /// client gets the second if it can check it.
     Both,
 }
 
@@ -74,16 +77,16 @@ fn make(
 }
 
 /// Makes certificates for a server that nobody on the internet has to trust. In
-/// `directory`, which it makes if it is not there, it writes the certificates for
-/// these `names`, their private keys, and `ca.pem`, which clients trust. The keys of
-/// the authorities are kept nowhere, so nobody can make another certificate that these
+/// `directory`, which it makes if it is not there, it writes `cert.pem` with the
+/// certificates for these `names`, `key.pem` with their private keys, and `ca.pem`, which
+/// clients trust. The keys of the authorities are kept nowhere, so nobody can make another certificate that these
 /// clients trust.
 ///
 /// With `localhost` the addresses 127.0.0.1 and `::1` are in the certificates too.
 ///
 /// # Errors
 ///
-/// If a name is wrong or there is none, if `days` is not 1 to 397, if others can write
+/// If a name is wrong or there is none, if `days` is not 1 to 825, if others can write
 /// in the directory, or if a file is there already.
 pub fn make_certificate(
     directory: &Path,
@@ -96,11 +99,13 @@ pub fn make_certificate(
             "a certificate has at least one name, and is good for 1 to {MAX_DAYS} days"
         )));
     }
-    let classical = (&PKCS_ECDSA_P256_SHA256, "ES256", "");
-    let ml_dsa = (&PKCS_ML_DSA_65, "ML-DSA-65", "ml-dsa-");
+    let classical = (&PKCS_ECDSA_P256_SHA256, "ES256");
+    let ml_dsa = (&PKCS_ML_DSA_65, "ML-DSA-65");
     let which = match which {
         MadeCertificates::Classical => vec![classical],
         MadeCertificates::MlDsa => vec![ml_dsa],
+        MadeCertificates::MlDsa87 => vec![(&PKCS_ML_DSA_87, "ML-DSA-87")],
+        // A program that reads one certificate only mostly takes the first.
         MadeCertificates::Both => vec![classical, ml_dsa],
     };
     if let Ok(found) = directory.metadata() {
@@ -113,23 +118,27 @@ pub fn make_certificate(
         // Others can enter it: ca.pem is for them.
         DirBuilder::new().mode(0o755).create(directory).map_err(Error::file(directory))?;
     }
-    let mut authorities = String::new();
-    let mut made = Vec::new();
-    for (algorithm, what, prefix) in which {
+    let (mut certificates, mut keys, mut authorities) =
+        (String::new(), String::new(), String::new());
+    for (algorithm, what) in which {
         let one = make(names, days, algorithm, what)
             .map_err(|error| Error::new(format!("the certificate: {error}")))?;
+        certificates += &one.certificate;
+        keys += &one.key;
         authorities += &one.authority;
-        made.push((format!("{prefix}cert.pem"), one.certificate, 0o644));
-        made.push((format!("{prefix}key.pem"), one.key, 0o600));
     }
-    made.push(("ca.pem".to_owned(), authorities, 0o644));
-    for (name, ..) in &made {
+    let files = [
+        ("key.pem", keys, 0o600),
+        ("cert.pem", certificates, 0o644),
+        ("ca.pem", authorities, 0o644),
+    ];
+    for (name, ..) in &files {
         let path = directory.join(name);
         if path.symlink_metadata().is_ok() {
             return Err(Error::new(format!("{}: the file is there already", path.display())));
         }
     }
-    for (name, text, mode) in made {
+    for (name, text, mode) in files {
         files::write_new(&directory.join(name), &text, mode)?;
     }
     files::sync_directory(directory)

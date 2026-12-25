@@ -4,7 +4,9 @@
 
 mod answers;
 mod confirm;
+mod keep;
 mod number;
+mod objections;
 mod people;
 mod sessions;
 mod stops;
@@ -92,9 +94,9 @@ impl Service {
         let is_test = stir.as_ref().is_some_and(Checker::is_test);
         let rules = RulesFile::read(&places.rules)?;
         let tokens = Tokens::read(&places.tokens)?;
-        let mut store = Store::open(&places.data, &places.stop_log, clock.now(), is_test)?;
-        store.set_rules(clock.now(), rules.rules.version(), &rules.hash)?;
-        Ok(Self {
+        let mut store = Store::open(&places.data, &places.stop_log, is_test)?;
+        store.set_rules(clock.now(), &rules)?;
+        let service = Self {
             store: Mutex::new(store),
             settings: RwLock::new(Arc::new(Settings { rules, tokens })),
             rules: places.rules.clone(),
@@ -104,7 +106,27 @@ impl Service {
             clock,
             stir,
             wrong: Mutex::default(),
-        })
+        };
+        // After a restore this is there again, before anybody can ask.
+        let now = service.clock.now();
+        let mut store = service.store();
+        if store.ready(now).is_ok() {
+            service.clean(&mut store, now);
+        }
+        drop(store);
+        Ok(service)
+    }
+
+    /// Removes what is too old or was to be deleted. None of it has a yes any more, so a failure
+    /// is no reason to stay away.
+    fn clean(&self, store: &mut Store, now: u64) {
+        if let Err(refusal) = store.sweep(now, self.settings().rules.keep) {
+            eprintln!(
+                "consent-server: not all that is too old or was to be deleted is gone: {}. Each \
+                 checkpoint tries it again",
+                refusal.detail
+            );
+        }
     }
 
     /// Why every answer is no, if that is so.
@@ -134,6 +156,18 @@ impl Service {
         self.settings().rules.rules.clone()
     }
 
+    /// What the rules leave open, see [`RulesFile::gaps`].
+    #[must_use]
+    pub fn rule_gaps(&self) -> Vec<String> {
+        self.settings().rules.gaps(&self.clock)
+    }
+
+    /// What may be kept of a call without a yes, see [`RulesFile::bases`].
+    #[must_use]
+    pub fn bases(&self) -> Vec<String> {
+        self.settings().rules.bases().collect()
+    }
+
     /// Whether signed numbers are checked, and whether that is an emulation.
     #[must_use]
     pub fn checks_numbers(&self) -> Option<bool> {
@@ -155,7 +189,7 @@ impl Service {
         let rules = RulesFile::read(&self.rules)?;
         let tokens = Tokens::read(&self.tokens)?;
         let mut store = self.store();
-        store.set_rules(self.clock.now(), rules.rules.version(), &rules.hash)?;
+        store.set_rules(self.clock.now(), &rules)?;
         // Under the lock of the store, so that no answer mixes old and new.
         *self.settings.write().unwrap_or_else(PoisonError::into_inner) =
             Arc::new(Settings { rules, tokens });
@@ -163,14 +197,21 @@ impl Service {
         Ok(())
     }
 
-    /// Adds a random entry to the journal and signs how far it is.
+    /// Removes what is older than the rules say, does the deletions that had to wait, adds a
+    /// random entry to the journal and signs how far it is.
     ///
     /// # Errors
     ///
     /// If it cannot be written, or while the server is [`closed`](Self::closed).
     pub fn checkpoint(&self) -> Result<(), Error> {
-        let done = self.store().checkpoint(self.clock.now());
-        done.map_err(|refusal| Error::new(format!("no checkpoint: {}", refusal.detail)))
+        let mut store = self.store();
+        let now = self.clock.now();
+        store
+            .checkpoint(now)
+            .map_err(|refusal| Error::new(format!("no checkpoint: {}", refusal.detail)))?;
+        store
+            .sweep(now, self.settings().rules.keep)
+            .map_err(|refusal| Error::new(format!("what is too old: {}", refusal.detail)))
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -235,6 +276,15 @@ fn name(what: &str, text: &str, max: usize) -> Result<(), Refusal> {
 fn party(session: &Session, place: usize) -> Result<&crate::store::Party, Refusal> {
     let found = session.parties.get(place);
     found.ok_or_else(|| Refusal::new(404, "unknown-party", "the session has no such party"))
+}
+
+/// Nobody can say any more from which number this call came, so nothing new is confirmed for it.
+fn too_old(session: &Session) -> Result<(), Refusal> {
+    if session.aged {
+        let text = "this call is too long ago: the codes of its numbers were removed";
+        return Err(Refusal::new(409, "too-old", text));
+    }
+    Ok(())
 }
 
 /// A telephone number as E.164 has it, without the marks that people put in it.

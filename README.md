@@ -74,7 +74,8 @@ a carrier's line.**
 - **Not a judge of the law.** No means that consent is not on file. It does not mean
   that the act is unlawful.
 - **Not a register of other legal grounds.** Who has to record by law does not ask
-  this server.
+  this server. What you keep of call data for an invoice can be named beside a no, and
+  the server does not judge it.
 - **Not an identity provider**, a customer database or a marketing tool.
 - **Not a lie detector.** It says how a claim was checked, never that somebody is
   honest.

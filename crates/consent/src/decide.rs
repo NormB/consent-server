@@ -4,8 +4,8 @@
 
 use crate::evidence::{Evidence, Level};
 use crate::model::{
-    Answer, Conversation, Detail, Party, PartyKind, Purpose, Recipient, Record, Scope, Subject,
-    Time,
+    Answer, Conversation, Detail, Party, PartyKind, PersonId, Purpose, Recipient, Record, Scope,
+    Subject, Time,
 };
 use crate::rules::{About, Parties, PurposeRule, Rules};
 
@@ -47,12 +47,22 @@ pub enum Code {
     Withdrawn,
     /// Somebody said "that was not me", and it is not settled.
     Disputed,
+    /// No to something that this is [made from](PurposeRule::from), and no yes to this in a
+    /// later answer.
+    SourceRefused,
+    /// A yes to something that this is made from was taken back, with no yes to this in a later
+    /// answer.
+    SourceWithdrawn,
+    /// An answer to something that this is made from is disputed.
+    SourceDisputed,
     /// The purpose is about a person, and nobody said who this is.
     NoPerson,
     /// Nothing is on file.
     NoRecord,
     /// The yes has ended.
     Expired,
+    /// The yes to something that this is made from has ended.
+    SourceExpired,
     /// The yes has not begun.
     NotYetValid,
     /// There is a yes, but for less, for another conversation or for another
@@ -82,15 +92,33 @@ impl Code {
             Self::Refused => "refused",
             Self::Withdrawn => "withdrawn",
             Self::Disputed => "disputed",
+            Self::SourceRefused => "source-refused",
+            Self::SourceWithdrawn => "source-withdrawn",
+            Self::SourceDisputed => "source-disputed",
             Self::NoPerson => "no-person",
             Self::NoRecord => "no-record",
             Self::Expired => "expired",
+            Self::SourceExpired => "source-expired",
             Self::NotYetValid => "not-yet-valid",
             Self::NotCovered => "not-covered",
             Self::LevelTooLow { .. } => "level-too-low",
             Self::NotLinked => "not-linked",
             Self::StatedChild => "stated-child",
         }
+    }
+
+    /// Whether it is a no for everybody, also where the yes of one party is enough.
+    fn stops_all(self) -> bool {
+        matches!(
+            self,
+            Self::Refused
+                | Self::Withdrawn
+                | Self::Disputed
+                | Self::SourceRefused
+                | Self::SourceWithdrawn
+                | Self::SourceDisputed
+                | Self::StatedChild
+        )
     }
 }
 
@@ -132,8 +160,10 @@ pub struct Yes {
     /// [`Parties::One`] somebody had, and nobody else has said no since. Nothing
     /// that was taken before it is covered.
     pub agreed_since: Time,
-    /// The records that it rests on.
+    /// The records that it rests on, one for each party that agreed.
     pub basis: Vec<Basis>,
+    /// The records of what this is [made from](PurposeRule::from), whose end is its end too.
+    pub sources: Vec<Basis>,
 }
 
 /// Consent of the required quality is not on file. It does not say that the
@@ -169,7 +199,8 @@ impl Decision {
 /// May I?
 ///
 /// `records` can hold records about other people, conversations and purposes:
-/// they are left out. What is unknown, missing or unclear is a no.
+/// they are left out. Those to the purposes that this one is made from, see
+/// [`Rules::sources`], have to be there. What is unknown, missing or unclear is a no.
 pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Time) -> Decision {
     let no = |mut reasons: Vec<Reason>| {
         reasons.sort_unstable();
@@ -187,7 +218,7 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
         return whole(Code::PartiesNotKnown);
     }
 
-    let mut agreed = Vec::new();
+    let (mut agreed, mut agreed_sources) = (Vec::new(), Vec::new());
     let mut reasons = Vec::new();
     let mut max_age_s = rule.max_age_s;
     let began = question.conversation.began;
@@ -203,7 +234,11 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
         if party.stated_child {
             reasons.push(Reason { code: Code::StatedChild, party: Some(place) });
         }
-        let judged = judge(rule, question, records, now, place, party);
+        let side = Side { rule, purpose: question.purpose, question, records, place, party };
+        let mut judged = judge(&side, now);
+        for (purpose, rule) in rules.sources(question.purpose) {
+            judged.limit(&Side { rule, purpose, ..side }, now);
+        }
         last_no_ended = last_no_ended.max(judged.no_ended.unwrap_or(began));
         match judged.answer {
             Ok(agreement) => {
@@ -212,6 +247,7 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
                 let from = agreement.from.max(party.joined);
                 first = Some(first.map_or(from, |first| first.min(from)));
                 agreed.push(agreement.basis);
+                agreed_sources.extend(agreement.sources);
             }
             Err(codes) => {
                 reasons.extend(codes.into_iter().map(|code| Reason { code, party: Some(place) }));
@@ -220,9 +256,7 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
     }
     // With `Parties::One`, a party that did not answer does not matter, but
     // one that said no does, and so does a child.
-    let stopped = reasons.iter().any(|reason| {
-        matches!(reason.code, Code::Refused | Code::Withdrawn | Code::Disputed | Code::StatedChild)
-    });
+    let stopped = reasons.iter().any(|reason| reason.code.stops_all());
     let enough = match rule.parties {
         Parties::All => reasons.is_empty(),
         Parties::One => !agreed.is_empty() && !stopped,
@@ -232,7 +266,13 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
         Parties::One => first.unwrap_or(last).max(last_no_ended),
     };
     if enough {
-        Decision::Yes(Yes { rules: rules.version(), max_age_s, agreed_since, basis: agreed })
+        Decision::Yes(Yes {
+            rules: rules.version(),
+            max_age_s,
+            agreed_since,
+            basis: agreed,
+            sources: agreed_sources,
+        })
     } else {
         no(reasons)
     }
@@ -241,6 +281,8 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
 /// The yes of one party.
 struct Agreement {
     basis: Basis,
+    /// What it is made from, as far as this party answered to it.
+    sources: Vec<Basis>,
     /// From when on it holds.
     from: Time,
     /// For how many seconds more it holds.
@@ -248,89 +290,225 @@ struct Agreement {
 }
 
 /// What one party said.
-struct Judged {
+struct Judged<'a> {
     /// Their yes, or every reason why there is none.
     answer: Result<Agreement, Vec<Code>>,
+    /// The record that counts, if it is a yes, also one that has ended. From when on it holds.
+    last_yes: Option<(&'a Record, Time)>,
     /// They had said no before their last yes. From when on that yes holds.
     no_ended: Option<Time>,
 }
 
-impl From<Code> for Judged {
+impl From<Code> for Judged<'_> {
     fn from(code: Code) -> Self {
-        Self { answer: Err(vec![code]), no_ended: None }
+        Self { answer: Err(vec![code]), last_yes: None, no_ended: None }
     }
 }
 
-/// Whether one party agrees, or every reason why not.
-fn judge(
-    rule: &PurposeRule,
-    question: &Question<'_>,
-    records: &[Record],
-    now: Time,
-    place: usize,
-    party: &Party,
-) -> Judged {
-    let person = party.link.as_ref().map(|link| &link.person);
-    let strongest = |evidence| Evidence::strongest(evidence, rule.refuse_same_number);
-    // How sure it is that this participant is that person.
-    let link = strongest(party.link.as_ref().map_or(&[][..], |link| &link.evidence));
-    // Whether a record is about this party, and as whom.
-    let about = |record: &Record| match &record.subject {
-        Subject::Participant { conversation, party } => (*conversation == question.conversation.id
-            && *party == place)
-            .then_some(About::Participant),
-        Subject::Person { person: subject, .. } => {
-            (Some(subject) == person).then_some(About::Person)
+impl<'a> Judged<'a> {
+    fn refuse(&mut self, code: Code) {
+        match &mut self.answer {
+            Ok(_) => self.answer = Err(vec![code]),
+            Err(codes) => codes.push(code),
         }
-    };
-    let mine = || records.iter().filter(|r| r.purpose == *question.purpose && about(r).is_some());
+    }
 
-    if mine().any(|record| record.disputed && stops(record, question)) {
+    /// Takes in what the same party said to something that the purpose is made from.
+    fn limit(&mut self, source: &Side<'a>, now: Time) {
+        if source.is_disputed() {
+            return self.refuse(Code::SourceDisputed);
+        }
+        let last_no = source.last_no();
+        if let Some(no) = last_no {
+            let Some((_, from)) = self.last_yes.filter(|(yes, _)| is_later(yes, no)) else {
+                let is_withdrawn = no.answer == Answer::Withdrawn;
+                return self.refuse(if is_withdrawn {
+                    Code::SourceWithdrawn
+                } else {
+                    Code::SourceRefused
+                });
+            };
+            // Nothing from before that yes is covered.
+            self.no_ended = Some(self.no_ended.map_or(from, |ended| ended.max(from)));
+        }
+        // Nobody has to be asked for the source. If they were, both hold, or neither. One that
+        // is too weak for the source is no yes to it.
+        let last_yes = source
+            .yeses()
+            .filter(|r| in_scope(r, source.question) && source.is_linked(r))
+            .filter(|r| r.recipient.is_none() || r.recipient.as_ref() == source.question.recipient)
+            .filter(|r| !source.is_replaced(r))
+            .filter(|r| source.evidence(r).level() >= source.rule.level)
+            .filter(|r| last_no.is_none_or(|no| r.number > no.number))
+            .filter_map(given)
+            .max_by_key(|yes| yes.record.number);
+        let (Some(yes), Some((_, from))) = (last_yes, self.last_yes) else { return };
+        // It was over when they agreed to this.
+        if from >= yes.until {
+            return;
+        }
+        let left_s = yes.until.unix().saturating_sub(now.unix());
+        if yes.detail < source.question.detail {
+            self.refuse(Code::NotCovered);
+        } else if left_s == 0 {
+            self.refuse(Code::SourceExpired);
+        } else if now < yes.from {
+            self.refuse(Code::NotYetValid);
+        } else if let Ok(agreement) = &mut self.answer {
+            agreement.from = agreement.from.max(yes.from);
+            agreement.left_s = agreement.left_s.min(left_s);
+            agreement.sources.push(source.basis(yes.record));
+        }
+    }
+}
+
+/// Whether a yes was given in a later answer than a no. If nobody can tell, it was not.
+fn is_later(yes: &Record, no: &Record) -> bool {
+    yes.number > no.number
+        && matches!((&yes.given_in, &no.given_in), (Some(one), Some(other)) if one != other)
+}
+
+/// A yes with what it says.
+struct Given<'a> {
+    record: &'a Record,
+    detail: Detail,
+    from: Time,
+    until: Time,
+}
+
+fn given(record: &Record) -> Option<Given<'_>> {
+    match record.answer {
+        Answer::Given { detail, from, until } => Some(Given { record, detail, from, until }),
+        _ => None,
+    }
+}
+
+/// The records to one purpose, as they concern one party and its rule reads them.
+#[derive(Clone, Copy)]
+struct Side<'a> {
+    rule: &'a PurposeRule,
+    purpose: &'a Purpose,
+    question: &'a Question<'a>,
+    records: &'a [Record],
+    place: usize,
+    party: &'a Party,
+}
+
+impl<'a> Side<'a> {
+    fn person(&self) -> Option<&'a PersonId> {
+        self.party.link.as_ref().map(|link| &link.person)
+    }
+
+    fn strongest(&self, evidence: &[Evidence]) -> Evidence {
+        Evidence::strongest(evidence, self.rule.refuse_same_number)
+    }
+
+    /// How sure it is that this participant is that person.
+    fn link(&self) -> Evidence {
+        self.strongest(self.party.link.as_ref().map_or(&[][..], |link| &link.evidence))
+    }
+
+    /// Whether a record is about this party, and as whom.
+    fn about(&self, record: &Record) -> Option<About> {
+        match &record.subject {
+            Subject::Participant { conversation, party } => {
+                (*conversation == self.question.conversation.id && *party == self.place)
+                    .then_some(About::Participant)
+            }
+            Subject::Person { person, .. } => {
+                (Some(person) == self.person()).then_some(About::Person)
+            }
+        }
+    }
+
+    fn mine(&self) -> impl Iterator<Item = &'a Record> {
+        self.records.iter().filter(move |r| r.purpose == *self.purpose && self.about(r).is_some())
+    }
+
+    fn is_disputed(&self) -> bool {
+        self.mine().any(|record| record.disputed && stops(record, self.question))
+    }
+
+    fn last_no(&self) -> Option<&'a Record> {
+        self.mine().filter(|r| !is_yes(r) && stops(r, self.question)).max_by_key(|r| r.number)
+    }
+
+    /// A line cannot agree for the person whose name was given on it. That person can agree
+    /// for the line only if it is surely them who is on it.
+    fn may_agree(&self, record: &Record) -> bool {
+        match self.about(record) {
+            Some(About::Person) => {
+                self.rule.about == About::Person || self.link().level() >= Level::ContactConfirmed
+            }
+            Some(About::Participant) => self.rule.about == About::Participant,
+            None => false,
+        }
+    }
+
+    fn yeses(&self) -> impl Iterator<Item = &'a Record> {
+        self.mine().filter(move |r| is_yes(r) && self.may_agree(r))
+    }
+
+    fn is_replaced(&self, record: &Record) -> bool {
+        self.yeses().any(|newer| newer.replaces == Some(record.number))
+    }
+
+    /// A yes to one conversation was asked for in it. One to all conversations of a person
+    /// reaches this one only if it is surely that person's.
+    fn is_linked(&self, record: &Record) -> bool {
+        !is_standing(record) || self.link().level() >= self.rule.level
+    }
+
+    /// What a yes is worth. A standing one rests on two proofs: the weaker one counts.
+    fn evidence(&self, record: &Record) -> Evidence {
+        let evidence = self.strongest(&record.evidence);
+        let link = self.link();
+        if is_standing(record) && link.level() < evidence.level() { link } else { evidence }
+    }
+
+    fn basis(&self, record: &Record) -> Basis {
+        let evidence = self.evidence(record);
+        let (level, method) = (evidence.level(), evidence.method());
+        Basis { party: self.place, record: record.number, level, method }
+    }
+}
+
+/// Whether a record is for all conversations of a person.
+fn is_standing(record: &Record) -> bool {
+    matches!(record.subject, Subject::Person { scope: Scope::Since(_), .. })
+}
+
+/// Whether one party agrees, or every reason why not.
+fn judge<'a>(side: &Side<'a>, now: Time) -> Judged<'a> {
+    let (rule, question) = (side.rule, side.question);
+    if side.is_disputed() {
         return Code::Disputed.into();
     }
-    let last_no = mine().filter(|r| !is_yes(r) && stops(r, question)).max_by_key(|r| r.number);
-    // A line cannot agree for the person whose name was given on it. That
-    // person can agree for the line only if it is surely them who is on it.
-    let may_agree = |record: &Record| match about(record) {
-        Some(About::Person) => {
-            rule.about == About::Person || link.level() >= Level::ContactConfirmed
-        }
-        Some(About::Participant) => rule.about == About::Participant,
-        None => false,
-    };
-    let yeses = || mine().filter(|r| is_yes(r) && may_agree(r));
-    let replaced = |record: &Record| yeses().any(|newer| newer.replaces == Some(record.number));
-    // A yes to one conversation was asked for in it. One to all conversations
-    // of a person reaches this one only if it is surely that person's.
-    let standing =
-        |record: &Record| matches!(record.subject, Subject::Person { scope: Scope::Since(_), .. });
-    let linked = |record: &Record| !standing(record) || link.level() >= rule.level;
-    let covering = || yeses().filter(|r| covers(r, question) && !replaced(r));
+    let last_no = side.last_no();
+    let covering = || side.yeses().filter(|r| covers(r, question) && !side.is_replaced(r));
     let last_yes = covering()
-        .filter(|r| linked(r))
-        .filter_map(|r| match r.answer {
-            Answer::Given { from, until, .. } => Some((r, from, until)),
-            _ => None,
-        })
-        .max_by_key(|(r, ..)| r.number);
+        .filter(|r| side.is_linked(r))
+        .filter_map(given)
+        .max_by_key(|yes| yes.record.number);
 
-    if let Some(no) = last_no.filter(|no| last_yes.is_none_or(|(yes, ..)| yes.number < no.number)) {
+    if let Some(no) =
+        last_no.filter(|no| last_yes.as_ref().is_none_or(|yes| yes.record.number < no.number))
+    {
         let is_withdrawn = no.answer == Answer::Withdrawn;
         return if is_withdrawn { Code::Withdrawn } else { Code::Refused }.into();
     }
-    let Some((record, from, until)) = last_yes else {
-        let code = if rule.about == About::Person && person.is_none() {
+    let Some(Given { record, from, until, .. }) = last_yes else {
+        let code = if rule.about == About::Person && side.person().is_none() {
             Code::NoPerson
         } else if covering().next().is_some() {
             Code::NotLinked
-        } else if yeses().next().is_some() {
+        } else if side.yeses().next().is_some() {
             Code::NotCovered
         } else {
             Code::NoRecord
         };
         return code.into();
     };
-    let no_ended = last_no.map(|_| from);
 
     let mut codes = Vec::new();
     let left_s = until.unix().saturating_sub(now.unix());
@@ -339,22 +517,16 @@ fn judge(
     } else if now < from {
         codes.push(Code::NotYetValid);
     }
-    let mut evidence = strongest(&record.evidence);
-    // A standing yes rests on two proofs: the weaker one counts.
-    if standing(record) && link.level() < evidence.level() {
-        evidence = link;
-    }
-    let level = evidence.level();
-    if level < rule.level {
-        codes.push(Code::LevelTooLow { has: level, needs: rule.level });
+    let basis = side.basis(record);
+    if basis.level < rule.level {
+        codes.push(Code::LevelTooLow { has: basis.level, needs: rule.level });
     }
     let answer = if codes.is_empty() {
-        let basis = Basis { party: place, record: record.number, level, method: evidence.method() };
-        Ok(Agreement { basis, from, left_s })
+        Ok(Agreement { basis, sources: Vec::new(), from, left_s })
     } else {
         Err(codes)
     };
-    Judged { answer, no_ended }
+    Judged { answer, last_yes: Some((record, from)), no_ended: last_no.map(|_| from) }
 }
 
 fn is_yes(record: &Record) -> bool {

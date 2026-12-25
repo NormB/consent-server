@@ -13,6 +13,7 @@ use crate::crypto::{random, random_name, seal, unseal};
 use crate::error::Refusal;
 use crate::messages::Message;
 use crate::model::{About, Act, ChannelWord, ContactKind, Proof, from_word, word};
+use crate::rules_file::RulesFile;
 use crate::store::{Filed, Store, is_yes, person_code, person_key};
 
 const MAX_CONTACTS: usize = 16;
@@ -110,11 +111,13 @@ impl Service {
         let is = |one: &Known, kind: ContactKind, search: &str| {
             one.kind == kind && one.search == search && one.value.is_some()
         };
+        // Too late and never too early: the contact counts only some days after this.
+        let time = now.max(store.head.time);
         let (kept, ended): (Vec<_>, Vec<_>) = known
             .into_iter()
             .partition(|one| wanted.iter().any(|(kind, _, search, _)| is(one, *kind, search)));
         let mut acts: Vec<_> =
-            ended.iter().map(|one| Act::ContactEnded { id: one.id.clone(), time: now }).collect();
+            ended.iter().map(|one| Act::ContactEnded { id: one.id.clone(), time }).collect();
         if known_person == Some(true) && !new.staff {
             acts.push(Act::NoStaff { person: id.to_owned() });
         }
@@ -133,7 +136,7 @@ impl Service {
                 person: id.to_owned(),
                 kind: *kind,
                 search: search.clone(),
-                time: now,
+                time,
             });
         }
 
@@ -206,35 +209,9 @@ impl Service {
     pub(crate) fn erase(&self, id: &str, keep: bool) -> Outcome {
         let mut store = self.store();
         person_key(store.db(), &store.keys, id)?;
-        // A dispute that is open still holds for the lines that were taken for them. The
-        // act that opened it names the person and goes, so another one says the same.
-        let mut acts = Vec::new();
-        {
-            let sql = "SELECT DISTINCT x.id, x.time, r.session, r.party FROM dispute x
-                JOIN disputed d ON d.dispute = x.id JOIN record r ON r.seq = d.record
-                WHERE x.person = ?1 AND x.closed IS NULL AND r.person IS NULL ORDER BY x.id";
-            let mut statement = store.db().prepare(sql)?;
-            let mut rows = statement.query([id])?;
-            while let Some(row) = rows.next()? {
-                let (dispute, line): (String, _) = (row.get(0)?, (row.get(2)?, row.get(3)?));
-                if let Some(Act::Dispute { id, lines, .. }) = acts.last_mut()
-                    && *id == dispute
-                {
-                    lines.push(line);
-                    continue;
-                }
-                acts.push(Act::Dispute {
-                    id: dispute,
-                    time: row.get(1)?,
-                    person: None,
-                    session: None,
-                    party: 0,
-                    refused: Vec::new(),
-                    lines: vec![line],
-                });
-            }
-        }
-        acts.extend(stops_of_lines(&store, id, self.clock.now())?);
+        Self::held_for(&store, id)?;
+        let mut acts = stops_of_lines(&store, &self.settings().rules, id, self.clock.now())?;
+        acts.extend(objections_of_lines(&store, id, self.clock.now())?);
         let blanks = store.acts_naming(id)?;
         acts.push(Act::Erase { person: person_code(&store.keys, id), keep, blanks });
         let ((), copied) = store.stop(self.clock.now(), &acts, |_| Ok(()))?;
@@ -248,7 +225,12 @@ impl Service {
 /// had agreed to themselves. The records about the person go with an erasure, so each such
 /// line gets a no of its own. It names nobody. Otherwise "stop, and then delete me" would
 /// end in a yes.
-fn stops_of_lines(store: &Store, person: &str, now: u64) -> Result<Vec<Act>, Refusal> {
+fn stops_of_lines(
+    store: &Store,
+    rules: &RulesFile,
+    person: &str,
+    now: u64,
+) -> Result<Vec<Act>, Refusal> {
     let sql = "SELECT session, place FROM party WHERE person = ?1 ORDER BY session, place";
     let mut statement = store.db().prepare(sql)?;
     let lines = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -273,28 +255,142 @@ fn stops_of_lines(store: &Store, person: &str, now: u64) -> Result<Vec<Act>, Ref
             .filter(|one| one.about == of_line && is_yes(one.body.answer))
             .filter(is_newest);
         for yes in yeses {
-            // As the library judges it: in doubt a no reaches the yes.
+            // As the library judges it: in doubt a no reaches the yes, and one to its source
+            // does unless the yes came in a later answer.
+            let purposes = rules.with_sources(&yes.body.purpose);
             let reaches = |no: &&Filed| {
                 let recipients = (&no.body.recipient, &yes.body.recipient);
-                no.seq > yes.seq
+                let answers = (no.body.answer(), yes.body.answer());
+                let is_own = no.body.purpose == yes.body.purpose;
+                let is_later = matches!(answers, (Some(one), Some(other)) if one != other);
+                (no.seq > yes.seq || (!is_own && !is_later))
                     && !is_yes(no.body.answer)
                     && no.about.person() == Some(person)
                     && no.about.session().is_none_or(|session| session == id)
-                    && no.body.purpose == yes.body.purpose
+                    && purposes.contains(&no.body.purpose.as_str())
                     && !matches!(recipients, (Some(one), Some(other)) if one != other)
             };
             let Some(no) = records.iter().rfind(reaches) else { continue };
             acts.push(Act::No {
                 handle: random_name("rec_")?,
-                time: now.max(store.head.time),
+                time: store.act_time(now),
                 about: of_line.clone(),
                 purpose: yes.body.purpose.clone(),
                 recipient: yes.body.recipient.clone(),
                 answer: no.body.answer,
                 prompt: None,
                 by: "erasure".to_owned(),
+                answer_id: no.body.answer().map(ToOwned::to_owned),
             });
         }
     }
     Ok(acts)
+}
+
+/// An open objection for all calls of a person goes with them. Each line that was taken for them
+/// gets one of its own, which names nobody.
+fn objections_of_lines(store: &Store, person: &str, now: u64) -> Result<Vec<Act>, Refusal> {
+    let sql = "SELECT session, place FROM party WHERE person = ?1
+        AND EXISTS (SELECT 1 FROM objection WHERE person = ?1 AND overruled IS NULL)
+        ORDER BY session, place";
+    let mut statement = store.db().prepare(sql)?;
+    let lines = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let lines: Vec<(String, usize)> = lines.collect::<Result<_, _>>()?;
+    let objection = |(session, party)| {
+        let about = About::Participant { session, party };
+        Ok(Act::Objection { id: random_name("obj_")?, time: store.act_time(now), about })
+    };
+    lines.into_iter().map(objection).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::clock::{Clock, to_text};
+    use crate::crypto::SigningAlgorithm;
+    use crate::model::AnswerWord;
+    use crate::service::Places;
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn read<T: serde::de::DeserializeOwned>(value: Value) -> T {
+        serde_json::from_value(value).expect("a request")
+    }
+
+    /// A withdrawal of 0.2 names no answer. A yes of a later answer ends it all the same, for what
+    /// is made from the recording too, and an erasure takes it along.
+    #[test]
+    fn a_no_of_0_2_is_an_answer_of_its_own() {
+        let place = std::env::temp_dir().join(format!("consent-old-no-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let places = Places {
+            data: place.join("data"),
+            stop_log: place.join("stops"),
+            rules: place.join("rules.toml"),
+            tokens: place.join("tokens.toml"),
+        };
+        crate::store::init(&places.data, &places.stop_log, SigningAlgorithm::MlDsa65)
+            .expect("the directories");
+        let rules = "version = 1\noperator = 'Example Bank'\n\
+            [purpose.record]\nabout = 'participant'\n[purpose.transcribe]\nabout = 'participant'\n";
+        std::fs::write(&places.rules, rules).expect("the rules");
+        crate::tokens::create_token(&places.tokens, "x", &[crate::tokens::Right::Ask], false)
+            .expect("a token");
+        let service = Service::open(&places, None, Clock::new(|| NOW), None).expect("a service");
+
+        service.put_person("per_john", &read(json!({"contacts": []}))).expect("known");
+        let new = || {
+            let john = json!({"kind": "human", "taken_for": "per_john"});
+            let new = service.new_session(&read(json!({"parties": [john]}))).expect("a call");
+            new["session"].as_str().expect("a name").to_owned()
+        };
+        let (call, erased) = (new(), new());
+        let press = |call: &str, answers: Value| {
+            let body = json!({
+                "party": 0, "answers": answers, "by": "key-press", "at": to_text(NOW),
+                "prompt": {"id": "p", "version": 1, "language": "en"},
+            });
+            service.answers(call, &read(body)).expect("filed");
+        };
+        let why = |call: &str, purpose: &str| {
+            let ask = json!({"purpose": purpose, "session": call, "used_by": "x"});
+            service.ask("x", &read(ask)).expect("an answer")["reasons"][0]["code"].clone()
+        };
+        let stop = |handle: &str| {
+            let old = Act::No {
+                handle: handle.to_owned(),
+                time: NOW,
+                about: About::Person { person: "per_john".to_owned(), session: None },
+                purpose: "record".to_owned(),
+                recipient: None,
+                answer: AnswerWord::Withdrawn,
+                prompt: None,
+                by: "line".to_owned(),
+                answer_id: None,
+            };
+            service.store().stop(NOW, &[old], |_| Ok(())).expect("done");
+        };
+        press(&call, json!({"transcribe": true}));
+        stop("rec_old");
+        assert_eq!(why(&call, "transcribe"), "source-withdrawn", "the yes is older");
+        press(&call, json!({"record": true, "transcribe": true}));
+        press(&erased, json!({"transcribe": true}));
+        for (call, purpose) in [(&call, "record"), (&call, "transcribe"), (&erased, "transcribe")] {
+            assert_eq!(why(call, purpose), Value::Null, "{purpose}");
+        }
+
+        // What an erasure copies to the lines stops only what the no did.
+        let third = new();
+        press(&third, json!({"transcribe": true}));
+        stop("rec_old_2");
+        press(&erased, json!({"transcribe": true}));
+        service.erase("per_john", false).expect("erased");
+        assert_eq!(why(&third, "transcribe"), "withdrawn");
+        assert_eq!(why(&erased, "transcribe"), Value::Null, "the yes is of a later answer");
+        drop(service);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
 }

@@ -20,6 +20,119 @@ where to read more.
   - Effect: `parties` is named beside the first sentence, with both of its values.
   - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
 
+## [consent-server 0.3.0] - 2026-12-25
+
+### Changed
+
+- **`consent-server`: the database has a new format.**
+  - Effect: A database of 0.1 or 0.2 gets it at the first start. Its records still count, and can still be checked.
+  - Do: Back up the data and the stop log before: 0.2 refuses the new format. That start also begins the deletions asked for earlier.
+- **`consent-server`: `cert create` writes both certificates into one pair of files.**
+  - Was: The one with ML-DSA was in `ml-dsa-cert.pem` and `ml-dsa-key.pem`.
+  - Effect: `cert.pem` and `key.pem` hold both, the classical one first. With `--algorithm ml-dsa-65` they hold that one alone.
+  - Do: For new files, give `--tls-cert cert.pem --tls-key key.pem` once. Files made before still work.
+  - Docs: [Certificates](crates/consent-server/README.md#certificates)
+- **`consent-server`: what is not one certificate of each kind with its key stops the start.**
+  - Effect: Refused are two of one kind, a key without its certificate, and a certificate of no key and no chain. The message says where.
+  - Do: Of two classical ones, such as ECDSA and RSA, keep one. Take out certificates that are in no chain.
+  - Docs: [Certificates](crates/consent-server/README.md#certificates)
+- **`consent-server`: `transcribe` may not be easier to get than `record`.**
+  - Was: Each had a rule of its own, and the one for the text could be weaker.
+  - Effect: What was said is one thing, as sound or as text. A weaker rule, or one without `record`, stops the start.
+  - Do: Make `transcribe` at least as strict as `record`, and raise `version`. `check-rules` names what is weaker.
+  - Docs: [A transcript is like the recording](crates/consent-server/README.md#a-transcript-is-like-the-recording)
+- **`consent-server`: with `[keep]`, a silence of more than 7 days needs one confirmation.**
+  - Was: Every later time counted. Now a clock that is wrong could end what is stored for good.
+  - Effect: The server is `not-ready`: nothing ends and no yes is given, but each stop counts. Without `[keep]` nothing changes.
+  - Do: If the clock is right, a member of staff sends `POST /v1/release` once.
+  - Docs: [How long it is kept](crates/consent-server/README.md#how-long-it-is-kept)
+- **`consent-server`: a dispute that was closed stays closed after a restore.**
+  - Was: The stop log had only the dispute, so a restore opened it again.
+  - Effect: The closing is in the stop log too, and the answer says so in `second_copy`.
+- **`consent-server`: a person with an open dispute cannot be erased.**
+  - Was: The erasure went through, and the lines stayed disputed.
+  - Effect: The answer is 409 `held`, as for a hold. The open dispute is what somebody still has to look at.
+  - Do: Close the dispute, then erase.
+- **`consent-server`: a rule for `voiceprint` is refused.**
+  - Was: It was a purpose like any other.
+  - Effect: A yes in a call is not enough for a print of somebody's voice, so the start stops.
+  - Do: Take the rule out.
+- **`consent-server`: a signed record says less about the call and the contact.**
+  - Was: It had the start of the call from which it counts, and the age of the contact in seconds.
+  - Effect: It says only "at least 7 days" and "within a year". The start is in the database alone, covered by a code.
+  - Limit: Records that were signed before keep what they have, and count as before. An older version cannot open the database.
+- **`consent-server`: a deletion removes the data of the call here too.**
+  - Was: It marked the call, so that every answer was no and a recorder deleted its files.
+  - Effect: Call-IDs, codes, answers and signed records of the call go, in the stop log too. `own_data` says whether it is done.
+  - Do: Back up before the first start. It also does 1000 of the deletions asked for before, and each checkpoint 1000 more.
+  - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
+
+### Added
+
+- **`consent-server`: one pair of files can hold an ML-DSA certificate and a classical one.**
+  - Was: Only the first certificate was served, and nothing said so.
+  - Effect: Each client gets the one that it can check. The order does not matter, and a SIGHUP reads both again.
+  - Limit: A client with ML-DSA has to trust the authority of that certificate.
+  - Docs: [Certificates](crates/consent-server/README.md#certificates)
+- **`consent-server`: `cert create` makes a certificate with ML-DSA-87 too.**
+  - Effect: `--algorithm ml-dsa-87` makes one alone. `--days` takes up to 825 days, as in vcon-server.
+  - Docs: [Certificates](crates/consent-server/README.md#certificates)
+- **`consent-server`: the rules can say which purposes each text names.**
+  - Was: A yes counted for each purpose that the switchboard sent, whatever the text asked for.
+  - Effect: With a list of texts, a yes for another purpose is refused. A no always counts.
+  - Do: Add a `[[prompt]]` with `id`, `version` and `purposes` for each text. Without any, each start warns.
+  - Limit: The server cannot hear the text. It relies on your list.
+  - Docs: [Which text asks for what](crates/consent-server/README.md#which-text-asks-for-what)
+- **`consent-server`: what is stored can end by age.**
+  - Was: Nothing ended by age.
+  - Effect: `[keep]` has `call_days` for Call-IDs and codes of numbers, and `record_days` for all else about a call.
+  - Do: Choose both. Without them everything stays, and each start warns.
+  - Limit: A person's file ends with an erasure, and not by age. Backups are yours to remove.
+  - Docs: [How long it is kept](crates/consent-server/README.md#how-long-it-is-kept)
+- **`consent-server`: a hold keeps a conversation, also from a deletion.**
+  - Effect: `POST /v1/sessions/ID/hold` goes before a deletion, age and an erasure. Whoever asks gets one of three words as the reason.
+  - Limit: Answers for all calls of its persons stay too. It holds only what this server has. A store of recordings has holds of its own.
+  - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
+- **`consent-server`: after a deletion a signed receipt can still answer for a yes.**
+  - Effect: It has the text, its version, the day and salted codes. `POST /v1/receipts` finds it by any reference or number, at most 100 at once.
+  - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
+- **`consent-server`: a no to the recording ends what is made from it.**
+  - Was: Each purpose stood alone. After a no to `record`, a yes to `transcribe` still counted.
+  - Effect: `from` in a rule names the source. A yes also names the records of its sources.
+  - Do: Add `from = "record"` to `share` and `train`. `transcribe` has it already. Each start names a rule without it.
+  - Limit: Of answers before this version, a no to the recording wins over a yes to the transcript.
+  - Docs: [What is made from a recording](crates/consent-server/README.md#what-is-made-from-a-recording)
+- **`consent-server`: call data that is kept without a yes is named, beside the no.**
+  - Effect: `[basis]` names the reason, the fields and the days. The answer to `call-data` has them in `other_basis`, and stays `allow: false`.
+  - Limit: The server does not check whether your reason is a good one, or what your programs keep.
+  - Docs: [Call data without a yes](crates/consent-server/README.md#call-data-without-a-yes)
+- **`consent-server`: somebody can object to what is kept without a yes.**
+  - Effect: `POST /v1/objections` ends each basis of `legitimate_interests` for a call or a person. Staff can overrule it, with a fixed reason.
+  - Docs: [Call data without a yes](crates/consent-server/README.md#call-data-without-a-yes)
+
+## [consent-client 0.3.0] - 2026-12-25
+
+### Changed
+
+- **`consent-client`: the version that goes with `consent-server` 0.3.0.**
+  - Effect: Its commands and its library are those of 0.2.1. `ask` prints a no with all that the server sends, so also `other_basis`.
+  - Limit: No command acts on `other_basis`: `run` and the gate take it for the no that it stands beside.
+
+## [consent 0.3.0] - 2026-12-25
+
+### Added
+
+- **`consent`: a purpose can be made from another one.**
+  - Effect: `PurposeRule::from` names the source. A no to it is a no here, and both have to hold.
+  - Do: Set `given_in` in each record, one word for each answer. Without it a no to the source wins.
+  - Docs: [consent](crates/consent/README.md)
+
+### Changed
+
+- **`consent`: `PurposeRule` can be cloned, and is no longer copied by itself.**
+  - Effect: It has a name in it now, that of its source.
+  - Do: Write `.clone()` where a rule is used twice.
+
 ## [consent-server 0.2.1] - 2026-12-25
 
 ### Changed
