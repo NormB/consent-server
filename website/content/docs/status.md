@@ -14,9 +14,9 @@ nobody outside the project has used it, and no independent audit has been made.
 
 | Crate | On crates.io |
 |---|---|
-| consent-server | [0.3.0](https://crates.io/crates/consent-server/0.3.0) |
-| consent-client | [0.3.0](https://crates.io/crates/consent-client/0.3.0) |
-| consent | [0.3.0](https://crates.io/crates/consent/0.3.0) |
+| consent-server | [0.3.1](https://crates.io/crates/consent-server/0.3.1) |
+| consent-client | [0.3.1](https://crates.io/crates/consent-client/0.3.1) |
+| consent | [0.3.1](https://crates.io/crates/consent/0.3.1) |
 
 ```bash
 cargo install --locked consent-server consent-client
@@ -25,6 +25,9 @@ cargo install --locked consent-server consent-client
 It needs Linux or another Unix, Rust 1.89 or later and a C compiler. Every file was built and published
 by a workflow of the repository, and
 [can be checked](https://github.com/NormB/consent-server/blob/main/RELEASING.md#checking-a-release).
+
+**Update to 0.3.1 if you have an earlier version.** In some cases a no, a stop or a limit did not hold there. The
+[advisories](https://github.com/NormB/consent-server/security/advisories?state=published) say who is affected and what to do.
 
 A database of 0.1 or 0.2 gets the new format at the first start of 0.3, and the deletions that were asked for
 earlier begin then. Back up the data and the stop log before.
