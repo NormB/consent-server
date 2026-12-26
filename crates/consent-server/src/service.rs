@@ -245,6 +245,7 @@ fn conversation(session: &Session, then: Option<u64>, unit: Unit) -> Conversatio
     let parties = session.parties.iter().filter(there).map(|party| {
         let mut one = Party::new(party.kind.into(), unit.from(party.joined));
         one.stated_child = party.child;
+        one.disputed = party.disputed;
         match &party.person {
             Some(person) => one.taken_for(PersonId::new(person), evidence(&party.link)),
             None => one,

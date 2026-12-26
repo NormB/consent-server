@@ -338,7 +338,9 @@ impl Server {
     }
 
     pub fn call_of(&self, parties: &Value) -> String {
-        let body = json!({"call_ids": ["a84b4c76e66710@192.0.2.1"], "parties": parties});
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let call_id = format!("a84b4c76e66710-{}@192.0.2.1", COUNT.fetch_add(1, SeqCst));
+        let body = json!({"call_ids": [call_id], "parties": parties});
         let answer = self.post("switchboard", "/v1/sessions", &body).expect("a session");
         answer["session"].as_str().expect("a name").to_owned()
     }

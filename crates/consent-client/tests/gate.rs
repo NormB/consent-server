@@ -519,6 +519,45 @@ fn a_call_id_in_two_sessions_is_recorded_for_neither() {
     scene.until("both again", Duration::from_secs(8), |scene| scene.relay.files().len() == 2);
 }
 
+/// The usual way out is that the gate sees both in one list. Here it has none: the worker is ended
+/// before the second call, and what it recorded waits.
+#[test]
+fn shared_time_is_not_handed_on_when_no_gate_saw_it() {
+    let mut scene = Scene::new("shared-unseen");
+    let call = scene.call("unseen");
+    scene.press(&call, true);
+    scene.start_gate();
+    scene.recorded();
+    let (worker, supervisor) = (scene.worker(), scene.supervisor());
+    signal("STOP", supervisor);
+    signal("KILL", worker);
+    signal("KILL", supervisor);
+    scene.gate.take().expect("a gate").wait().expect("it ends");
+    let id = format!("unseen-{}@192.0.2.1", std::process::id());
+    let body = json!({"call_ids": [id], "parties": [{"kind": "human"}]});
+    let shared_at = SystemTime::now().duration_since(UNIX_EPOCH).expect("a time").as_millis();
+    let second = scene.server.post("switchboard", "/v1/sessions", &body).expect("a session");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(scene.is_recording(), "nobody is left who could stop it");
+    // It is over before another gate begins, which so sees the first session alone.
+    let path = format!("/v1/sessions/{}/end", second["session"].as_str().expect("a name"));
+    scene.server.post("switchboard", &path, &json!({})).expect("over");
+    let over_at = SystemTime::now().duration_since(UNIX_EPOCH).expect("a time").as_millis();
+    scene.start_gate();
+    scene.until("handed on", Duration::from_secs(10), |scene| !scene.handed_on().is_empty());
+    std::thread::sleep(Duration::from_secs(1));
+    let mut seen = 0;
+    for file in scene.handed_on() {
+        for time in times(&file) {
+            let time = u128::from(time);
+            // The clocks are the same, and an answer takes a moment.
+            assert!(time <= shared_at + 50 || time + 50 >= over_at, "{shared_at} {time} {over_at}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "the time before it is handed on");
+}
+
 /// A server with the emulation of signed numbers marks each answer. Nobody who does not
 /// ask for a test acts on its yes.
 #[test]

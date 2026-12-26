@@ -1,7 +1,7 @@
 [package]
 name = "consent-client"
 description = "For programs that ask consent-server: the question, how long a yes may be used, and a gate that lets rtpengine record only with a yes."
-version.workspace = true
+version = "0.3.1"
 edition.workspace = true
 rust-version = "1.85"
 license.workspace = true

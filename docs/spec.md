@@ -97,6 +97,7 @@ recipient or none, one amount (summary or full), and one moment.
 | LIB-423 | With `parties = "one"`, a no of any other to the source MUST still give no. | `where_one_is_enough_a_no_of_another_to_the_source_still_counts` |
 | LIB-424 | If more than one line of a conversation is taken for the same person, their yes to this conversation MUST count only for a line that is surely theirs, at the level of the rule and at level 1 at least. | `a_yes_of_a_person_counts_for_one_line_only` |
 | LIB-425 | Somebody who joins and was not asked, a refusal and a dispute MUST NOT give a yes, whatever is on file. With `parties = "all"` the first two are a no. | `nobody_who_joins_and_no_stop_ever_gives_a_yes` |
+| LIB-426 | A participant with an open dispute MUST give no for every purpose, also without a record of theirs, whatever kind they are and however many have to agree. | `a_disputed_party_without_a_record_is_a_no_for_every_purpose` |
 
 | Order | Reason | Meaning |
 |---|---|---|
@@ -185,6 +186,14 @@ decision that got a no before.
 | SRV-187 | An open dispute MUST reach what is filed for its person or its line after it, also where nothing was on file before. | `a_yes_after_a_dispute_without_records_does_not_count` |
 | SRV-188 | One address MUST NOT be able to take all connections over HTTPS. | `one_address_cannot_take_all_places` |
 | SRV-189 | A Call-ID that is in more than one open session MUST be listed for none of them, whoever records them. | `a_call_id_in_two_sessions_is_listed_for_neither` |
+| SRV-192 | With `parties = "one"` too, an open dispute about a line or its person MUST be a no for the whole call, also if nothing is on file for them, and no time of the call is agreed until it is closed. (LIB-426) | `where_one_is_enough_a_dispute_without_a_record_is_still_a_no` |
+| SRV-193 | A dispute about a call MUST reach each line of it that is taken for this person. | `a_dispute_about_a_call_reaches_each_line_of_the_person` |
+| SRV-194 | A dispute about a line alone MUST also reach what was filed in this call for the person whom the line is taken for. If it was somebody else, that MUST NOT count again. | `what_was_filed_for_somebody_on_a_disputed_line_counts_again_only_if_it_was_them` |
+| SRV-195 | A no MUST be filed whatever is wrong with what only a yes needs: the time, the text, the recipient, the detail and the days. | `a_no_counts_with_a_time_or_a_prompt_that_cannot_be_read` |
+| SRV-196 | A no that changes nothing MUST add nothing, and what a caller with a reference can add MUST have a limit. It MUST NOT be reached by refusing a stop: the next one is then a stop of everything. | `noes_that_change_nothing_add_no_entry` |
+| SRV-197 | A no and a withdrawal MUST count also if a record of another purpose cannot be read. | `a_withdrawal_counts_beside_a_damaged_record_of_another_purpose` |
+| SRV-198 | A call to which more came than can be counted MUST stay a no, whatever becomes known of the last one. | `a_call_with_too_many_parties_stays_a_no_when_the_last_one_becomes_known` |
+| SRV-199 | The time in which another session had the same Call-ID MUST NOT be one that was agreed to, as long as that session is stored, also after an erasure in it. A session counts for a day at most. | `a_time_in_which_two_sessions_had_one_call_id_is_not_agreed` |
 | SRV-165 | `other_basis` MUST stand only beside `allow: false` for `call-data` and beside `done` in the answer to an objection, and never while the server is `not-ready`. A yes for `call-data` says which fields it covers, and those about a party only for a party that agreed. | `another_basis_stands_beside_a_no_to_call_data_and_nowhere_else` |
 | SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |
 | SRV-166 | A basis MUST NOT be offered after the day of its review. | `a_basis_ends_with_its_review` |
@@ -211,7 +220,7 @@ decision that got a no before.
 | SRV-142 | With `parties = "one"` somebody who joins MUST NOT end an interval or a yes, and a no of theirs MUST. | `where_one_is_enough_the_recording_goes_on_when_somebody_joins` |
 | SRV-143 | A certificate with limits on the claims that it may sign MUST be refused as long as they are not checked. | `a_certificate_with_limits_that_nobody_reads_is_refused` |
 | SRV-144 | Another signature of a known token MUST be taken for the same token. | `another_signature_of_the_same_token_is_no_other_token` |
-| SRV-138 | A request that is refused MUST NOT write to the stop log, but for a stop in it (SRV-184, SRV-185, SRV-191), and MUST NOT close the server. | `a_report_that_is_refused_closes_nothing` |
+| SRV-138 | A request that is refused MUST NOT write to the stop log, but for a stop in it (SRV-184, SRV-185, SRV-191, SRV-195), and MUST NOT close the server. | `a_report_that_is_refused_closes_nothing` |
 | SRV-139 | A token that only asks MUST NOT list the calls of others. | `nobody_who_only_asks_can_close_the_server_or_list_the_calls` |
 | SRV-146 | With a certificate with ML-DSA (FIPS 204) and a classical one, a client MUST get the first if it can check it, and otherwise the classical one. | `each_client_gets_the_certificate_that_it_can_check` |
 | SRV-147 | Two certificates of one kind, a private key without its certificate, or a certificate without its private key that is in the chain of no other, MUST stop the start. | `what_is_not_one_pair_of_each_kind_stops_the_start` |

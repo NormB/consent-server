@@ -80,13 +80,14 @@ impl World {
     fn step(&mut self, server: &Server, random: &mut Random) {
         let what = random.below(15);
         let call = random.one_of(&self.calls).cloned().unwrap_or_default();
-        self.log.push(format!("{what} {call}"));
+        let party = [0, 0, 2][usize::try_from(random.below(3)).expect("a place")];
+        self.log.push(format!("{what} {call} {party}"));
         let done = match what {
             0 | 1 => return self.call(server, random),
-            2 | 3 => return self.answer(server, random, &call),
+            2 | 3 => return self.answer(server, random, &call, party),
             4 => {
                 let purpose = random.one_of(&[None, Some("record"), Some("transcribe")]);
-                let stop = json!({"session": call, "party": 0, "purpose": purpose});
+                let stop = json!({"session": call, "party": party, "purpose": purpose});
                 server.post("website", "/v1/withdrawals", &stop)
             }
             5 | 6 => {
@@ -96,7 +97,7 @@ impl World {
             }
             7 => {
                 let about = if random.below(2) == 0 { Some(&call) } else { None };
-                let body = json!({"session": call, "party": 0, "about": about});
+                let body = json!({"session": call, "party": party, "about": about});
                 let answer = server.post("website", "/v1/disputes", &body);
                 if let Ok(answer) = &answer {
                     self.disputes.push(answer["dispute"].as_str().expect("a name").to_owned());
@@ -160,7 +161,11 @@ impl World {
         let (name, number) =
             if is_john { (Some(JOHN), JOHNS_NUMBER) } else { (None, JANES_NUMBER) };
         let person = json!({"kind": "human", "taken_for": name, "number": number});
-        let body = json!({"parties": [person, {"kind": "machine"}]});
+        let mut parties = vec![person, json!({"kind": "machine"})];
+        if random.below(2) == 0 {
+            parties.push(json!({"kind": "human"}));
+        }
+        let body = json!({"parties": parties});
         // After an erasure nobody knows John.
         let Ok(answer) = server.post("switchboard", "/v1/sessions", &body) else { return };
         let call = answer["session"].as_str().expect("a name").to_owned();
@@ -174,7 +179,7 @@ impl World {
     }
 
     /// Somebody says yes or no, to this call or to all.
-    fn answer(&mut self, server: &Server, random: &mut Random, call: &str) {
+    fn answer(&mut self, server: &Server, random: &mut Random, call: &str, party: usize) {
         let mut answers = json!({});
         for purpose in ["record", "transcribe"] {
             if random.below(4) > 0 {
@@ -183,7 +188,7 @@ impl World {
         }
         let scope = random.one_of(&["this", "all"]);
         let body = json!({
-            "party": 0, "answers": answers, "by": "key-press", "at": server.time(),
+            "party": party, "answers": answers, "by": "key-press", "at": server.time(),
             "prompt": {"id": "p", "version": 1, "language": "en"}, "scope": scope,
             "days": self.days,
         });
@@ -257,7 +262,10 @@ fn a_restore_allows_nothing_that_was_refused_and_keeps_nothing_that_was_deleted(
     let sequences = std::env::var("CONSENT_SEQUENCES").ok().and_then(|text| text.parse().ok());
     for seed in 0..sequences.unwrap_or(SEQUENCES) {
         let mut random = Random(seed);
-        let mut server = Server::plain("random", RULES);
+        // In each second one it is enough that one of them agrees.
+        let one = RULES.replace("about = 'participant'", "about = 'participant'\nparties = 'one'");
+        let rules = if seed % 2 == 0 { RULES } else { &one };
+        let mut server = Server::plain("random", rules);
         server.john_is_known();
         server.confirm_time();
         let mut world = World { days: 1 + random.below(60), ..World::default() };
