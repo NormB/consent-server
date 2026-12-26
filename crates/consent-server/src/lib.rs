@@ -13,6 +13,9 @@ mod clock;
 mod crypto;
 mod error;
 mod files;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
 mod http;
 mod json_error;
 mod messages;

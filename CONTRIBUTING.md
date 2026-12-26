@@ -68,6 +68,26 @@ What the reviewer looks for:
 - Comments and documentation say what the code does now, in plain words.
 - A claim about a standard names the document and the section.
 
+## Fuzzing
+
+`fuzz/` has a target for each reader of what others send: the `Identity` headers of a
+call and the certificates that they name, the lists of the policy administrator, the
+answers of rtpengine, recordings, the stop log, receipts and the answers of contacts. It
+is no part of the workspace, and needs `cargo-fuzz` and the nightly Rust in
+`fuzz/rust-toolchain.toml`:
+
+```sh
+scripts/fuzz.sh list
+scripts/fuzz.sh run identity 60   # one target, for a minute
+```
+
+CI runs all of them for five minutes when a pull request changes what they read, and for
+an hour each night. No target reads the requests over HTTPS, the files of rules and
+tokens, the database, or the answers that `consent-client` gets from the server.
+
+An input that crashes a target may show a fault that an attacker can use. Report it as
+[SECURITY.md](SECURITY.md) says, and not in a pull request.
+
 ## Changelog entries
 
 An entry is an outline for somebody who decides whether to take a new version:

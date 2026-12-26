@@ -1,0 +1,4 @@
+# cargo fuzz needs a nightly for the sanitizer. Only this directory uses it.
+[toolchain]
+channel = "nightly-2026-10-24"
+components = ["rustfmt", "clippy"]

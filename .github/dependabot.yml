@@ -14,6 +14,16 @@ updates:
         update-types: [minor, patch]
     commit-message:
       prefix: deps
+  - package-ecosystem: cargo
+    directory: "/fuzz"
+    schedule:
+      interval: weekly
+    rebase-strategy: "disabled"
+    groups:
+      fuzz:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: deps
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

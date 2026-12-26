@@ -106,7 +106,7 @@ jobs:
             *[!0]*) git diff --name-only "$BEFORE" HEAD > "$RUNNER_TEMP/changed" ;;
             *) git ls-files > "$RUNNER_TEMP/changed" ;;
           esac
-          other='^docs/[^/]+\.md$|^(website|assets|\.githooks|\.github/ISSUE_TEMPLATE)/|^[A-Z_]+\.md$|^scripts/((test_)?(website|changelog|standards|spec)|check_changelog|check_spec|(test_)?try_it|(test_)?proven_tree|release_gate)\.py$|^\.github/(workflows/(pages|standards|docs|links|release|osv-scanner|scorecard|codeql)\.yml|dependabot\.yml|zizmor\.yml|CODEOWNERS|FUNDING\.yml|pull_request_template\.md)$'
+          other='^docs/[^/]+\.md$|^(website|assets|fuzz|\.clusterfuzzlite|\.githooks|\.github/ISSUE_TEMPLATE)/|^[A-Z_]+\.md$|^scripts/((test_)?(website|changelog|standards|spec|night_issue)|check_changelog|check_spec|(test_)?try_it|(test_)?proven_tree|release_gate)\.py$|^scripts/fuzz\.sh$|^\.github/(workflows/(pages|standards|docs|fuzz|links|release|osv-scanner|scorecard|codeql)\.yml|dependabot\.yml|zizmor\.yml|CODEOWNERS|FUNDING\.yml|pull_request_template\.md)$'
           if grep -vE "$other" "$RUNNER_TEMP/changed"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else

@@ -1,0 +1,90 @@
+[package]
+name = "consent-fuzz"
+description = "The cargo fuzz targets for what consent-server and consent-client read from others."
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# A workspace of its own: cargo fuzz builds it with the nightly in rust-toolchain.toml.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(fuzzing)"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+allow_attributes_without_reason = "deny"
+
+[dependencies]
+base64 = "0.23.1"
+consent-client = { path = "../crates/consent-client", default-features = false }
+consent-server = { path = "../crates/consent-server" }
+libfuzzer-sys = "0.4.13"
+tempfile = "3"
+
+[[bin]]
+name = "identity"
+path = "fuzz_targets/identity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "certificate"
+path = "fuzz_targets/certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "number_list"
+path = "fuzz_targets/number_list.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trust_list"
+path = "fuzz_targets/trust_list.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ng_answer"
+path = "fuzz_targets/ng_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recording"
+path = "fuzz_targets/recording.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stop_log"
+path = "fuzz_targets/stop_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "receipt"
+path = "fuzz_targets/receipt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "confirmation"
+path = "fuzz_targets/confirmation.rs"
+test = false
+doc = false
+bench = false

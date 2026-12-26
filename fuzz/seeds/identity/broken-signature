@@ -1,0 +1,3 @@
+{"alg":"ES256","ppt":"shaken","typ":"passport","x5u":"https://localhost:8446/provider.pem"}
+{"attest":"B","dest":{"tn":["12025550101"]},"iat":1798255285,"orig":{"tn":"12025550100"},"origid":"ba8d8a67-da17-f789-b116-b2a6e2f25a7f"}
+AwAbftw0XXQrxkXOBJZ9KNUdFtmGHD_SNsr0FDdyL1rvrTDwGZHuCmGXdOE4imsKccAg2v9ijH5kEEr-cLOlBw;info=<https://localhost:8446/provider.pem>;alg=ES256;ppt=shaken

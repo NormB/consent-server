@@ -175,10 +175,24 @@ pub(super) fn check_path(
     Ok(own.public_key().subject_public_key.data.to_vec())
 }
 
+/// Asks of each certificate what [`check_path`] asks of one that somebody vouches for: a
+/// changed one never comes so far, because its signature does not fit any more.
+#[cfg(fuzzing)]
+pub(super) fn ask_everything(chain: &[Vec<u8>], now: u64, orig: &str) {
+    let found: Vec<_> = chain.iter().filter_map(|one| read(one)).collect();
+    let _ = lengths_are_good(&found);
+    for one in &found {
+        let _ = (comparable(one.issuer()), is_usable(one, now), is_authority(one));
+        for extension in one.extensions() {
+            let _ = covers(extension.value, orig);
+        }
+    }
+}
+
 /// Whether a `TNAuthList` (RFC 8226, section 9) lets its owner sign for this number: it
 /// has the code of a service provider, or the number is in it. `None` if it cannot be
 /// read.
-fn covers(list: &[u8], orig: &str) -> Option<bool> {
+pub(super) fn covers(list: &[u8], orig: &str) -> Option<bool> {
     let (SEQUENCE, mut entries, []) = item(list)? else { return None };
     if entries.is_empty() {
         return None;

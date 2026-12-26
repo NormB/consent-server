@@ -70,18 +70,7 @@ impl Rtpengine {
         // The names of a dictionary are in order.
         let text =
             format!("d7:call-id{}:{call_id}7:command{}:{command}e", call_id.len(), command.len());
-        let answer = self.send(&text)?;
-        let value = |name: &str| find(&answer, name.as_bytes());
-        match value("result") {
-            Some(b"ok") => Ok(()),
-            _ => match value("error-reason") {
-                Some(b"Unknown call-id") => Err(NgError::UnknownCall),
-                reason => {
-                    let reason = reason.unwrap_or(&answer);
-                    Err(NgError::Refused(String::from_utf8_lossy(reason).into_owned()))
-                }
-            },
-        }
+        outcome(&self.send(&text)?)
     }
 
     fn send(&self, text: &str) -> Result<Vec<u8>, NgError> {
@@ -123,6 +112,20 @@ impl Rtpengine {
 /// So that no two runs of the gate have the same cookies.
 fn stamp() -> u128 {
     consent_client::boot_time().as_nanos()
+}
+
+/// What an answer says about a command.
+pub(super) fn outcome(answer: &[u8]) -> Result<(), NgError> {
+    match find(answer, b"result") {
+        Some(b"ok") => Ok(()),
+        _ => match find(answer, b"error-reason") {
+            Some(b"Unknown call-id") => Err(NgError::UnknownCall),
+            reason => {
+                let reason = reason.unwrap_or(answer);
+                Err(NgError::Refused(String::from_utf8_lossy(reason).into_owned()))
+            }
+        },
+    }
 }
 
 /// How deep lists and dictionaries can be in each other. rtpengine needs a few levels.

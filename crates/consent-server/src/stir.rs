@@ -10,6 +10,8 @@ pub(crate) mod certificate;
 mod der;
 mod emulate;
 mod fetch;
+#[cfg(fuzzing)]
+pub(crate) mod fuzz;
 mod passport;
 mod trust;
 

@@ -211,6 +211,18 @@ fn read_items(text: &str) -> Result<(Shown, Proof), Refusal> {
         .map_err(|error| crate::Error::new(crate::json_error::problem(&error)))?)
 }
 
+/// What was made of the text of a contact: `None` for no and for stop, or the letters and
+/// digits that are compared with the word and the code. Reads the text as the uses that a
+/// question named, too.
+#[cfg(fuzzing)]
+pub(crate) fn fuzz(text: &str) -> Option<String> {
+    let _ = read_items(text);
+    match read(text) {
+        Said::Other(text) => Some(text),
+        Said::No | Said::Stop => None,
+    }
+}
+
 /// A question to a contact.
 struct Asked {
     id: String,
