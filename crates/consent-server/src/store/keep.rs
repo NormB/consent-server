@@ -27,6 +27,20 @@ const DISPUTED: &str = "(SELECT session FROM dispute WHERE closed IS NULL AND se
         JOIN record r ON r.seq = d.record WHERE x.closed IS NULL AND r.session IS NOT NULL
     UNION SELECT r.origin FROM dispute x JOIN disputed d ON d.dispute = x.id
         JOIN record r ON r.seq = d.record WHERE x.closed IS NULL AND r.origin IS NOT NULL)";
+/// When the dispute `x` was opened, if it is about all that a person said and was done again after
+/// a restore: then its entry in the journal is older. In every other case 0. With + the index on
+/// the expression can be used.
+pub(super) const OPENED: &str = "CASE WHEN x.session IS NULL THEN coalesce((
+        SELECT x.time FROM event o WHERE o.time < x.time
+            AND coalesce(o.body ->> '$.decision', o.body ->> '$.dispute') = +x.id), 0)
+    ELSE 0 END";
+/// When the last yes or no of the conversation `s` ended. After a restore a no has the time of the
+/// copy in the journal, and its own in the record.
+const LAST_END: &str = "max(coalesce(s.ended, s.began),
+    coalesce((SELECT max(max(e.time, coalesce(e.body ->> '$.record.time', 0),
+            coalesce(e.body ->> '$.record.until', 0)))
+        FROM record r JOIN event e USING (seq) WHERE r.session = s.id), 0),
+    coalesce((SELECT max(ends) FROM receipt WHERE session = s.id), 0))";
 /// The conversations on hold, and the persons in them. An answer for all conversations of such a
 /// person can be what one on hold rests on.
 const HELD: &str = "(SELECT id FROM session WHERE hold IS NOT NULL)";
@@ -117,6 +131,7 @@ impl Store {
         let deletion = |id: &String| Act::Delete {
             session: id.clone(),
             blanks: found.remove(id.as_str()).unwrap_or_default(),
+            gone: true,
         };
         Ok(ids.iter().map(deletion).collect())
     }
@@ -241,12 +256,15 @@ impl Change<'_> {
         Ok(())
     }
 
-    /// Marks a conversation as deleted, and removes its data if nothing keeps it.
-    pub(super) fn delete(&mut self, id: &str) -> Result<(), Refusal> {
+    /// Marks a conversation as deleted, and removes its data if nothing keeps it. If it was `gone`
+    /// when the act was done first, the call was over, also if an older copy does not know that.
+    /// There what comes later in the stop log would find the data, and could keep it.
+    pub(super) fn delete(&mut self, id: &str, gone: bool) -> Result<(), Refusal> {
         self.db.execute("UPDATE session SET deleted = 1 WHERE id = ?1", [id])?;
         self.event("delete", &json!({}))?;
         self.touch(Some(id), None)?;
-        if what_keeps(&self.db, id, self.now)?.is_none() {
+        let kept = what_keeps(&self.db, id, self.now)?;
+        if kept.is_none_or(|kept| gone && kept == Kept::NotOver) {
             self.keep_receipts(id)?;
             self.remove_call(id)?;
             self.event("removed", &json!({}))?;
@@ -385,7 +403,7 @@ impl Change<'_> {
         }
         let (mut is_all, mut ended) = (true, 0);
         if let Some(cut) = records {
-            (is_all, ended) = self.age_records(cut)?;
+            (is_all, ended) = self.age_records(cut, self.now - cut)?;
         }
         if numbers + ended > 0 {
             self.event("aged", &json!({}))?;
@@ -394,20 +412,27 @@ impl Change<'_> {
     }
 
     /// Removes each conversation whose last yes or no ended before `cut`, and each answer for
-    /// all conversations of a person that did, if no conversation needs it.
-    fn age_records(&mut self, cut: u64) -> Result<(bool, usize), Refusal> {
+    /// all conversations of a person that did, if no conversation needs it. After a restore a
+    /// dispute about all that a person said keeps none that was older than `age` when it was
+    /// opened: that was gone then, and is only there again in the copy.
+    fn age_records(&mut self, cut: u64, age: u64) -> Result<(bool, usize), Refusal> {
+        let disputes = format!(
+            "SELECT session AS reached, 0 AS opened FROM dispute WHERE closed IS NULL
+            UNION ALL SELECT r.session, {OPENED} FROM dispute x JOIN disputed d ON d.dispute = x.id
+                JOIN record r ON r.seq = d.record WHERE x.closed IS NULL
+            UNION ALL SELECT r.origin, {OPENED} FROM dispute x JOIN disputed d ON d.dispute = x.id
+                JOIN record r ON r.seq = d.record WHERE x.closed IS NULL"
+        );
         let sql = format!(
             "SELECT s.id FROM session s WHERE s.hold IS NULL AND coalesce(s.ended, s.began) < ?1
-                AND NOT EXISTS (SELECT 1 FROM record r JOIN event e USING (seq)
-                    WHERE r.session = s.id
-                        AND max(e.time, coalesce(e.body ->> '$.record.until', 0)) >= ?1)
-                AND NOT EXISTS (SELECT 1 FROM receipt WHERE session = s.id AND ends >= ?1)
-                AND s.id NOT IN {DISPUTED}
+                AND {LAST_END} < ?1
+                AND (s.id NOT IN {DISPUTED} OR NOT EXISTS (SELECT 1 FROM ({disputes}) x
+                    WHERE x.reached = s.id AND {LAST_END} >= x.opened - ?2))
             ORDER BY s.began LIMIT {MAX_AT_ONCE}"
         );
         let calls: Vec<String> = {
             let mut statement = self.db.prepare(&sql)?;
-            statement.query_map([cut], |row| row.get(0))?.collect::<Result<_, _>>()?
+            statement.query_map([cut, age], |row| row.get(0))?.collect::<Result<_, _>>()?
         };
         for id in &calls {
             self.remove_call(id)?;
@@ -431,12 +456,13 @@ impl Change<'_> {
                 AND NOT EXISTS (SELECT 1 FROM party p JOIN session s ON s.id = p.session
                     WHERE p.person = r.person AND (s.began <= e.time OR s.hold IS NOT NULL))
                 AND NOT EXISTS (SELECT 1 FROM disputed d JOIN dispute x ON x.id = d.dispute
-                    WHERE d.record = r.seq AND x.closed IS NULL)
+                    WHERE d.record = r.seq AND x.closed IS NULL
+                        AND coalesce(e.body ->> '$.record.until', e.time + ?2) >= {OPENED} - ?3)
             LIMIT {MAX_AT_ONCE}"
         );
         let records: Vec<u64> = {
             let mut statement = self.db.prepare(&sql)?;
-            let rows = statement.query_map([cut, MAX_DAYS * DAY_MS], |row| row.get(0))?;
+            let rows = statement.query_map([cut, MAX_DAYS * DAY_MS, age], |row| row.get(0))?;
             rows.collect::<Result<_, _>>()?
         };
         for seq in &records {

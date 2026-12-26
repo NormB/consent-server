@@ -1463,9 +1463,10 @@ impl Change<'_> {
             Act::DisputeClosed { id, time, outcome, calls } => {
                 self.close_dispute(id, *time, *outcome, calls)
             }
-            Act::Delete { session, blanks } => {
+            Act::Delete { session, blanks, gone } => {
                 self.blank_stops(blanks)?;
-                if self.has_session(session)? { self.delete(session) } else { Ok(()) }
+                let gone = *gone || !blanks.is_empty();
+                if self.has_session(session)? { self.delete(session, gone) } else { Ok(()) }
             }
             Act::Hold { session, reason } => self.hold(session, Some(*reason)),
             Act::HoldEnded { session } => self.hold(session, None),
@@ -1796,6 +1797,14 @@ mod tests {
         let found: Vec<_> = found.expect("a plan").collect::<Result<_, _>>().expect("a plan");
         assert_eq!(found, ["SEARCH session USING INDEX session_began (began>? AND began<?)"]);
         drop(statement);
+        // Nor does the end of what is too old read all entries about decisions.
+        let plan = format!("EXPLAIN QUERY PLAN SELECT {} FROM dispute x", keep::OPENED);
+        let mut statement = store.db().prepare(&plan).expect("a plan");
+        let found = statement.query_map([], |row| row.get::<_, String>(3)).expect("a plan");
+        let found: Vec<_> = found.collect::<Result<_, _>>().expect("a plan");
+        let is_direct = |step: &String| step == "SEARCH o USING INDEX event_about (<expr>=?)";
+        assert!(found.iter().any(is_direct), "{found:?}");
+        drop(statement);
         drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
     }
@@ -1822,6 +1831,31 @@ mod tests {
         // The next start writes what is missing, and that is no reason to stay closed.
         let store = Store::open(&data, &stops, false).expect("a store");
         assert_eq!((lines(), &store.closed), (2, &None));
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// An act of 0.3.0 or 0.3.1 has the numbers of others if the data was removed with it.
+    #[test]
+    fn a_deletion_that_was_done_is_done_in_a_copy_in_which_the_call_runs() {
+        let place = std::env::temp_dir().join(format!("consent-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        for (id, act, is_gone) in [
+            ("a", json!({"act": "delete", "session": "a", "blanks": []}), false),
+            ("b", json!({"act": "delete", "session": "b", "blanks": [1]}), true),
+            ("c", json!({"act": "delete", "session": "c", "blanks": [], "gone": true}), true),
+        ] {
+            let sql = "INSERT INTO session (id, began, changed) VALUES (?1, 1000, 0)";
+            store.db.execute(sql, [id]).expect("a call");
+            let act: Act = serde_json::from_value(act).expect("an act");
+            store.stop(1000, &[act], |_| Ok(())).expect("done");
+            let session = store.session(id).expect("the call");
+            assert_eq!((session.deleted, session.removed), (true, is_gone), "{id}");
+        }
         drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
     }

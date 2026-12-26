@@ -1505,6 +1505,84 @@ fn a_deletion_after_a_hold_and_a_dispute_is_done_in_an_older_copy_too() {
     }
 }
 
+/// In the copy the call still runs, so its records are there when the dispute comes.
+#[test]
+fn a_dispute_after_a_deletion_keeps_nothing_of_it_in_an_older_copy() {
+    for was_asked_before in [false, true] {
+        let mut server = Server::start("dispute-after-deletion");
+        server.john_is_known();
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        let filed = server.press(&call, 0, &yes()).expect("filed");
+        let word = |value: &Value| value.as_str().expect("a word").to_owned();
+        let (reference, handle) = (word(&filed["reference"]), word(&filed["records"][0]["handle"]));
+        if was_asked_before {
+            assert_eq!(delete(&server, &reference)["own_data"]["state"], "later");
+        }
+        server.stop();
+        let backup = server.files.back_up();
+        server.restart(|_| ());
+        end(&server, &call);
+        assert_eq!(delete(&server, &reference)["own_data"]["state"], "removed");
+        // Then he says that nothing in his name was he, and nobody has looked at it yet.
+        let other = server.call(Some(JOHN), JOHNS_NUMBER);
+        dispute(&server, &json!({"session": other, "party": 0}));
+        assert!(!is_stored(&server, &handle));
+        server.restart(|files| files.restore(&backup));
+        assert_eq!(server.why(&call, "record"), ["deleted"]);
+        assert!(!is_stored(&server, &handle), "{was_asked_before}: it was gone");
+    }
+}
+
+#[test]
+fn a_dispute_keeps_no_call_in_an_older_copy_that_was_gone_when_it_was_opened() {
+    let rules = format!("{RULES}[keep]\nrecord_days = 20\n");
+    let mut server = Server::with_rules("dispute-after-age", &rules);
+    server.john_is_known();
+    server.confirm_time();
+    let says_no = |server: &Server| {
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.press(&call, 0, &json!({"record": false})).expect("filed");
+        end(server, &call);
+        call
+    };
+    let weeks_later = |server: &mut Server| {
+        server.advance(21 * DAY);
+        server.restart(|_| ());
+        server.confirm_time();
+    };
+    let is_there = |server: &Server, call: &str| {
+        let ask = json!({"purpose": "record", "session": call, "used_by": "x"});
+        server.post("recorder", "/v1/decisions", &ask).is_ok()
+    };
+    let (old, held) = (says_no(&server), says_no(&server));
+    let path = format!("/v1/sessions/{held}/hold");
+    let by = json!({"by": "A. Clerk", "reason": "billing"});
+    server.post("staff", &path, &by).expect("on hold");
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    weeks_later(&mut server);
+    assert!(!is_there(&server, &old) && is_there(&server, &held));
+    let later = says_no(&server);
+    let opened = dispute(&server, &json!({"session": later, "party": 0}));
+    server.post("staff", &format!("{path}/end"), &json!({"by": "A. Clerk"})).expect("over");
+    // What was there when he said that it was not he stays until somebody has looked, also if only
+    // a hold had kept it until then.
+    weeks_later(&mut server);
+    assert!(is_there(&server, &later) && is_there(&server, &held));
+    close(&server, &opened, "same-person");
+    weeks_later(&mut server);
+    assert!(!is_there(&server, &later) && !is_there(&server, &held));
+    // In the copy the old one is there again, and so is a dispute that nobody has closed.
+    let last = says_no(&server);
+    dispute(&server, &json!({"session": last, "party": 0}));
+    server.restart(|files| files.restore(&backup));
+    server.confirm_time();
+    for call in [&old, &held] {
+        assert!(!is_there(&server, call), "it was gone before the dispute");
+    }
+}
+
 /// The time of an act says when no copy can need it any more.
 #[test]
 fn an_act_of_a_clock_that_was_set_back_is_not_too_old() {
