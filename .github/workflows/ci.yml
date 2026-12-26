@@ -4,26 +4,58 @@ name: CI
 # checks the Rust code, and is skipped when a change touches only files that
 # cannot affect it. Each runs a script that anyone can run by hand
 # (CONTRIBUTING.md).
+#
+# After a merge, `proof` asks GitHub whether they have passed on this tree
+# already, in the pull request. Then they do not run again. Every night, and by
+# hand, both run on main whatever changed, and `restores` runs too.
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '17 1 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 # A newer push to a pull request makes its older run pointless. A run on
-# main always finishes.
+# main always finishes, and none waits for another one.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  proof:
+    name: proof
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    outputs:
+      proven: ${{ steps.proof.outputs.proven }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Have the checks passed on this tree?
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: python3 -I scripts/proven_tree.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" --before "$BEFORE" --github-output "$GITHUB_OUTPUT"
+
+  # Without a proof, for whatever reason, everything runs.
   repository:
     name: repository
+    needs: proof
+    if: ${{ !cancelled() && needs.proof.outputs.proven == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -69,12 +101,12 @@ jobs:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          # The first push to a branch has no commit before it.
+          # A run at night or by hand has no commit before it: it checks all.
           case "$BEFORE" in
             *[!0]*) git diff --name-only "$BEFORE" HEAD > "$RUNNER_TEMP/changed" ;;
             *) git ls-files > "$RUNNER_TEMP/changed" ;;
           esac
-          other='^docs/[^/]+\.md$|^(website|assets|\.githooks|\.github/ISSUE_TEMPLATE)/|^[A-Z_]+\.md$|^scripts/((test_)?(website|changelog|standards|spec)|check_changelog|check_spec|(test_)?try_it)\.py$|^\.github/(workflows/(pages|standards|docs|links|release|osv-scanner|scorecard|codeql)\.yml|dependabot\.yml|zizmor\.yml|CODEOWNERS|FUNDING\.yml|pull_request_template\.md)$'
+          other='^docs/[^/]+\.md$|^(website|assets|\.githooks|\.github/ISSUE_TEMPLATE)/|^[A-Z_]+\.md$|^scripts/((test_)?(website|changelog|standards|spec)|check_changelog|check_spec|(test_)?try_it|(test_)?proven_tree|release_gate)\.py$|^\.github/(workflows/(pages|standards|docs|links|release|osv-scanner|scorecard|codeql)\.yml|dependabot\.yml|zizmor\.yml|CODEOWNERS|FUNDING\.yml|pull_request_template\.md)$'
           if grep -vE "$other" "$RUNNER_TEMP/changed"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
@@ -85,7 +117,7 @@ jobs:
   rust:
     name: rust
     needs: repository
-    if: needs.repository.outputs.rust == 'true'
+    if: ${{ !cancelled() && needs.repository.result == 'success' && needs.repository.outputs.rust == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -104,3 +136,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format, clippy, documentation, tests, oldest Rust, cargo-deny
         run: scripts/check-rust.sh
+
+  restores:
+    name: many random restores
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 500 random sequences, where each change runs 5
+        env:
+          CONSENT_SEQUENCES: 500
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          cargo test --locked -p consent-server --test restore

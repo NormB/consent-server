@@ -8,9 +8,10 @@ mod common;
 mod relay;
 
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::{Files, Server};
 use relay::{Relay, times};
@@ -425,6 +426,97 @@ fn without_the_server_a_yes_lives_to_its_end_and_no_longer() {
     // Without a server nothing begins.
     let done = run(&scene, "record", &["echo", "started"]).wait_with_output().expect("it ends");
     assert_eq!((done.status.code(), done.stdout.len()), (Some(3), 0));
+}
+
+/// A server that says yes once, for 4 seconds. After that it takes each connection and says
+/// nothing.
+fn server_that_falls_silent() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let url = format!("http://{}", listener.local_addr().expect("an address"));
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a connection");
+        let mut request = [0; 4096];
+        let mut len = 0;
+        while !request[..len].ends_with(b"}") {
+            len += stream.read(&mut request[len..]).expect("a request");
+        }
+        let body = json!({
+            "allow": true, "decision": "dec_1", "max_age_s": 4,
+            "agreed_since": "2026-12-25T10:00:00Z", "position": {"epoch": "e", "seq": 1},
+        });
+        let body = body.to_string();
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+        write!(stream, "{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len()).expect("sent");
+        drop(stream);
+        // They stay open until the test ends.
+        let _silent: Vec<_> = listener.incoming().collect();
+    });
+    url
+}
+
+#[test]
+fn a_command_ends_in_time_when_the_server_accepts_and_does_not_answer() {
+    let place = common::directory("silent-server");
+    let token = place.join("token");
+    fs::write(&token, "cst_test").expect("a token");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    fs::set_permissions(&token, mode).expect("the rights");
+    // One command ends when it is told to, and the other one does not listen.
+    for script in ["exec sleep 60", "trap '' TERM; while :; do sleep 0.05; done"] {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_consent-client"));
+        run.args(["run", "--url", &server_that_falls_silent(), "--allow-http"]);
+        run.arg("--token-file").arg(&token);
+        run.args(["--purpose", "record", "--session", "ses_1", "--", "sh", "-c", script]);
+        let start = Instant::now();
+        let mut run = run.spawn().expect("the program runs");
+        let status = loop {
+            if let Some(status) = run.try_wait().expect("known") {
+                break status;
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "it does not end");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let took = start.elapsed();
+        assert_eq!(status.code(), Some(1), "{script}");
+        assert!(took > Duration::from_secs(3), "{script}: it had more time: {took:?}");
+        // The start of the program and a busy machine take some of it.
+        assert!(took < Duration::from_millis(4800), "{script}: {took:?}");
+    }
+    fs::remove_dir_all(&place).expect("removed");
+}
+
+#[test]
+fn a_call_id_in_two_sessions_is_recorded_for_neither() {
+    let mut scene = Scene::new("shared");
+    let call = scene.call("shared");
+    let other = scene.call("other");
+    scene.press(&call, true);
+    scene.press(&other, true);
+    scene.start_gate();
+    scene.until("both", Duration::from_secs(8), |scene| scene.relay.files().len() == 2);
+    std::thread::sleep(Duration::from_millis(1500));
+    // Somebody places a call with the Call-ID of the first one, and agrees for it. The
+    // switchboard names no recorder.
+    let id = format!("shared-{}@192.0.2.1", std::process::id());
+    let body = json!({"call_ids": [id], "parties": [{"kind": "human"}]});
+    let shared_at = SystemTime::now();
+    let second = scene.server.post("switchboard", "/v1/sessions", &body).expect("a session");
+    let second = second["session"].as_str().expect("a name").to_owned();
+    scene.press(&second, true);
+    scene.until("it stops", Duration::from_secs(4), |scene| scene.relay.files().len() == 1);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(scene.relay.files().len(), 1, "the other call goes on, and this one does not");
+    // What was recorded before is handed on, and nothing of the time in which there were two.
+    scene.until("handed on", Duration::from_secs(8), |scene| !scene.handed_on().is_empty());
+    let last = times(&scene.handed_on()[0]).last().copied().expect("a packet");
+    let shared_at = shared_at.duration_since(UNIX_EPOCH).expect("a time").as_millis();
+    assert!(u128::from(last) < shared_at, "{last} {shared_at}");
+    // When it is over, the first one is alone again.
+    scene
+        .server
+        .post("switchboard", &format!("/v1/sessions/{second}/end"), &json!({}))
+        .expect("over");
+    scene.until("both again", Duration::from_secs(8), |scene| scene.relay.files().len() == 2);
 }
 
 /// A server with the emulation of signed numbers marks each answer. Nobody who does not

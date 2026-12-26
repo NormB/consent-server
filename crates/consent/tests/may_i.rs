@@ -715,3 +715,106 @@ fn one_missing_thing_is_a_no() {
     }
     assert_eq!(yeses, 1);
 }
+
+/// A yes of John for this call.
+fn of_john_here(number: u64, name: &str) -> Record {
+    let scope = Scope::One(this_call());
+    let mut record =
+        Record::new(number, Subject::Person { person: john(), scope }, purpose(name), given());
+    record.evidence = vec![CONFIRMED];
+    record
+}
+
+#[test]
+fn a_yes_of_a_person_counts_for_one_line_only() {
+    let yes = [of_john_here(1, "share")];
+    let claims = || as_john(Evidence::Claim);
+    assert!(ask(&rules(), "share", &call(vec![claims()]), &yes).is_yes());
+    // A second line says the name too: which of them has agreed?
+    let both = ask(&rules(), "share", &call(vec![claims(), claims()]), &yes);
+    assert_eq!(codes(&both), [Code::NotLinked; 2]);
+    let one = ask(&rules(), "share", &call(vec![as_john(CONFIRMED), claims()]), &yes);
+    assert_eq!(codes(&one), [Code::NotLinked]);
+    let Decision::No(no) = one else { panic!("the second line did not agree") };
+    assert_eq!(no.reasons[0].party, Some(1));
+    assert!(
+        ask(&rules(), "share", &call(vec![as_john(CONFIRMED), as_john(CONFIRMED)]), &yes).is_yes()
+    );
+    // Neither a program nor somebody else takes it from him, and a rule that asks for no level
+    // does not make a word enough.
+    let mut program = claims();
+    program.kind = PartyKind::Machine;
+    assert!(ask(&rules(), "share", &call(vec![claims(), program]), &yes).is_yes());
+    let weak = rules_with(|rule| {
+        (rule.level, rule.allow_weak) = (Level::Claimed, true);
+    });
+    assert!(!ask(&weak, "share", &call(vec![claims(), claims()]), &yes).is_yes());
+    // Where one is enough, the line that is surely his is that one.
+    let one = rules_with(|rule| rule.parties = Parties::One);
+    assert!(ask(&one, "share", &call(vec![as_john(CONFIRMED), claims()]), &yes).is_yes());
+    assert!(!ask(&one, "share", &call(vec![claims(), claims()]), &yes).is_yes());
+}
+
+/// Random numbers that are the same in each run (`SplitMix64`).
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        usize::try_from((mixed ^ (mixed >> 31)) >> 33).expect("a number") % end
+    }
+}
+
+/// Whatever is on file: somebody who joins and was not asked, a no and a dispute never leave or
+/// make a yes.
+#[test]
+fn nobody_who_joins_and_no_stop_ever_gives_a_yes() {
+    let mut random = Random(7);
+    let mut yeses = 0;
+    let evidence = [Evidence::Claim, FROM_HIS_NUMBER, CONFIRMED];
+    let levels = [Level::Claimed, Level::NumberAttested, Level::ContactConfirmed];
+    for round in 0..20_000 {
+        let level = levels[random.below(3)];
+        let rules = rules_with(|rule| (rule.level, rule.allow_weak) = (level, true));
+        let mut parties = Vec::new();
+        for _ in 0..=random.below(2) {
+            let as_him = as_john(evidence[random.below(3)]);
+            parties.push(if random.below(3) == 0 { somebody() } else { as_him });
+        }
+        let name = ["record", "share"][random.below(2)];
+        let mut records = Vec::new();
+        for number in 1..=1 + random.below(3) as u64 {
+            let mut record = match random.below(3) {
+                0 => line(number, random.below(parties.len()), name, given()),
+                1 => of_john(number, name, given(), CONFIRMED),
+                _ => of_john_here(number, name),
+            };
+            record.evidence = vec![evidence[random.below(3)]];
+            records.push(record);
+        }
+        let place = random.below(parties.len());
+        let mut joined = parties.clone();
+        joined.push(if random.below(4) == 0 { somebody() } else { as_john(Evidence::Claim) });
+        let yes = ask(&rules, name, &call(parties.clone()), &records).is_yes();
+        yeses += u32::from(yes);
+        let after = ask(&rules, name, &call(joined.clone()), &records);
+        // A rule without a level takes a word for a person, in all of their calls.
+        let is_word_enough = level == Level::Claimed
+            && records.iter().any(|record| {
+                matches!(record.subject, Subject::Person { scope: Scope::Since(_), .. })
+            });
+        assert!(!after.is_yes() || is_word_enough, "{round}: {joined:?}\n{records:?}");
+        let mut stopped = records.clone();
+        stopped.push(line(9, place, name, Answer::Refused));
+        let after = ask(&rules, name, &call(parties.clone()), &stopped);
+        assert!(!after.is_yes(), "{round}: {parties:?}\n{stopped:?}");
+        let last = records.len() - 1;
+        records[last].disputed = true;
+        let after = ask(&rules, name, &call(parties.clone()), &records);
+        assert!(yes || !after.is_yes(), "{round}: {parties:?}\n{records:?}");
+    }
+    assert!(yeses > 1000, "{yeses}");
+}

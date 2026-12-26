@@ -25,7 +25,7 @@ consent-client --help > /dev/null
 | Command | What it does |
 |---|---|
 | `ask` | Asks "may I?" and prints the answer. Exit status 0 is a yes, 1 a no, 3 no answer |
-| `run ... -- COMMAND` | Starts a command only after a yes. If the yes has an age limit, it is renewed, and the command is ended when the yes ends |
+| `run ... -- COMMAND` | Starts a command only after a yes. If the yes has an age limit, it is renewed, and the command is ended when the yes ends. It is told to end up to 5 seconds before |
 | `gate` | Lets rtpengine record only while there is a yes |
 | `withdraw` | Takes back what was agreed to, for a line or with a reference |
 | `request` | Sends any request of the [interface](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#the-interface) |
@@ -72,6 +72,8 @@ consent-client gate --url https://consent.example:8445 --token-file recorder.tok
   closed folder either.
 - A dispute keeps a stretch in the closed folder until a member of staff has closed it.
 - The rule for the purpose needs a `max_age_s` of 5 or more.
+- rtpengine knows a call by its Call-ID alone. If two sessions that have not ended have the same one,
+  the gate records neither.
 - The clocks of this machine and of the server may differ: the gate compares them. But this
   machine and rtpengine have to have the same one.
 - Whoever reaches the control port of rtpengine can start a recording without the gate. The
@@ -107,6 +109,57 @@ fn record(session: &str, mut write: impl FnMut()) -> Result<(), Error> {
   its end, and then stops.
 - Each answer names an epoch. A new one means that the database of the server was restored, and
   every yes from before has ended: `HeldYes::see_epoch`.
+
+### What may be kept of a call
+
+Who called, when and for how long is data about people too. `may_keep` asks for the purpose
+`call-data`, and a program that has a time limit of its own gives it along:
+
+```rust,no_run
+use std::time::Duration;
+use consent_client::{Client, Error, Field, MayKeep, boot_time};
+
+/// Stores what it may, each for its days.
+fn archive(
+    client: &Client, session: &str, store: impl Fn(&[Field], Option<u32>),
+) -> Result<(), Error> {
+    match client.may_keep(session, "my archive", Duration::from_secs(2))? {
+        // Everybody agreed.
+        MayKeep::Full(mut agreed) => {
+            if agreed.held.may_use(boot_time()) {
+                store(&agreed.fields, None);
+                store(&agreed.party_fields, None);
+            }
+        }
+        // Somebody did not answer: nothing about who they are.
+        MayKeep::Part(mut agreed) => {
+            if agreed.held.may_use(boot_time()) {
+                store(&agreed.fields, None);
+            }
+        }
+        // Nobody did, and the operator has other reasons.
+        MayKeep::Fields(bases) => {
+            for basis in &bases {
+                store(&basis.fields, Some(basis.days));
+            }
+        }
+        // Nothing, and what a later version may add.
+        _ => {}
+    }
+    Ok(())
+}
+```
+
+- **Only what is listed may be kept.** The library leaves out a field that it does not know, and a
+  [basis](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#call-data-without-a-yes)
+  that is not whole.
+- `Full` means that each place of the call agreed or is a program. With `parties = "one"` a yes can
+  be `Part`. A program that sees more people in the call than `places` says treats `Full` as
+  `Part`.
+- Each basis has its own fields and its own days. Do not put them together: what is kept for 30 days for
+  one reason is not kept for 180 days for another.
+- An error allows nothing. A server that is not ready or that emulates signed numbers allows
+  nothing either.
 
 ## License
 

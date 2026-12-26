@@ -10,10 +10,12 @@ use rustix::time::{ClockId, clock_gettime};
 mod answer;
 mod client;
 mod held_yes;
+mod may_keep;
 
 pub use answer::{Answer, No, Position, Yes};
 pub use client::{Client, Error, Question, Settings};
 pub use held_yes::{HeldYes, ONE_ACT_WITHIN};
+pub use may_keep::{Agreed, Basis, Field, MayKeep};
 
 /// The time since this machine started, also the time that it slept.
 #[must_use]

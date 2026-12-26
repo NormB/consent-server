@@ -20,6 +20,79 @@ where to read more.
   - Effect: `parties` is named beside the first sentence, with both of its values.
   - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
 
+## [consent-server 0.3.1] - 2026-12-25
+
+### Security
+
+- **`consent-server`: one person's yes no longer counts for a second line in their name.**
+  - Was: With `about = "person"`, a yes to one call counted for each line that was taken for this person.
+  - Effect: If there is more than one such line, each needs evidence of its own. The reason is `not-linked`.
+  - Do: For each such line, ask for a confirmation with `"link": true`.
+  - Limit: Somebody who was on two lines, also one after the other, confirms for each. For one that has left, that works only during the call.
+  - Docs: [Two lines of one person](crates/consent-server/README.md#two-lines-of-one-person)
+- **`consent-server`: a no with `"scope": "all"` counts for all calls.**
+  - Was: It was refused on a line without evidence, and otherwise counted for this call only.
+  - Effect: It reaches what a withdrawal on this line reaches. `reached` in the answer says what that is.
+- **`consent-server`: a no is filed also beside something that is refused.**
+  - Was: An unknown purpose in the same answer, or another mistake in a report about a child, dropped it.
+  - Effect: The answer still names the mistake. What says no is in force.
+- **`consent-server`: whoever joins is in the call, even if the report is refused.**
+  - Was: With an unknown person or a wrong number, nobody was added, and the answer stayed yes.
+  - Effect: The error still comes, and names the place. With `parties = "all"`, the answer is no until they agree.
+  - Do: Do not report them again. Send what is known to `/v1/sessions/ID/parties/PLACE`.
+- **`consent-server`: an open dispute also covers what is filed after it.**
+  - Was: Without an earlier record for the purpose, a later yes counted.
+  - Effect: The answer is `disputed` until a member of staff has closed it, in every later call of this person too.
+  - Do: Close disputes soon, because they reach further now.
+- **`consent-server`: the same stop again adds nothing to the database.**
+  - Was: Each withdrawal with a valid reference added entries, and later answers became slower.
+  - Effect: Without a yes since the last one, the answer is `done` and nothing is filed.
+- **`consent-server`: one address can have 256 of the 1024 connections over HTTPS.**
+  - Effect: More are closed at once, so others still get through.
+  - Do: Behind a proxy that passes TLS on, limit each client there.
+- **`consent-server`: a Call-ID in two open sessions is listed for no recorder.**
+  - Was: A recorder could take both calls for one, and record them with the yes of one.
+  - Effect: Such a Call-ID is missing in `/v1/recordings` until only one of the sessions is open.
+  - Do: Update the gate too. End each session when its call is over.
+
+### Added
+
+- **`consent-server`: each answer for `call-data` says how many parties the call has.**
+  - Was: With `parties = "one"`, a yes did not show that somebody had not answered.
+  - Effect: `places` is the number of parties, and `programs` names the places of programs.
+  - Docs: [Call data without a yes](crates/consent-server/README.md#call-data-without-a-yes)
+
+## [consent-client 0.3.1] - 2026-12-25
+
+### Security
+
+- **`consent-client`: the gate records no call whose Call-ID two sessions have.**
+  - Was: It could record both calls with the yes of one.
+  - Effect: It stops, and hands on nothing from the time in which there were two.
+  - Do: Update the server too, which also sees the sessions of other recorders.
+- **`consent-client`: `run` ends its command in time when the server does not answer.**
+  - Was: It could go on for some seconds after the yes had ended.
+  - Effect: The command is told to end up to 5 seconds before that, and is gone then.
+- **`consent-client`: the gate refuses an answer of rtpengine with very many levels.**
+  - Was: One could end the gate.
+
+### Added
+
+- **`consent-client`: `may_keep` says which data about a call may be kept.**
+  - Effect: A Rust program gets the fields of a yes, or those of each basis with its days. It gives a time limit of its own.
+  - Do: Keep only what is listed. An error allows nothing.
+  - Limit: The command `consent-client` prints the whole answer, as before. An older server never gives `Full`.
+  - Docs: [What may be kept of a call](crates/consent-client/README.md#what-may-be-kept-of-a-call)
+
+## [consent 0.3.1] - 2026-12-25
+
+### Security
+
+- **`consent`: one person's yes no longer counts for a second line in their name.**
+  - Was: With `About::Person`, a yes to one conversation counted for each participant that was linked to this person.
+  - Effect: If there is more than one, each needs evidence of its own. The reason is `NotLinked`.
+  - Do: Nothing. If you use the library without the server, put into each link what speaks for it.
+
 ## [consent-server 0.3.0] - 2026-12-25
 
 ### Changed

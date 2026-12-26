@@ -2,11 +2,13 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! The interface over HTTPS.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::convert::Infallible;
-use std::net::TcpListener;
+use std::net::{IpAddr, TcpListener};
 use std::pin::pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
@@ -31,6 +33,9 @@ use crate::{Error, json_error};
 
 /// The most connections at a time. Others wait.
 const MAX_CONNECTIONS: u32 = 1024;
+/// The most of them from one address over HTTPS. Others are closed at once, so that whoever
+/// takes these leaves room for a withdrawal of somebody else.
+const MAX_OF_ADDRESS: u32 = 256;
 /// The time in which a handshake, the head of a request and its body must arrive.
 const READ_TIME: Duration = Duration::from_secs(10);
 /// After this time a connection takes no more requests, and gets `END_TIME` for the
@@ -174,6 +179,49 @@ pub fn serve(service: Service, listener: TcpListener, options: Options) -> Resul
     ended
 }
 
+/// How many connections each address has.
+type Addresses = Arc<Mutex<HashMap<IpAddr, u32>>>;
+
+/// One connection of an address, until it is dropped.
+struct OfAddress {
+    addresses: Addresses,
+    address: IpAddr,
+}
+
+impl OfAddress {
+    /// `None` if the address has as many as it can.
+    fn new(addresses: &Addresses, address: IpAddr) -> Option<Self> {
+        // Whoever has one address of IPv6 has all of its network.
+        let address = match address.to_canonical() {
+            IpAddr::V6(address) => {
+                let network = u128::from(address) & !u128::from(u64::MAX);
+                IpAddr::V6(network.into())
+            }
+            address @ IpAddr::V4(_) => address,
+        };
+        let mut counts = addresses.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = counts.entry(address).or_default();
+        if *count >= MAX_OF_ADDRESS {
+            return None;
+        }
+        *count += 1;
+        drop(counts);
+        Some(Self { addresses: Arc::clone(addresses), address })
+    }
+}
+
+impl Drop for OfAddress {
+    fn drop(&mut self) {
+        let mut counts = self.addresses.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Entry::Occupied(mut count) = counts.entry(self.address) {
+            *count.get_mut() -= 1;
+            if *count.get() == 0 {
+                count.remove();
+            }
+        }
+    }
+}
+
 async fn accept(
     listener: &tokio::net::TcpListener,
     service: &Arc<Service>,
@@ -184,20 +232,29 @@ async fn accept(
     let start = Instant::now();
     // The second in which a refused client was last written about, plus one.
     let noticed = Arc::new(AtomicU64::new(0));
+    let addresses = Addresses::default();
     loop {
         let Ok(place) = Arc::clone(places).acquire_owned().await else { return };
-        let Ok((stream, _)) = listener.accept().await else {
+        let Ok((stream, peer)) = listener.accept().await else {
             // Too many open files, or a client that is gone already.
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
         let (service, end, noticed) = (Arc::clone(service), end.clone(), Arc::clone(&noticed));
-        let config = config.borrow().clone();
+        let Some(config) = config.borrow().clone() else {
+            // Behind a proxy all of them have its address.
+            tokio::spawn(async move {
+                let _place = place;
+                connection(service, stream, end).await;
+            });
+            continue;
+        };
+        let Some(of_address) = OfAddress::new(&addresses, peer.ip()) else {
+            note(&noticed, start, "an address has too many connections, and more were closed");
+            continue;
+        };
         tokio::spawn(async move {
-            let _place = place;
-            let Some(config) = config else {
-                return connection(service, stream, end).await;
-            };
+            let _places = (place, of_address);
             let hello = TlsAcceptor::from(config).accept(stream);
             match tokio::time::timeout(READ_TIME, hello).await {
                 Ok(Ok(stream)) => {

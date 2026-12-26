@@ -2,13 +2,14 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! What the switchboard reports: calls, who is there, and what they answer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use consent::About as Whom;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::stops::reached;
 use super::{Outcome, Service, name, number, party, purpose, recipient};
 use crate::clock::from_text;
 use crate::crypto::{random_below, random_name, seal};
@@ -16,7 +17,7 @@ use crate::error::Refusal;
 use crate::model::{
     About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, MAX_DAYS, PromptWord, Proof, word,
 };
-use crate::store::{Change, Filed, Filing, is_yes, person_key};
+use crate::store::{Change, Filed, Filing, OPEN_SESSIONS, Party, is_yes, person_key};
 
 /// The most parties of one conversation.
 const MAX_PARTIES: usize = 64;
@@ -145,6 +146,24 @@ impl Change<'_> {
     }
 }
 
+/// Why this line cannot agree to anything in this way.
+fn why_no_yes(new: &Answers, line: &Party, all: bool) -> Option<Refusal> {
+    let (status, code, text) = if new.days.is_some_and(|days| days == 0 || days > MAX_DAYS) {
+        (400, "bad-days", format!("days: a yes lasts 1 to {MAX_DAYS} days"))
+    } else if line.kind != KindWord::Human {
+        let text = "a program can give no consent, and who is not known to be a person neither";
+        (409, "not-a-person", text.to_owned())
+    } else if new.by == By::StaffLogin && !line.link.contains(&Proof::StaffLogin) {
+        (409, "not-staff", "nobody of the staff is logged in here".to_owned())
+    } else if all && line.link.is_empty() {
+        let text = "a yes for all conversations needs a line that is surely that person's";
+        (409, "not-linked", text.to_owned())
+    } else {
+        return None;
+    };
+    Some(Refusal::new(status, code, text))
+}
+
 impl Service {
     /// A call begins.
     pub(crate) fn new_session(&self, new: &NewSession) -> Outcome {
@@ -184,16 +203,33 @@ impl Service {
             return Err(Refusal::new(409, "removed", text));
         }
         let place = session.parties.len();
-        if place >= MAX_PARTIES {
-            return Err(Refusal::new(400, "too-many", "that are too many parties"));
+        let too_many = Refusal::new(400, "too-many", "that are too many parties");
+        if place > MAX_PARTIES {
+            return Err(too_many);
         }
         let now = self.clock.now();
         let (session, time) = (id.to_owned(), store.act_time(now));
-        let joined = Act::Joined { session, party: place, kind: new.kind, time };
+        // One more than there can be is there all the same, and nobody knows who it is.
+        let kind = if place == MAX_PARTIES { KindWord::Unknown } else { new.kind };
+        let joined = Act::Joined { session, party: place, kind, time };
         let child = Act::Child { session: id.to_owned(), party: place };
         let acts = if new.child { vec![joined, child] } else { vec![joined] };
-        let ((), copied) = store.stop(now, &acts, |change| change.add_party(id, place, new))?;
-        Ok(json!({"party": place, "second_copy": copied}))
+        let done = store.stop(now, &acts, |change| {
+            if place == MAX_PARTIES { Err(too_many) } else { change.add_party(id, place, new) }
+        });
+        match done {
+            Ok(((), copied)) => Ok(json!({"party": place, "second_copy": copied})),
+            // Somebody is in the call, whatever is wrong with the rest that was said of them.
+            Err(refusal) if refusal.status < 500 => {
+                store.stop(now, &acts, |_| Ok(()))?;
+                let detail = format!(
+                    "{}. The party is in the call as number {place}, without a name and a number",
+                    refusal.detail
+                );
+                Err(Refusal { detail, ..refusal })
+            }
+            Err(refusal) => Err(refusal),
+        }
     }
 
     /// Something became known of a party.
@@ -201,6 +237,13 @@ impl Service {
         let mut store = self.store();
         let session = store.session(id)?;
         let known = party(&session, place)?;
+        // It is a stop, so it counts whatever becomes of the rest.
+        let is_copied = if new.child && (!known.child || store.closed.is_some()) {
+            let child = Act::Child { session: id.to_owned(), party: place };
+            store.stop(self.clock.now(), &[child], |_| Ok(()))?.1
+        } else {
+            !new.child || store.copy_stops()
+        };
         if new.kind.is_some() && known.kind != KindWord::Unknown {
             return Err(Refusal::new(409, "known", "what this party is was said already"));
         }
@@ -208,9 +251,8 @@ impl Service {
             let text = "this line was taken for another person already";
             return Err(Refusal::new(409, "known", text));
         }
-        let child = Act::Child { session: id.to_owned(), party: place };
-        let mut acts = if new.child { vec![child] } else { Vec::new() };
-        if let Some(person) = &new.taken_for {
+        let mut acts = Vec::new();
+        if let Some(person) = new.taken_for.as_ref().filter(|_| known.person.is_none()) {
             // An act names nobody who is not known.
             person_key(store.db(), &store.keys, person)?;
             let (session, person) = (id.to_owned(), person.clone());
@@ -231,7 +273,7 @@ impl Service {
             change.event("party", &json!({}))?;
             change.touch(Some(id), None)
         })?;
-        Ok(json!({"party": place, "second_copy": copied}))
+        Ok(json!({"party": place, "second_copy": copied && is_copied}))
     }
 
     /// The call is over. What was agreed to still counts for its recording.
@@ -257,26 +299,17 @@ impl Service {
         name("prompt", &new.prompt.language, 35)?;
         let seen = from_text(&new.at)
             .ok_or_else(|| Refusal::new(400, "bad-time", "at: this is no time of RFC 3339"))?;
-        if new.days.is_some_and(|days| days == 0 || days > MAX_DAYS) {
-            let text = format!("days: a yes lasts 1 to {MAX_DAYS} days");
-            return Err(Refusal::new(400, "bad-days", text));
-        }
         let mut store = self.store();
         let session_now = store.session(id)?;
         let line = party(&session_now, new.party)?;
-        if line.kind != KindWord::Human {
-            let text = "a program can give no consent, and who is not known to be a person neither";
-            return Err(Refusal::new(409, "not-a-person", text));
-        }
-        let is_login = line.link.contains(&Proof::StaffLogin);
-        if new.by == By::StaffLogin && !is_login {
-            return Err(Refusal::new(409, "not-staff", "nobody of the staff is logged in here"));
-        }
         let all = new.scope == Some(ScopeWord::All);
-        if all && line.link.is_empty() {
-            let text = "a yes for all conversations needs a line that is surely that person's";
-            return Err(Refusal::new(409, "not-linked", text));
-        }
+        // Why no yes is filed. A no is never refused for a formal reason, and counts also beside
+        // a yes that is refused.
+        let mut refusal =
+            if new.answers.values().any(|yes| *yes) { why_no_yes(new, line, all) } else { None };
+        // A no for all conversations reaches those that a withdrawal on this line reaches.
+        let reached = reached(&store, &session_now, new.party)?.map(ToOwned::to_owned);
+        let of_line = || About::Participant { session: id.to_owned(), party: new.party };
 
         let now = self.clock.now();
         let by = match new.by {
@@ -289,26 +322,54 @@ impl Service {
         // A purpose with a yes that the text did not ask for.
         let mut not_named = None;
         for (word, yes) in &new.answers {
-            let Some(rule) = rules.get(&purpose(word)?) else {
-                let text = format!("{word}: the rules do not name this purpose");
-                return Err(Refusal::new(400, "purpose-not-configured", text));
+            let known = purpose(word).and_then(|purpose| {
+                let unknown = || {
+                    let text = format!("{word}: the rules do not name this purpose");
+                    Refusal::new(400, "purpose-not-configured", text)
+                };
+                Ok((rules.get(&purpose).ok_or_else(unknown)?, purpose))
+            });
+            let (rule, purpose) = match known {
+                Ok(known) => known,
+                Err(unknown) => {
+                    refusal.get_or_insert(unknown);
+                    continue;
+                }
             };
             // The line agrees for itself. For a person only that person's record counts,
             // and what it is worth is judged later.
             let of_person = line.person.clone().filter(|_| all || rule.about == Whom::Person);
-            let about = match of_person {
-                Some(person) => {
-                    About::Person { person, session: (!all || !yes).then(|| id.to_owned()) }
+            let mut abouts = vec![match of_person {
+                Some(person) if *yes || !all => {
+                    About::Person { person, session: (!all).then(|| id.to_owned()) }
                 }
-                None => About::Participant { session: id.to_owned(), party: new.party },
-            };
-            let handle = random_name("rec_")?;
-            handles.push(json!({"purpose": word, "handle": handle}));
-            if *yes
-                && !settings.rules.is_asked_by(&new.prompt.id, new.prompt.version, &purpose(word)?)
-            {
-                not_named.get_or_insert(word);
-            } else if *yes {
+                // The line said no too, whoever turns out to be on it.
+                _ => of_line(),
+            }];
+            if let (false, true, Some(person)) = (*yes, all, &reached) {
+                abouts.push(About::Person { person: person.clone(), session: None });
+            }
+            for about in abouts {
+                let handle = random_name("rec_")?;
+                handles.push(json!({"purpose": word, "handle": handle}));
+                if !*yes {
+                    acts.push(Act::No {
+                        handle,
+                        time: store.act_time(now),
+                        about,
+                        purpose: word.clone(),
+                        recipient: new.recipient.clone(),
+                        answer: AnswerWord::Refused,
+                        prompt: Some(new.prompt.clone()),
+                        by: by.to_owned(),
+                        answer_id: Some(answer_id.clone()),
+                    });
+                    continue;
+                }
+                if !settings.rules.is_asked_by(&new.prompt.id, new.prompt.version, &purpose) {
+                    not_named.get_or_insert(word);
+                    continue;
+                }
                 let earlier = store.records(&session_now, Some(&[word.as_str()]))?;
                 yeses.push((
                     word,
@@ -316,23 +377,11 @@ impl Service {
                     handle,
                     replaced(&earlier, &about, new.recipient.as_deref()),
                 ));
-            } else {
-                acts.push(Act::No {
-                    handle,
-                    time: store.act_time(now),
-                    about,
-                    purpose: word.clone(),
-                    recipient: new.recipient.clone(),
-                    answer: AnswerWord::Refused,
-                    prompt: Some(new.prompt.clone()),
-                    by: by.to_owned(),
-                    answer_id: Some(answer_id.clone()),
-                });
             }
         }
-        // A no is never refused for a formal reason.
-        let mut refusal = None;
-        if let Some(word) = not_named {
+        if refusal.is_some() {
+            // The first reason is the one that is said.
+        } else if let Some(word) = not_named {
             let PromptWord { id, version, .. } = &new.prompt;
             let text = format!(
                 "{word}: the rules do not say that version {version} of the text {id:?} names this \
@@ -401,6 +450,10 @@ impl Service {
         if let Some(reference) = reference {
             answer["reference"] = Value::String(reference);
         }
+        if all && !acts.is_empty() {
+            let word = if reached.is_some() { "person" } else { "conversation" };
+            answer["reached"] = word.into();
+        }
         Ok(answer)
     }
 
@@ -408,26 +461,37 @@ impl Service {
     pub(crate) fn recordings(&self, recorder: &str) -> Outcome {
         let store = self.store();
         let now = self.clock.now();
-        let sql = "SELECT id, calls, changed, deleted FROM session
-            WHERE recorder = ?1 AND ended IS NULL AND began > ?2 ORDER BY began";
-        let mut statement = store.db().prepare_cached(sql)?;
-        let mut rows = statement.query(params![recorder, now.saturating_sub(DAY_MS)])?;
+        let mut statement = store.db().prepare_cached(OPEN_SESSIONS)?;
+        let mut rows = statement.query([now.saturating_sub(DAY_MS)])?;
         let mut found = Vec::new();
+        // In how many sessions a Call-ID is, whoever records them.
+        let mut sessions: HashMap<String, u32> = HashMap::new();
         while let Some(row) = rows.next()? {
             let (id, calls): (String, Option<Vec<u8>>) = (row.get(0)?, row.get(1)?);
             // After an erasure nobody knows which call it was.
             let Some(calls) = calls else { continue };
             let calls = crate::crypto::unseal(&store.keys.fields, "calls", &calls)?;
-            let calls: Value = serde_json::from_slice(&calls)
+            let calls: BTreeSet<String> = serde_json::from_slice(&calls)
                 .map_err(|error| crate::Error::new(crate::json_error::problem(&error)))?;
-            found.push(json!({
-                "session": id,
-                "call_ids": calls,
-                "changed": row.get::<_, u64>(2)?,
-                "deleted": row.get::<_, bool>(3)?,
-            }));
+            for call in &calls {
+                *sessions.entry(call.clone()).or_default() += 1;
+            }
+            if row.get::<_, Option<String>>(4)?.as_deref() == Some(recorder) {
+                found.push((id, calls, row.get::<_, u64>(2)?, row.get::<_, bool>(3)?));
+            }
         }
-        Ok(json!({"recordings": found}))
+        // A recorder knows a call by its Call-ID alone. If two sessions have the same one, what
+        // it records would be the calls of both, on the yes of one.
+        let is_its_own = |call: &&String| sessions.get(*call) == Some(&1);
+        let found = found.iter().map(|(session, calls, changed, deleted)| {
+            json!({
+                "session": session,
+                "call_ids": calls.iter().filter(is_its_own).collect::<Vec<_>>(),
+                "changed": changed,
+                "deleted": deleted,
+            })
+        });
+        Ok(json!({"recordings": found.collect::<Vec<_>>()}))
     }
 }
 

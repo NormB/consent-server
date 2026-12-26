@@ -363,13 +363,17 @@ impl Service {
         let now = self.clock.now();
         match read(&reply.text) {
             Said::Stop => {
-                let sql = "SELECT id FROM contact WHERE search = ?1 AND ended IS NULL";
+                // One that was stopped already needs no second act.
+                let sql = "SELECT id FROM contact WHERE search = ?1 AND ended IS NULL
+                    AND NOT stopped";
                 let mut statement = store.db().prepare(sql)?;
                 let ids = statement.query_map([&from], |row| row.get::<_, String>(0))?;
                 let ids = ids.collect::<Result<Vec<_>, _>>()?;
                 drop(statement);
                 let acts: Vec<_> = ids.into_iter().map(|id| Act::ContactStopped { id }).collect();
-                store.stop(now, &acts, |_| Ok(()))?;
+                if !acts.is_empty() {
+                    store.stop(now, &acts, |_| Ok(()))?;
+                }
                 Ok(json!({"result": "stopped"}))
             }
             Said::No => {

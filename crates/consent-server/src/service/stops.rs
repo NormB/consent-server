@@ -11,7 +11,7 @@ use crate::clock::{day, day_from_text, to_text};
 use crate::crypto::{base64url, random_name};
 use crate::error::Refusal;
 use crate::model::{About, Act, AnswerWord, Found, Proof};
-use crate::store::{Session, Store, handles_of};
+use crate::store::{Session, Store, handles_of, is_yes};
 
 /// How many wrong references one client of a caller can send in a minute, and all of
 /// them together. The second one keeps guessing slow, and a page with many visitors has to
@@ -170,6 +170,25 @@ impl Service {
             let session = (!whole).then(|| session.id.clone());
             whom.push(About::Person { person: person.clone(), session });
         }
+        let records = store.records(&session, None)?;
+        // The same again would change nothing, and each later question has to read it. Any yes
+        // since then makes it a new one, and so does a stop log that may lack the first one.
+        let may_lack = store.closed.is_some();
+        let last_yes = records.iter().filter(|one| is_yes(one.body.answer)).map(|one| one.seq);
+        let last_yes = last_yes.max().unwrap_or_default();
+        // A no for all calls of a person also reaches what lines agreed to in the other ones.
+        let last_yes = match &person {
+            Some(person) => last_yes.max(store.last_yes_of(person)?),
+            None => last_yes,
+        };
+        let is_stopped = |about: &About, purpose: &str| {
+            records.iter().filter(|one| !may_lack && one.seq > last_yes).any(|one| {
+                one.about == *about
+                    && one.body.purpose == purpose
+                    && (one.body.recipient.is_none() || one.body.recipient == new.recipient)
+                    && (about.session().is_some() || one.since == Some(0))
+            })
+        };
         let purposes = if let Some(one) = &new.purpose {
             vec![purpose(one)?.to_string()]
         } else {
@@ -177,7 +196,7 @@ impl Service {
             let mut all: Vec<_> =
                 settings.rules.rules.iter().map(|(purpose, _)| purpose.to_string()).collect();
             // Also those that the rules named once.
-            all.extend(store.records(&session, None)?.into_iter().map(|one| one.body.purpose));
+            all.extend(records.iter().map(|one| one.body.purpose.clone()));
             all.sort_unstable();
             all.dedup();
             all
@@ -185,7 +204,7 @@ impl Service {
         let answer_id = random_name("ans_")?;
         let mut acts = Vec::new();
         for purpose in purposes {
-            for about in &whom {
+            for about in whom.iter().filter(|about| !is_stopped(about, &purpose)) {
                 acts.push(Act::No {
                     handle: random_name("rec_")?,
                     time: store.act_time(now),
@@ -199,10 +218,14 @@ impl Service {
                 });
             }
         }
-        if new.delete {
+        if new.delete && (may_lack || !session.deleted) {
             acts.push(Act::Delete { session: session.id.clone(), blanks: Vec::new() });
         }
-        let ((), copied) = store.stop(now, &acts, |_| Ok(()))?;
+        let copied = if acts.is_empty() {
+            store.copy_stops()
+        } else {
+            store.stop(now, &acts, |_| Ok(()))?.1
+        };
         let reached = if person.is_some() && whole { "person" } else { "conversation" };
         let mut answer = json!({"done": true, "second_copy": copied, "reached": reached});
         if let Some(kept) = kept {
@@ -304,6 +327,14 @@ impl Service {
             None if person.is_some() => (None, new.party),
             None => (Some(session.id.clone()), new.party),
         };
+        // One that is open reaches also what was filed since.
+        let sql = "SELECT id FROM dispute WHERE closed IS NULL AND person IS ?1 AND session IS ?2
+            AND (session IS NULL OR party = ?3)";
+        let values = params![person, session, place];
+        let open = store.db().query_row(sql, values, |row| row.get::<_, String>(0)).optional()?;
+        if let Some(id) = open.filter(|_| store.closed.is_none()) {
+            return Ok(json!({"dispute": id, "second_copy": store.copy_stops()}));
+        }
         let (id, now) = (random_name("dis_")?, self.clock.now());
         let act = Act::Dispute {
             id: id.clone(),

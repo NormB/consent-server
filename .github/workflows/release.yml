@@ -24,7 +24,12 @@ jobs:
   package:
     name: check and package
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     outputs:
       crate: ${{ steps.check.outputs.crate }}
       version: ${{ steps.check.outputs.version }}
@@ -50,27 +55,24 @@ jobs:
           verified="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .verification.verified)"
           [ "$verified" = true ] || { echo "::error::GitHub does not verify the signature of $GITHUB_REF_NAME"; exit 1; }
           git merge-base --is-ancestor HEAD origin/main || { echo "::error::the tagged commit is not on main"; exit 1; }
-      - name: Install the toolchain and the pinned tools
-        run: |
-          set -euo pipefail
-          rustup toolchain install
-          scripts/tools.sh "$RUNNER_TEMP/tools" cargo-deny cargo-nextest
-          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - name: The tag, the manifest and the changelog agree
         id: check
         run: |
           set -euo pipefail
           python3 -I scripts/release.py check "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release"
           cat "$RUNNER_TEMP/release" >> "$GITHUB_OUTPUT"
+      - name: Every check has passed on this tree, and no nightly one is red
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release_gate.py "$GITHUB_REPOSITORY" "$(git rev-parse HEAD)" --max-wait 1500
       # No build cache in this workflow: nothing another run wrote goes in.
-      - name: Every check of the Rust code
-        run: scripts/check-rust.sh
       - name: Package
         env:
           CRATE: ${{ steps.check.outputs.crate }}
           VERSION: ${{ steps.check.outputs.version }}
         run: |
           set -euo pipefail
+          rustup toolchain install
           cargo package --locked -p "$CRATE"
           mkdir dist
           cp "target/package/$CRATE-$VERSION.crate" dist/

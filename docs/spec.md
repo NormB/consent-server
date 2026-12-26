@@ -95,6 +95,8 @@ recipient or none, one amount (summary or full), and one moment.
 | LIB-421 | If a record does not say in which answer it was given, a no to the source MUST win. | `records_that_do_not_name_their_answer_are_a_no_in_doubt` |
 | LIB-422 | If a party also agreed to the source, the time that was agreed to MUST be that in which both held, and it ends with the source. Nobody has to be asked for the source. (SRV-162) | `what_is_made_from_a_source_is_agreed_while_both_hold` |
 | LIB-423 | With `parties = "one"`, a no of any other to the source MUST still give no. | `where_one_is_enough_a_no_of_another_to_the_source_still_counts` |
+| LIB-424 | If more than one line of a conversation is taken for the same person, their yes to this conversation MUST count only for a line that is surely theirs, at the level of the rule and at level 1 at least. | `a_yes_of_a_person_counts_for_one_line_only` |
+| LIB-425 | Somebody who joins and was not asked, a refusal and a dispute MUST NOT give a yes, whatever is on file. With `parties = "all"` the first two are a no. | `nobody_who_joins_and_no_stop_ever_gives_a_yes` |
 
 | Order | Reason | Meaning |
 |---|---|---|
@@ -137,6 +139,8 @@ decision that got a no before.
 | CLI-108 | If the server cannot be reached, a program MUST treat the answer as no once the yes that it holds has ended. | `without_the_server_a_yes_lives_to_its_end_and_no_longer` |
 | CLI-109 | A program that sees a new epoch MUST drop every yes that it holds. | `a_new_epoch_ends_every_yes` |
 | CLI-110 | A program MUST take a yes that is marked `test` for a no, unless it was started with an option for it, and then each start warns. | `a_yes_of_an_emulation_is_a_no_unless_it_is_asked_for` |
+| CLI-114 | Of the data about a call, a program MUST keep only the fields that a basis lists beside a no, for its days, or those that a yes names. What is about a person needs a yes of this person: a program that cannot tell the people apart keeps it only if each place of the call agreed or is a program (SRV-190). A field that it does not know, a basis that is not whole, a server that is not ready and an error allow nothing. (SRV-165) | `a_program_keeps_only_what_a_basis_or_a_yes_lists` |
+| CLI-115 | A program that ends an act MUST have ended it when the yes has ended, also while it waits for an answer of the server. | `a_command_ends_in_time_when_the_server_accepts_and_does_not_answer` |
 
 ## 7. The server
 
@@ -174,7 +178,15 @@ decision that got a no before.
 | SRV-181 | With an age for what is stored, the server MUST NOT be ready if the clock is more than 7 days later than the last entry, until a named member of staff confirms it. In the meantime nothing ends, each stop counts, and none of them makes the clock a good one. | `a_clock_that_is_far_too_late_ends_nothing_until_somebody_confirms_it` |
 | SRV-182 | A restore MUST NOT allow what was refused before it, or bring back what was deleted, whatever happened between the backup and the restore. | `a_restore_allows_nothing_that_was_refused_and_keeps_nothing_that_was_deleted` |
 | SRV-183 | A database and a stop log of 0.2 MUST mean the same after the update. A no without the word of an answer is one of its own, which a yes of a later answer ends. | `what_0_2_1_wrote_means_the_same_after_the_update` |
+| SRV-184 | A no MUST be filed whatever is wrong with a yes in the same answer, also without a line that is surely that person's. For all conversations it MUST reach what a withdrawal on this line reaches. | `a_no_for_all_calls_on_a_line_that_is_surely_theirs_is_not_for_this_call_alone` |
+| SRV-185 | A purpose that is not known, and a stated child in a report that is refused for another reason, MUST NOT keep the rest of a stop from being filed. | `a_no_counts_beside_a_yes_that_is_refused` |
+| SRV-191 | Whoever joins MUST be a party from then on, also if what else was said of them is refused, or if the call has more parties than there can be. | `whoever_joins_is_there_also_if_the_rest_of_the_report_is_refused` |
+| SRV-186 | A stop that says what the last one said already MUST add nothing to what is stored, unless there was a yes since that it can reach, also in another call. | `a_second_withdrawal_of_the_same_thing_adds_no_entry` |
+| SRV-187 | An open dispute MUST reach what is filed for its person or its line after it, also where nothing was on file before. | `a_yes_after_a_dispute_without_records_does_not_count` |
+| SRV-188 | One address MUST NOT be able to take all connections over HTTPS. | `one_address_cannot_take_all_places` |
+| SRV-189 | A Call-ID that is in more than one open session MUST be listed for none of them, whoever records them. | `a_call_id_in_two_sessions_is_listed_for_neither` |
 | SRV-165 | `other_basis` MUST stand only beside `allow: false` for `call-data` and beside `done` in the answer to an objection, and never while the server is `not-ready`. A yes for `call-data` says which fields it covers, and those about a party only for a party that agreed. | `another_basis_stands_beside_a_no_to_call_data_and_nowhere_else` |
+| SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |
 | SRV-166 | A basis MUST NOT be offered after the day of its review. | `a_basis_ends_with_its_review` |
 | SRV-177 | Each basis MUST be in the journal with a signature, and named at each start. | `the_journal_has_each_basis_with_a_signature` |
 | SRV-167 | An objection MUST end every basis of `legitimate_interests` for its call, or for all calls of its person, and no other one. Only staff can overrule it, with a fixed word. A deletion counts as an objection. | `an_objection_ends_a_legitimate_interest_and_nothing_else` |
@@ -199,7 +211,7 @@ decision that got a no before.
 | SRV-142 | With `parties = "one"` somebody who joins MUST NOT end an interval or a yes, and a no of theirs MUST. | `where_one_is_enough_the_recording_goes_on_when_somebody_joins` |
 | SRV-143 | A certificate with limits on the claims that it may sign MUST be refused as long as they are not checked. | `a_certificate_with_limits_that_nobody_reads_is_refused` |
 | SRV-144 | Another signature of a known token MUST be taken for the same token. | `another_signature_of_the_same_token_is_no_other_token` |
-| SRV-138 | A request that is refused MUST NOT write to the stop log, and MUST NOT close the server. | `a_report_that_is_refused_closes_nothing` |
+| SRV-138 | A request that is refused MUST NOT write to the stop log, but for a stop in it (SRV-184, SRV-185, SRV-191), and MUST NOT close the server. | `a_report_that_is_refused_closes_nothing` |
 | SRV-139 | A token that only asks MUST NOT list the calls of others. | `nobody_who_only_asks_can_close_the_server_or_list_the_calls` |
 | SRV-146 | With a certificate with ML-DSA (FIPS 204) and a classical one, a client MUST get the first if it can check it, and otherwise the classical one. | `each_client_gets_the_certificate_that_it_can_check` |
 | SRV-147 | Two certificates of one kind, a private key without its certificate, or a certificate without its private key that is in the chain of no other, MUST stop the start. | `what_is_not_one_pair_of_each_kind_stops_the_start` |
@@ -217,3 +229,4 @@ decision that got a no before.
 | REC-106 | A key press MUST be reported by the switchboard, not by an AI agent. | `an_agent_can_report_no_key_press` |
 | REC-107 | What a recorder left open because all of it was killed at once MUST be stopped by its next start. | `what_a_gate_left_open_is_stopped_by_whoever_comes_next` |
 | REC-108 | If the media relay does not answer, a recorder MUST take it for one that records, and MUST tell it to stop until it answers. | `a_start_and_a_stop_without_an_answer_are_not_forgotten` |
+| REC-109 | A recorder MUST NOT record a call whose Call-ID is in more than one session, and MUST hand on nothing from the time in which it was. | `a_call_id_in_two_sessions_is_recorded_for_neither` |

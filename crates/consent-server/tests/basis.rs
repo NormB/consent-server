@@ -5,6 +5,7 @@
 mod common;
 
 use common::{DAY, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, Server, text, why};
+use consent_client::{Client, Error, Field, MayKeep, Settings, boot_time};
 use consent_server::verify;
 use serde_json::{Value, json};
 
@@ -146,15 +147,19 @@ fn another_basis_stands_beside_a_no_to_call_data_and_nowhere_else() {
         "parties": [0], "fields": ["from", "to", "ip", "user_agent", "stir_result", "account"],
     });
     assert_eq!(answer["party_fields"], of_party);
+    assert_eq!((&answer["places"], &answer["programs"]), (&json!(2), &json!([1])));
     let renew = format!("/v1/decisions/{}/renew", answer["decision"].as_str().expect("a name"));
     withdraw(&server, &call, "call-data");
     let answer = server.post("recorder", &renew, &json!({})).expect("a no");
     assert_eq!((why(&answer), bases(&answer).len()), (vec!["withdrawn".to_owned()], 2));
+    assert_eq!((&answer["places"], &answer["programs"]), (&json!(2), &json!([1])));
 
     // A server that is not sure of itself offers nothing.
     server.advance(-HOUR);
     let answer = server.ask(&call, "call-data");
     assert_eq!((why(&answer), bases(&answer).len()), (vec!["not-ready".to_owned()], 0));
+    assert_eq!((&answer["places"], &answer["programs"]), (&json!(2), &json!([1])));
+    assert!(server.ask(&call, "record").get("places").is_none());
 }
 
 #[test]
@@ -285,4 +290,111 @@ fn an_objection_reaches_all_calls_of_a_person_and_outlives_a_restore_and_them() 
     check(&server);
     server.restart(|files| files.restore(&backup));
     check(&server);
+}
+
+#[test]
+fn a_program_keeps_only_what_a_basis_or_a_yes_lists() {
+    let server = start("may-keep");
+    let call = server.call(None, JANES_NUMBER);
+    let within = std::time::Duration::from_secs(10);
+    let ask = || server.client("recorder").may_keep(&call, "my archive", within);
+    let MayKeep::Fields(bases) = ask().expect("an answer") else { panic!("nobody agreed") };
+    let named: Vec<_> = bases.iter().map(|one| (one.name.as_str(), one.days)).collect();
+    assert_eq!(named, [("billing", 180), ("fraud", 30)]);
+    assert_eq!(bases[0].fields, [Field::From, Field::To, Field::Start, Field::Duration]);
+    assert_eq!(bases[1].fields, [Field::Ip, Field::UserAgent]);
+    assert_eq!(bases[1].lawful_basis, "legitimate_interests");
+
+    server.press(&call, 0, &json!({"call-data": true})).expect("filed");
+    let MayKeep::Full(mut agreed) = ask().expect("an answer") else { panic!("she agreed") };
+    assert!(agreed.fields.contains(&Field::Start) && !agreed.fields.contains(&Field::From));
+    assert!(agreed.party_fields.contains(&Field::From));
+    assert_eq!(agreed.parties, [0]);
+    assert_eq!(agreed.places, 2, "the other one is a program");
+    assert!(agreed.held.may_use(boot_time()));
+
+    // A server that is not sure of itself allows nothing, and an error is no answer.
+    server.advance(-HOUR);
+    assert!(matches!(ask(), Ok(MayKeep::Nothing)));
+    let unknown = server.client("recorder").may_keep("ses_unknown", "my archive", within);
+    assert!(matches!(unknown, Ok(MayKeep::Nothing)), "it does not look at a call: {unknown:?}");
+    server.advance(HOUR);
+    let unknown = server.client("recorder").may_keep("ses_unknown", "my archive", within);
+    assert!(matches!(unknown, Err(Error::Refused { status: 404, .. })), "{unknown:?}");
+}
+
+#[test]
+fn a_server_that_does_not_answer_is_not_waited_for() {
+    // It takes the connection and says nothing.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let url = format!("http://{}", silent.local_addr().expect("an address"));
+    let settings = Settings { allow_http: true, ..Settings::default() };
+    let client = Client::new(&url, "cst_test", &settings).expect("a client");
+    let start = std::time::Instant::now();
+    let answer = client.may_keep("ses_1", "my archive", std::time::Duration::from_millis(200));
+    assert!(matches!(answer, Err(Error::NoAnswer(_))), "{answer:?}");
+    // The usual limit is 10 seconds.
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+#[test]
+fn the_answers_for_call_data_say_who_is_there() {
+    let server = start("places");
+    let parties = json!([{"kind": "machine"}, {"kind": "human"}, {"kind": "unknown"}]);
+    let call = server.call_of(&parties);
+    let there = |answer: &Value| (answer["places"].clone(), answer["programs"].clone());
+    let expected = (json!(3), json!([0]));
+    // Nobody can tell yet what the third one is, so it is no program.
+    assert_eq!(there(&server.ask(&call, "call-data")), expected);
+    // Somebody who joins gets the next place, and it is the same one in each list.
+    let other = server.call_of(&json!([{"kind": "machine"}, {"kind": "human"}]));
+    for (kind, party) in [("human", 2), ("machine", 3)] {
+        let path = format!("/v1/sessions/{other}/parties");
+        let joined = server.post("switchboard", &path, &json!({"kind": kind})).expect("joined");
+        assert_eq!(joined["party"], party);
+    }
+    server.press(&other, 1, &json!({"call-data": true})).expect("filed");
+    let answer = server.ask(&other, "call-data");
+    assert_eq!(
+        (&answer["reasons"][0]["party"], there(&answer)),
+        (&json!(2), (json!(4), json!([0, 3])))
+    );
+    server.press(&other, 2, &json!({"call-data": true})).expect("filed");
+    let answer = server.ask(&other, "call-data");
+    assert_eq!(answer["party_fields"]["parties"], json!([1, 2]));
+    assert_eq!(
+        (&answer["basis"][0]["party"], &answer["basis"][1]["party"]),
+        (&json!(1), &json!(2))
+    );
+    let known = json!({"kind": "machine"});
+    let path = format!("/v1/sessions/{call}/parties/2");
+    server.post("switchboard", &path, &known).expect("known");
+    let expected = (json!(3), json!([0, 2]));
+    server.press(&call, 1, &json!({"call-data": true})).expect("filed");
+    let answer = server.ask(&call, "call-data");
+    assert_eq!((&answer["allow"], there(&answer)), (&json!(true), expected.clone()));
+    let decision = format!("/v1/decisions/{}", answer["decision"].as_str().expect("a name"));
+    let renew = || server.post("recorder", &format!("{decision}/renew"), &json!({}));
+    assert_eq!(there(&renew().expect("an answer")), expected);
+    server.post("recorder", &format!("{decision}/end"), &json!({})).expect("ended");
+    let answer = renew().expect("an answer");
+    assert_eq!((why(&answer), there(&answer)), (vec!["ended".to_owned()], expected));
+    assert_eq!(there(&server.ask(&call, "record")), (Value::Null, Value::Null));
+}
+
+#[test]
+fn a_yes_of_one_is_none_of_somebody_who_did_not_answer() {
+    let one = "[purpose.call-data]\n        parties = 'one'";
+    let server = Server::with_rules("part", &rules(300).replace("[purpose.call-data]", one));
+    let call = server.call(None, JANES_NUMBER);
+    let within = std::time::Duration::from_secs(10);
+    let ask = || server.client("recorder").may_keep(&call, "my archive", within);
+    server.press(&call, 0, &json!({"call-data": true})).expect("filed");
+    assert!(matches!(ask(), Ok(MayKeep::Full(_))));
+    let joins = json!({"kind": "human"});
+    server.post("switchboard", &format!("/v1/sessions/{call}/parties"), &joins).expect("joined");
+    let MayKeep::Part(agreed) = ask().expect("an answer") else { panic!("not everybody did") };
+    assert_eq!((agreed.parties, agreed.places), (vec![0], 3));
+    server.press(&call, 2, &json!({"call-data": true})).expect("filed");
+    assert!(matches!(ask(), Ok(MayKeep::Full(_))));
 }

@@ -177,6 +177,16 @@ const FORMAT_3: &str = "
         WHERE coalesce(body ->> '$.decision', body ->> '$.dispute') IS NOT NULL;
 ";
 
+/// For [`OPEN_SESSIONS`]. It is no part of a format: an earlier version of this program can go on
+/// with a database that has it.
+const SESSION_OPEN: &str =
+    "CREATE INDEX IF NOT EXISTS session_open ON session (began) WHERE ended IS NULL";
+
+/// The calls that go on and began after a time. A recorder asks for them twice a second, so this
+/// reads no other ones.
+pub(crate) const OPEN_SESSIONS: &str = "SELECT id, calls, changed, deleted, recorder FROM session
+    WHERE ended IS NULL AND began > ?1 ORDER BY began";
+
 /// Where the journal is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Head {
@@ -536,6 +546,7 @@ impl Store {
 
         let mut db = connect(&data.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         upgrade(&mut db)?;
+        db.execute(SESSION_OPEN, [])?;
         let head = read_head(&db)?;
         let (stop_log, found) = StopLog::open(stop_log, &keys.stops)?;
         let mut store = Self {
@@ -889,6 +900,18 @@ impl Store {
         records(&self.db, self.signer.public(), session, purposes, self.is_test)
     }
 
+    /// The number of the last yes that a no for all calls of a person can reach: one of theirs, or
+    /// one of a line that is taken for them. 0 if there is none.
+    pub(crate) fn last_yes_of(&self, person: &str) -> Result<u64, Error> {
+        let sql = "SELECT coalesce(max(seq), 0) FROM (
+                SELECT seq FROM record WHERE person = ?1
+                UNION ALL SELECT r.seq FROM party p JOIN record r
+                    ON r.session = p.session AND r.party = p.place AND r.person IS NULL
+                    WHERE p.person = ?1
+            ) JOIN event USING (seq) WHERE coalesce(body ->> '$.record.answer', 'given') = 'given'";
+        Ok(self.db.prepare_cached(sql)?.query_row([person], |row| row.get(0))?)
+    }
+
     /// Whether somebody of a conversation objected, and no member of staff overruled it.
     pub(crate) fn has_objection(&self, session: &str) -> Result<bool, Refusal> {
         let sql = "SELECT EXISTS (SELECT 1 FROM objection WHERE overruled IS NULL
@@ -956,6 +979,17 @@ pub struct Verified {
     /// Those with a record and its signature.
     pub signed: u64,
 }
+
+/// Whether the dispute `x` is about the record `r`, whenever that was filed: about what is
+/// there for its person, in all calls or in its own, about what its line agreed to, and about what
+/// lines agreed to that were taken for its person.
+const IS_ABOUT: &str = "(
+    (r.person = x.person AND (x.session IS NULL OR x.session IN (r.session, r.origin)))
+    OR (r.person IS NULL AND r.session = x.session AND r.party = x.party)
+    OR (r.person IS NULL AND x.session IS NULL AND EXISTS (
+        SELECT 1 FROM party p
+        WHERE p.session = r.session AND p.place = r.party AND p.person = x.person))
+)";
 
 /// The code over whom a record is about, and from when on it counts for all conversations.
 fn subject(salt: &[u8], about: &About, since: Option<u64>) -> String {
@@ -1073,20 +1107,21 @@ fn records(
     is_test: bool,
 ) -> Result<Vec<Filed>, Error> {
     let persons: Vec<_> = session.parties.iter().filter_map(|p| p.person.as_deref()).collect();
-    let sql = "
-        SELECT r.seq, r.session, r.party, r.person, r.salt, e.signed, r.handle,
+    let sql = format!(
+        "SELECT r.seq, r.session, r.party, r.person, r.salt, e.signed, r.handle,
             EXISTS (
                 SELECT 1 FROM disputed d JOIN dispute x ON x.id = d.dispute
                 WHERE d.record = r.seq AND x.closed IS NULL
-            ), r.since
+            ) OR EXISTS (SELECT 1 FROM dispute x WHERE x.closed IS NULL AND {IS_ABOUT}), r.since
         FROM record r JOIN event e USING (seq)
         WHERE NOT r.void AND (?2 IS NULL OR r.purpose IN (SELECT value FROM json_each(?2)))
             AND ((r.session = ?1 AND r.person IS NULL)
                 OR r.person IN (SELECT value FROM json_each(?3)))
-        ORDER BY r.seq";
+        ORDER BY r.seq"
+    );
     let persons = json!(persons).to_string();
     let purposes = purposes.map(|purposes| json!(purposes).to_string());
-    let mut statement = db.prepare_cached(sql)?;
+    let mut statement = db.prepare_cached(&sql)?;
     let mut rows = statement.query(params![session.id, purposes, persons])?;
     let mut found: Vec<Filed> = Vec::new();
     while let Some(row) = rows.next()? {
@@ -1242,6 +1277,12 @@ impl Change<'_> {
                 since
             ],
         )?;
+        // Whoever looks at an open dispute sees it too.
+        let sql = format!(
+            "INSERT INTO disputed (dispute, record) SELECT x.id, r.seq FROM record r, dispute x
+                WHERE r.seq = ?1 AND x.closed IS NULL AND {IS_ABOUT}"
+        );
+        self.db.prepare_cached(&sql)?.execute([seq])?;
         self.touch(about.session(), about.person())
     }
 
@@ -1424,14 +1465,11 @@ impl Change<'_> {
         let sql = "INSERT INTO dispute (id, time, person, session, party)
             VALUES (?1, ?2, ?3, ?4, ?5)";
         self.db.execute(sql, params![id, time, person, session, party])?;
-        let sql = "INSERT INTO disputed (dispute, record)
-            SELECT ?1, seq FROM record r WHERE
-                (person = ?2 AND (?3 IS NULL OR session = ?3 OR origin = ?3))
-                OR (person IS NULL AND ?3 IS NOT NULL AND session = ?3 AND party = ?4)
-                OR (person IS NULL AND ?3 IS NULL AND EXISTS (
-                    SELECT 1 FROM party p
-                    WHERE p.session = r.session AND p.place = r.party AND p.person = ?2))";
-        self.db.execute(sql, params![id, person, session, party])?;
+        let sql = format!(
+            "INSERT INTO disputed (dispute, record)
+                SELECT x.id, r.seq FROM record r, dispute x WHERE x.id = ?1 AND {IS_ABOUT}"
+        );
+        self.db.execute(&sql, [id])?;
         for (session, party) in lines {
             let sql = "INSERT OR IGNORE INTO disputed (dispute, record)
                 SELECT ?1, seq FROM record WHERE person IS NULL AND session = ?2 AND party = ?3";
@@ -1585,6 +1623,24 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recorder_that_asks_reads_no_call_that_is_over() {
+        let place = std::env::temp_dir().join(format!("consent-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let store = Store::open(&data, &stops, false).expect("a store");
+        let plan = format!("EXPLAIN QUERY PLAN {OPEN_SESSIONS}");
+        let mut statement = store.db().prepare(&plan).expect("a plan");
+        let found = statement.query_map([0], |row| row.get::<_, String>(3)).expect("a plan");
+        let found: Vec<_> = found.collect::<Result<_, _>>().expect("a plan");
+        assert_eq!(found, ["SEARCH session USING INDEX session_open (began>?)"]);
+        drop(statement);
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
 
     #[test]
     fn a_stop_is_in_the_stop_log_or_the_answer_says_that_it_is_not() {

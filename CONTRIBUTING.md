@@ -47,6 +47,18 @@ all of them.
 A pull request is merged as one commit, whose message is the title and text of
 the pull request. Say there what changed and why.
 
+### What runs when
+
+| When | What |
+|---|---|
+| Each change of a pull request | What the change can break. The gate with rtpengine and the commands of the docs run if their files changed |
+| After the merge | Nothing a second time, if the checks passed on the very same tree. Otherwise `repository` and `rust` |
+| Every night on `main` | All of it, and 500 random restores of a backup |
+| A release | A build of the crate. It needs a tree whose checks passed and green nightly runs |
+
+`scripts/proven_tree.py` says when a tree counts as checked. What it cannot read counts as
+not checked. A nightly workflow also runs by hand: `gh workflow run ci.yml --ref main`.
+
 What the reviewer looks for:
 
 - Each change of behavior has a test that fails without it.
@@ -101,7 +113,7 @@ The site has no inline script or style, and loads nothing from another site.
 
 The pages say what is true today. The commands in the READMEs of the server and of the
 client are run by `scripts/try_it.py` with the programs built from the tree, and what
-they print is compared; the workflow "Commands of the docs" does it for each change.
+they print is compared; the workflow "Commands of the docs" does it for each change of the crates.
 
 ## Signing off commits
 
@@ -165,7 +177,7 @@ they are released: Dependabot proposes them once a week, and CI has to pass.
 
 Actions in workflows are pinned by commit. The tools in `scripts/tools.sh` are
 pinned by SHA-256 and updated by hand. OSV-Scanner looks for known vulnerabilities in
-the lock file, and CodeQL reads the code, on each pull request and once a week.
+the lock file, and CodeQL reads the code, on each pull request and every night.
 
 ## License of contributions
 

@@ -2,13 +2,13 @@ name: CodeQL
 
 # GitHub's static analysis of the Rust code, the Python scripts and the
 # workflows. The findings go to code scanning, and its check "CodeQL" fails a
-# pull request that adds one. Once a week too, with the newer queries.
+# pull request that adds one. Every night on main too: that is what a pull
+# request is compared with, and the queries get newer.
 on:
-  push:
-    branches: [main]
   pull_request:
   schedule:
-    - cron: '11 3 * * 2'
+    - cron: '11 3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -68,8 +68,9 @@ pub enum Code {
     /// There is a yes, but for less, for another conversation or for another
     /// recipient.
     NotCovered,
-    /// There is a yes of the person for all their conversations, but the
-    /// evidence that this participant is that person is too weak.
+    /// There is a yes of the person, for all their conversations or for this one in which
+    /// more than one line is taken for them, but the evidence that this participant is that
+    /// person is too weak.
     NotLinked,
     /// The evidence is too weak.
     LevelTooLow {
@@ -453,10 +454,29 @@ impl<'a> Side<'a> {
         self.yeses().any(|newer| newer.replaces == Some(record.number))
     }
 
+    /// Whether another line is taken for the same person. Then their yes to this conversation
+    /// does not say which of the lines they are on.
+    fn shares_person(&self) -> bool {
+        let is_theirs = |party: &&Party| {
+            party.kind == PartyKind::Human
+                && party.link.as_ref().map(|link| &link.person) == self.person()
+        };
+        self.person().is_some()
+            && self.question.conversation.parties.iter().filter(is_theirs).count() > 1
+    }
+
     /// A yes to one conversation was asked for in it. One to all conversations of a person
-    /// reaches this one only if it is surely that person's.
+    /// reaches this one only if it is surely that person's, and one to this conversation
+    /// reaches each of several lines only if that line is surely that person's.
     fn is_linked(&self, record: &Record) -> bool {
-        !is_standing(record) || self.link().level() >= self.rule.level
+        let needs = if is_standing(record) {
+            self.rule.level
+        } else if self.about(record) == Some(About::Person) && self.shares_person() {
+            self.rule.level.max(Level::NumberAttested)
+        } else {
+            return true;
+        };
+        self.link().level() >= needs
     }
 
     /// What a yes is worth. A standing one rests on two proofs: the weaker one counts.

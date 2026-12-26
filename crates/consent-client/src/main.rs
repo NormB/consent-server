@@ -11,7 +11,8 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -260,7 +261,9 @@ fn run(task: Task) -> Result<(), Failure> {
                 Err(Failure::No)
             }
         },
-        Task::Run { server, what, command } => run_command(&server.client()?, &what, &command),
+        Task::Run { server, what, command } => {
+            run_command(&Arc::new(server.client()?), &what, &command)
+        }
         Task::Gate(gate) => run_gate(gate),
         Task::Withdraw { server, session, party, reference, date, delete } => {
             let body = match reference {
@@ -309,9 +312,27 @@ fn run_gate(gate: Gate) -> Result<(), Failure> {
     done.map_err(Failure::Wrong)
 }
 
+/// Asks again and again, and gives each answer with the time at which the question was sent. The
+/// server can take its time: whoever holds the yes does not wait for this.
+fn renewals(
+    client: &Arc<Client>,
+    decision: &str,
+    max_age: Duration,
+) -> mpsc::Receiver<Result<(Answer, Duration), Error>> {
+    let (sender, answers) = mpsc::channel();
+    let (client, decision) = (Arc::clone(client), decision.to_owned());
+    thread::spawn(move || {
+        thread::sleep(max_age / 2);
+        while sender.send(client.renew(&decision)).is_ok() {
+            thread::sleep(max_age / 4);
+        }
+    });
+    answers
+}
+
 /// Runs a command while there is a yes. Exit status 0 of the command is that of this
 /// program, and every other one is 1.
-fn run_command(client: &Client, what: &What, command: &[OsString]) -> Result<(), Failure> {
+fn run_command(client: &Arc<Client>, what: &What, command: &[OsString]) -> Result<(), Failure> {
     let (answer, sent) = client.ask(&what.question())?;
     let given = match &answer {
         Answer::Yes(yes) => yes.clone(),
@@ -333,33 +354,31 @@ fn run_command(client: &Client, what: &What, command: &[OsString]) -> Result<(),
         .map_err(|error| Failure::Wrong(format!("{}: {error}", command[0].to_string_lossy())))?;
     let failed = |error: std::io::Error| Failure::Refused(error.to_string());
     let max_age = Duration::from_secs(given.max_age_s);
-    let mut next = boot_time() + max_age / 2;
+    // A yes for one act was for its start.
+    let answers = (!max_age.is_zero()).then(|| renewals(client, &given.decision, max_age));
+    // The command gets this time to end by itself, before the yes has ended.
+    let grace = END.min(max_age / 8);
+    let mut limit = boot_time() + yes.left(boot_time());
     let status = loop {
         if let Some(status) = child.try_wait().map_err(failed)? {
             break status;
         }
-        // A yes for one act was for its start.
-        if !max_age.is_zero() {
-            let now = boot_time();
-            if now >= next {
-                // Without an answer the yes that is held lives to its end.
-                match client.renew(&given.decision) {
+        if let Some(answers) = &answers {
+            for answer in answers.try_iter() {
+                match answer {
                     Ok((answer, sent)) => yes.renew(&answer, sent),
                     Err(Error::Refused { .. }) => yes.see_epoch(""),
+                    // Without an answer the yes that is held lives to its end.
                     Err(_) => {}
                 }
-                next = boot_time() + max_age / 4;
             }
-            if yes.left(boot_time()).is_zero() {
-                let group = Pid::from_child(&child);
-                let _ = kill_process_group(group, Signal::TERM);
-                let end = boot_time() + END;
-                while boot_time() < end && matches!(child.try_wait(), Ok(None)) {
-                    thread::sleep(POLL);
-                }
-                // Also what the command left behind.
-                let _ = kill_process_group(group, Signal::KILL);
-                let _ = child.wait();
+            let now = boot_time();
+            let left = yes.left(now);
+            if !left.is_zero() {
+                limit = now + left;
+            }
+            if left <= grace {
+                end_command(&mut child, limit.min(now + END));
                 let text = "the yes has ended, and the command was ended";
                 return Err(Failure::Refused(text.to_owned()));
             }
@@ -372,4 +391,16 @@ fn run_command(client: &Client, what: &What, command: &[OsString]) -> Result<(),
     } else {
         Err(Failure::Refused(format!("the command ended with {status}")))
     }
+}
+
+/// Tells a command to end, and ends it `at` this time if it is still there.
+fn end_command(child: &mut Child, at: Duration) {
+    let group = Pid::from_child(child);
+    let _ = kill_process_group(group, Signal::TERM);
+    while boot_time() < at && matches!(child.try_wait(), Ok(None)) {
+        thread::sleep(POLL.min(at.saturating_sub(boot_time())));
+    }
+    // Also what the command left behind.
+    let _ = kill_process_group(group, Signal::KILL);
+    let _ = child.wait();
 }

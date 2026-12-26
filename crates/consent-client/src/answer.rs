@@ -95,14 +95,16 @@ impl Answer {
         }
     }
 
-    /// Reads an answer. `None` if it is not one, or not a whole one. A yes of a server
-    /// that emulates signed numbers is a no with the reason `test`, unless `allow_test`.
+    /// Reads an answer. `None` if it is not one, or not a whole one. Unless `allow_test`, a yes
+    /// of a server that emulates signed numbers is a no with the reason `test`, and a no of it
+    /// has that as its last reason.
     pub(crate) fn read(json: Value, allow_test: bool) -> Option<Self> {
         let text = |value: &Value| value.as_str().map(ToOwned::to_owned);
         let place = &json["position"];
         let position = Position { epoch: text(&place["epoch"])?, seq: place["seq"].as_u64()? };
         let is_yes = json["allow"].as_bool()?;
-        if is_yes && !allow_test && is_test(&json) {
+        let is_refused = !allow_test && is_test(&json);
+        if is_yes && is_refused {
             return Some(Self::No(No { reasons: vec!["test".to_owned()], position, json }));
         }
         if is_yes {
@@ -115,7 +117,11 @@ impl Answer {
             }))
         } else {
             let reasons = json["reasons"].as_array()?;
-            let reasons = reasons.iter().filter_map(|reason| text(&reason["code"])).collect();
+            let mut reasons: Vec<_> =
+                reasons.iter().filter_map(|reason| text(&reason["code"])).collect();
+            if is_refused {
+                reasons.push("test".to_owned());
+            }
             Some(Self::No(No { reasons, position, json }))
         }
     }

@@ -196,7 +196,8 @@ pub enum Detail {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Scope {
-    /// This one.
+    /// This one. If more than one participant is taken for the person, it is a yes for each of
+    /// them only with evidence of its own that it is this person.
     One(ConversationId),
     /// Each one that began at this moment or later, and in which a participant
     /// was linked to the person at the level that the rule asks for.
