@@ -223,7 +223,7 @@ mod tests {
         json!({"allow": false, "reasons": [{"code": "refused"}], "other_basis": other_basis})
     }
 
-    fn billing() -> Value {
+    fn whole() -> Value {
         json!({
             "name": "billing", "lawful_basis": "contract", "fields": ["from", "start"],
             "days": 180,
@@ -242,11 +242,11 @@ mod tests {
     #[test]
     fn beside_a_no_only_what_a_whole_basis_lists_may_be_kept() {
         let listed = vec![Field::From, Field::Start];
-        assert_eq!(bases(no(&json!([billing()]))), slice::from_ref(&listed));
+        assert_eq!(bases(no(&json!([whole()]))), slice::from_ref(&listed));
         // What this version does not know is not kept, and not taken for something else.
-        let mut more = billing();
+        let mut more = whole();
         more["fields"] = json!(["from", "digits", "start", 7]);
-        assert_eq!(bases(no(&json!([more, billing()]))), [listed.clone(), listed.clone()]);
+        assert_eq!(bases(no(&json!([more, whole()]))), [listed.clone(), listed.clone()]);
         for (name, value) in [
             ("name", Value::Null),
             ("lawful_basis", Value::Null),
@@ -257,10 +257,10 @@ mod tests {
             ("fields", json!(["digits"])),
             ("fields", json!("from")),
         ] {
-            let mut damaged = billing();
+            let mut damaged = whole();
             damaged[name] = value;
             let what = format!("{name}: {damaged}");
-            assert_eq!(bases(no(&json!([damaged, billing()]))), slice::from_ref(&listed), "{what}");
+            assert_eq!(bases(no(&json!([damaged, whole()]))), slice::from_ref(&listed), "{what}");
         }
         for nothing in [Value::Null, json!([]), json!({}), json!("billing")] {
             assert_eq!(bases(no(&nothing)), NONE, "{nothing}");
@@ -269,10 +269,10 @@ mod tests {
 
     #[test]
     fn a_server_that_is_not_sure_or_for_tests_gives_nothing() {
-        let mut answer = no(&json!([billing()]));
+        let mut answer = no(&json!([whole()]));
         answer["reasons"] = json!([{"code": "not-ready"}]);
         assert_eq!(bases(answer), NONE);
-        let mut answer = no(&json!([billing()]));
+        let mut answer = no(&json!([whole()]));
         answer["test"] = true.into();
         assert_eq!(bases(answer.clone()), NONE);
         assert!(matches!(read(answer, true), MayKeep::Fields(_)), "it was asked for");
