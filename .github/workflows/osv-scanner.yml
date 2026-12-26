@@ -2,14 +2,12 @@ name: OSV-Scanner
 
 # Looks up the lock file in osv.dev, which gathers the RustSec database, the
 # GitHub Advisory Database and others. A finding fails the job and shows in
-# code scanning. Also once a week, because an advisory published today makes
-# an unchanged tree vulnerable.
+# code scanning. Every night on main too, because an advisory published today
+# makes an unchanged tree vulnerable.
 on:
-  push:
-    branches: [main]
   pull_request:
   schedule:
-    - cron: '23 5 * * 3'
+    - cron: '23 5 * * *'
   workflow_dispatch:
 
 permissions:

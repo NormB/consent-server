@@ -2,12 +2,12 @@ name: Commands of the docs
 
 # Builds the programs of this tree, runs the commands of the documentation and
 # compares what they print with the pages. No published program is tried.
+# For a change that can matter to them, and every night on main.
 on:
   pull_request:
     paths: ['crates/**', 'Cargo.*', 'scripts/try_it.py', '.github/workflows/docs.yml']
-  push:
-    branches: [main]
-    paths: ['crates/**', 'Cargo.*', 'scripts/try_it.py', '.github/workflows/docs.yml']
+  schedule:
+    - cron: '5 2 * * *'
   workflow_dispatch:
 
 permissions:

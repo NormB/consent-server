@@ -1,12 +1,12 @@
 name: Recorder
 
-# Runs the tests of the gate against a real rtpengine, in a container.
+# Runs the tests of the gate against a real rtpengine, in a container. For a
+# change that can matter to them, and every night on main.
 on:
   pull_request:
     paths: ['crates/consent-client/**', 'crates/consent-server/src/**', 'Cargo.*', 'scripts/check-rtpengine.sh', '.github/workflows/recorder.yml']
-  push:
-    branches: [main]
-    paths: ['crates/consent-client/**', 'crates/consent-server/src/**', 'Cargo.*', 'scripts/check-rtpengine.sh', '.github/workflows/recorder.yml']
+  schedule:
+    - cron: '41 1 * * *'
   workflow_dispatch:
 
 permissions:

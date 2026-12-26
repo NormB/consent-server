@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::clock::{day, day_from_text};
-use crate::model::word;
+use crate::model::{KindWord, word};
+use crate::store::Session;
 
 /// The purpose beside whose no a basis stands.
 pub(crate) const CALL_DATA: &str = "call-data";
@@ -248,6 +249,14 @@ impl Basis {
         }
         warnings
     }
+}
+
+/// How many places a conversation has, and which of them are programs. A yes names those who
+/// agreed: only beside this it shows that somebody did not answer.
+pub(crate) fn with_places(answer: &mut Value, session: &Session) {
+    let programs = session.parties.iter().filter(|party| party.kind == KindWord::Machine);
+    answer["places"] = session.parties.len().into();
+    answer["programs"] = programs.map(|party| party.place).collect();
 }
 
 /// What a yes for call data covers: what is known of the call, and of each party that agreed

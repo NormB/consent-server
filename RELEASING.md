@@ -10,7 +10,8 @@ example `consent-v0.1.0`. A signed tag on a commit of `main` starts
 `.github/workflows/release.yml`; nothing else does. The workflow
 
 1. checks that the tag, the version in the manifest and the section in
-   [CHANGELOG.md](CHANGELOG.md) agree, and runs every check of the Rust code
+   [CHANGELOG.md](CHANGELOG.md) agree, that every check has passed on this very tree, and
+   that the last nightly run of each check on `main` is green (`scripts/release_gate.py`)
 2. builds the crate file and `SHA256SUMS`
 3. attests with [Sigstore](https://www.sigstore.dev/) which commit and workflow
    both came from
@@ -99,7 +100,9 @@ the crate publishes the first version by hand:
    git push origin consent-v0.1.0
    ```
 
-4. Watch the workflow to the end. Nothing asks before the upload.
+4. Watch the workflow to the end. Nothing asks before the upload. If it stops because a
+   nightly check is red or missing, it names the command that runs this one on `main`.
+   When that is green, run the failed job again. Nothing is on crates.io before.
 
 5. In a pull request, change the state and the version of the crate in
    `website/data/crates.toml`. `scripts/website.py build` then names each place on

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::{Outcome, Service, conversation, name, purpose, recipient};
 use crate::Error;
-use crate::basis::{CALL_DATA, covered};
+use crate::basis::{CALL_DATA, covered, with_places};
 use crate::clock::to_text;
 use crate::crypto::random_name;
 use crate::error::Refusal;
@@ -145,6 +145,18 @@ fn yes(store: &Store, yes: &Yes, decision: &str, purpose: &str, records: &[Filed
     answer
 }
 
+/// Says beside an answer for call data who is in the conversation, if that is still known.
+fn placed(store: &Store, session: &str, purpose: &str, mut answer: Value) -> Outcome {
+    if purpose == CALL_DATA {
+        match store.session(session) {
+            Ok(session) if !session.removed => with_places(&mut answer, &session),
+            Ok(_) | Err(Refusal { status: 404, .. }) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(answer)
+}
+
 /// The numbers of the records that a yes rests on, each once.
 fn rests_on(yes: &Yes) -> Vec<u64> {
     let mut records: Vec<_> =
@@ -223,7 +235,7 @@ impl Service {
         let decided = self.decide(&store, rules, &ask.session, &about)?;
         let (given, records) = match decided {
             Ok(yes) => yes,
-            Err(no) => return Ok(no),
+            Err(no) => return placed(&store, &ask.session, &ask.purpose, no),
         };
         // On the disk before anybody hears of it, so that nothing that relied on a
         // record is missing in the list.
@@ -251,7 +263,8 @@ impl Service {
             change.event("decision", &text)?;
             Ok(())
         })?;
-        Ok(yes(&store, &given, &id, &ask.purpose, &records))
+        let answer = yes(&store, &given, &id, &ask.purpose, &records);
+        placed(&store, &ask.session, &ask.purpose, answer)
     }
 
     /// The same question again, for a long act. A yes that rests on nothing new is not
@@ -271,7 +284,7 @@ impl Service {
         };
         if ended {
             let text = "this decision has ended: ask anew";
-            return Ok(plain_no(&store, rules, "ended", text));
+            return placed(&store, &session, &purpose, plain_no(&store, rules, "ended", text));
         }
         let detail = crate::model::from_word(&detail)?;
         let about = About { purpose: &purpose, recipient: recipient.as_deref(), detail };
@@ -289,13 +302,14 @@ impl Service {
                         change.event("decision", &json!({"decision": id, "records": records}))
                     })?;
                 }
-                Ok(yes(&store, &given, id, &purpose, &records))
+                let answer = yes(&store, &given, id, &purpose, &records);
+                placed(&store, &session, &purpose, answer)
             }
             Err(no) => {
                 if store.ready(self.clock.now()).is_ok() {
                     self.end(&mut store, id)?;
                 }
-                Ok(no)
+                placed(&store, &session, &purpose, no)
             }
         }
     }

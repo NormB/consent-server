@@ -334,6 +334,12 @@ your programs keep. They have to keep only these fields, and for no longer than 
 - A yes to `call-data` has no `other_basis`. It says in `fields` what is covered of the call, and in
   `party_fields` what is covered of the parties that agreed. What is about somebody who did not agree
   is not covered, also with `parties = "one"`.
+- Each answer to `call-data` says in `places` how many parties the call has, and in `programs` the places
+  of those that are programs. If a place is neither there nor in `party_fields`, this one did not
+  agree.
+- A party has one number everywhere, its place in the call from 0: in `parties` of `POST /v1/sessions` by the order
+  there, in `party` of the answer to somebody who joins, of each reason and of each `basis`, and in
+  `party_fields.parties` and `programs`. `places` is one more than the last one. It never changes.
 
 **An objection** ends each basis of `legitimate_interests`, and no other one. Somebody sends it with
 their reference for one call, or from the line for all calls of the person it was taken for:
@@ -421,7 +427,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | Request | Right | What it does |
 |---|---|---|
 | `POST /v1/sessions` | `evidence` | A call begins: `parties`, `call_ids`, `recorder` |
-| `POST /v1/sessions/ID/parties` | `evidence` | Somebody joins. With `parties = "all"` the answer is no until they have agreed. With `"one"` it stays as it is |
+| `POST /v1/sessions/ID/parties` | `evidence` | Somebody joins. With `parties = "all"` the answer is no until they have agreed. With `"one"` it stays as it is. If the name or the number is refused, they are in the call all the same, and the text of the error says under which number |
 | `POST /v1/sessions/ID/parties/PLACE` | `evidence` | Something became known: `kind`, `taken_for`, `staff_login`, `child` |
 | `POST /v1/sessions/ID/evidence` | `evidence` | Somebody answered: `party`, `answers`, `by`, `at`, `prompt`, and if wanted `recipient`, `detail`, `scope`, `days`. A no counts also beside a yes that is refused. With `"scope": "all"` it reaches what a withdrawal on this line reaches, and `reached` says so |
 | `POST /v1/sessions/ID/signed-number` | `evidence` | The `identity` headers of the call as they came, with `party`, `from`, `to`, `request`, `at` |
@@ -472,6 +478,17 @@ A contact counts only if it is one person's alone (`app` or `personal-mobile`, a
 other file), had been on file for 7 days when the call began, and was confirmed in the last
 year. **The 7 days begin when the server gets the contact**, so after the first import nobody
 reaches level 2 for a week.
+
+### Two lines of one person
+
+A yes of a person to one call does not say on which line they are. So if more than one line of a call
+is taken for the same person, it counts only for a line with evidence of its own: ask for a
+confirmation with that `party` and `"link": true`, for each of them. Without it the reason is `not-linked`.
+
+This also holds for a line that has left, as when somebody was cut off and dialled in again, because the
+server does not hear that a line has left. For its place too the code has to be heard in
+the call, so ask while the person is still on the phone. Later the yes of this person no longer
+counts in this call, if the rule has `parties = "all"`.
 
 ## Signed numbers
 

@@ -21,7 +21,8 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use ureq::{Agent, http};
 
 use crate::answer::is_test;
-use crate::{Answer, boot_time};
+use crate::may_keep::CALL_DATA;
+use crate::{Answer, MayKeep, boot_time};
 
 /// The longest wait for a whole answer.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -153,7 +154,6 @@ impl Client {
             .max_redirects_will_error(false)
             // Otherwise the library reads HTTPS_PROXY and its like.
             .proxy(None)
-            .timeout_global(Some(TIMEOUT))
             .user_agent(concat!("consent-client/", env!("CARGO_PKG_VERSION")));
         let wrong = |text: &str| Error::Settings(format!("the address of the server: {text}"));
         let agent = if url.starts_with("https://") {
@@ -188,6 +188,17 @@ impl Client {
     ///
     /// [`Error::Refused`] with the reason of the server, or [`Error::NoAnswer`].
     pub fn request(&self, method: &str, path: &str, body: &Value) -> Result<Value, Error> {
+        self.send(method, path, body, TIMEOUT)
+    }
+
+    /// The same, with an answer `within` this time.
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: &Value,
+        within: Duration,
+    ) -> Result<Value, Error> {
         let no_answer = |error: String| Error::NoAnswer(error);
         let has_body = !matches!(method, "GET" | "DELETE");
         let request = http::Request::builder()
@@ -197,9 +208,12 @@ impl Client {
         let wrong = |error: http::Error| Error::Settings(error.to_string());
         let mut response = if has_body {
             let request = request.header("content-type", "application/json");
-            self.agent.run(request.body(body.to_string()).map_err(wrong)?)
+            let request = request.body(body.to_string()).map_err(wrong)?;
+            let request = self.agent.configure_request(request);
+            self.agent.run(request.timeout_global(Some(within)).build())
         } else {
-            self.agent.run(request.body(()).map_err(wrong)?)
+            let request = self.agent.configure_request(request.body(()).map_err(wrong)?);
+            self.agent.run(request.timeout_global(Some(within)).build())
         }
         .map_err(|error| no_answer(error.to_string()))?;
         let mut text = String::new();
@@ -224,7 +238,25 @@ impl Client {
     ///
     /// As [`request`](Self::request). None of them is a yes.
     pub fn ask(&self, question: &Question<'_>) -> Result<(Answer, Duration), Error> {
-        self.answer("/v1/decisions", &json!(question))
+        self.answer("/v1/decisions", &json!(question), TIMEOUT)
+    }
+
+    /// What may be kept of the data about a call, such as who called and for how long. The
+    /// answer comes `within` this time, and in 10 seconds at most.
+    ///
+    /// # Errors
+    ///
+    /// As [`request`](Self::request). None of them allows anything: ask again, and keep nothing
+    /// until there is an answer.
+    pub fn may_keep(
+        &self,
+        session: &str,
+        used_by: &str,
+        within: Duration,
+    ) -> Result<MayKeep, Error> {
+        let question = json!(Question::new(CALL_DATA, session, used_by));
+        let (answer, sent) = self.answer("/v1/decisions", &question, within.min(TIMEOUT))?;
+        Ok(MayKeep::of(&answer, sent))
     }
 
     /// The same question again, for a long act.
@@ -233,7 +265,7 @@ impl Client {
     ///
     /// As [`request`](Self::request). None of them is a yes.
     pub fn renew(&self, decision: &str) -> Result<(Answer, Duration), Error> {
-        self.answer(&format!("/v1/decisions/{decision}/renew"), &json!({}))
+        self.answer(&format!("/v1/decisions/{decision}/renew"), &json!({}), TIMEOUT)
     }
 
     /// Whether what a server says counts here. What one with an emulation of signed numbers
@@ -252,9 +284,14 @@ impl Client {
         self.request("POST", &format!("/v1/decisions/{decision}/end"), &json!({})).map(|_| ())
     }
 
-    fn answer(&self, path: &str, body: &Value) -> Result<(Answer, Duration), Error> {
+    fn answer(
+        &self,
+        path: &str,
+        body: &Value,
+        within: Duration,
+    ) -> Result<(Answer, Duration), Error> {
         let sent = boot_time();
-        let answer = Answer::read(self.request("POST", path, body)?, self.allow_test);
+        let answer = Answer::read(self.send("POST", path, body, within)?, self.allow_test);
         let answer = answer.ok_or_else(|| Error::NoAnswer("it is not whole".to_owned()))?;
         Ok((answer, sent))
     }
