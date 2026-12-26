@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::ng::Rtpengine;
-use super::stretch::{Handed, Places, Started, Stretch};
+use super::stretch::{Handed, Places, Started, Stretch, wall};
 use super::{BEAT, Options, log};
 
 /// Between two looks at which calls there are.
@@ -45,6 +45,9 @@ struct Active {
     decision: String,
     max_age: Duration,
     changed: u64,
+    /// The time of day at which it was last asked for a list in which no other session has one
+    /// of its Call-IDs.
+    own_at: u64,
     stretches: Vec<Stretch>,
 }
 
@@ -156,10 +159,11 @@ impl Worker {
     fn ask_for_ever(&self) {
         let mut reachable = true;
         loop {
+            let asked_at = wall();
             match self.recordings() {
                 Ok(recordings) => {
                     reachable = true;
-                    self.look_at(&recordings);
+                    self.look_at(&recordings, asked_at);
                 }
                 Err(error) => {
                     if reachable {
@@ -179,7 +183,42 @@ impl Worker {
             .map_err(|_| Error::NoAnswer("the list of recordings is not good".to_owned()))
     }
 
-    fn look_at(&self, recordings: &[Recording]) {
+    /// The Call-IDs of which each is of one session only. rtpengine knows a call by nothing else,
+    /// so of any other one it would record both calls on the yes of one.
+    fn own_calls(recordings: &[Recording]) -> BTreeMap<&str, &str> {
+        let mut own: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+        for one in recordings {
+            for call_id in &one.call_ids {
+                own.entry(call_id)
+                    .and_modify(|session| *session = session.filter(|name| *name == one.session))
+                    .or_insert(Some(&one.session));
+            }
+        }
+        own.into_iter().filter_map(|(call_id, session)| Some((call_id, session?))).collect()
+    }
+
+    /// Stops what is recorded of a call whose Call-ID another session has too. What came after
+    /// the last look at which it had not is never handed on.
+    fn stop_shared(&self, own: &BTreeMap<&str, &str>, asked_at: u64) {
+        let mut shared = Vec::new();
+        for (session, one) in lock(&self.active).iter_mut() {
+            let is_own =
+                |stretch: &Stretch| own.get(stretch.call_id.as_str()) == Some(&session.as_str());
+            if one.stretches.iter().all(is_own) {
+                one.own_at = asked_at;
+            } else {
+                for stretch in &mut one.stretches {
+                    stretch.own_until = Some(one.own_at);
+                }
+                shared.push(session.clone());
+            }
+        }
+        for session in shared {
+            self.stop(&session, "another session has the same Call-ID");
+        }
+    }
+
+    fn look_at(&self, recordings: &[Recording], asked_at: u64) {
         let is_there = |session: &String| recordings.iter().any(|one| one.session == *session);
         let gone: Vec<_> =
             lock(&self.active).keys().filter(|session| !is_there(session)).cloned().collect();
@@ -187,13 +226,15 @@ impl Worker {
             self.stop(&session, "the call is over");
         }
         lock(&self.asked).retain(|session, _| is_there(session));
+        let own = Self::own_calls(recordings);
+        self.stop_shared(&own, asked_at);
 
         let now = boot_time();
         let due: Vec<_> = recordings.iter().filter(|one| self.is_due(one, now)).collect();
         for some in due.chunks(THREADS) {
             thread::scope(|scope| {
                 for recording in some {
-                    scope.spawn(|| self.look_at_one(recording));
+                    scope.spawn(|| self.look_at_one(recording, &own, asked_at));
                 }
             });
         }
@@ -212,7 +253,7 @@ impl Worker {
             })
     }
 
-    fn look_at_one(&self, recording: &Recording) {
+    fn look_at_one(&self, recording: &Recording, own: &BTreeMap<&str, &str>, asked_at: u64) {
         let session = &recording.session;
         let decision = lock(&self.active).get(session).map(|one| one.decision.clone());
         match decision {
@@ -232,17 +273,18 @@ impl Worker {
                 Err(Error::NoAnswer(_)) => {}
                 Err(error) => self.stop(session, &error.to_string()),
             },
-            None => self.begin(recording),
+            None => self.begin(recording, own, asked_at),
         }
     }
 
     /// Asks for a call that is not recorded, and records it if the answer is yes.
-    fn begin(&self, recording: &Recording) {
+    fn begin(&self, recording: &Recording, own: &BTreeMap<&str, &str>, asked_at: u64) {
         let session = &recording.session;
         // Each yes is an entry in the journal of the server, so none is asked for that
         // could not be used.
         let has = |id: &String| self.rtpengine.has(id).unwrap_or(false);
-        let calls: Vec<_> = recording.call_ids.iter().filter(|id| has(id)).collect();
+        let is_own = |id: &&String| own.get(id.as_str()) == Some(&session.as_str());
+        let calls: Vec<_> = recording.call_ids.iter().filter(is_own).filter(|id| has(id)).collect();
         if calls.is_empty() {
             lock(&self.asked).insert(session.clone(), (recording.changed, boot_time()));
             return;
@@ -287,7 +329,7 @@ impl Worker {
         }
         log(&format!("{session}: is recorded"));
         let changed = recording.changed;
-        let one = Active { yes, decision, max_age, changed, stretches };
+        let one = Active { yes, decision, max_age, changed, own_at: asked_at, stretches };
         lock(&self.active).insert(session.clone(), one);
     }
 
@@ -315,5 +357,26 @@ impl Worker {
             }
             thread::sleep(POLL);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_id_is_nobodys_own_if_two_sessions_have_it() {
+        let recording = |session: &str, call_ids: &[&str]| Recording {
+            session: session.to_owned(),
+            call_ids: call_ids.iter().map(|id| (*id).to_owned()).collect(),
+            changed: 1,
+            deleted: false,
+        };
+        let list = [
+            recording("one", &["a", "b", "b"]),
+            recording("two", &["c", "a"]),
+            recording("three", &["a"]),
+        ];
+        assert_eq!(Worker::own_calls(&list), BTreeMap::from([("b", "one"), ("c", "two")]));
     }
 }

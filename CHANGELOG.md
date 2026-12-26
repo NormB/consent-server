@@ -8,6 +8,37 @@ where to read more.
 
 ## [Unreleased]
 
+### Security
+
+- **`consent`: one person's yes no longer counts for a second line in their name.**
+  - Was: With `about = "person"`, a yes to one call counted for each line that was taken for this person.
+  - Effect: If there is more than one such line, each needs evidence of its own. The reason is `not-linked`.
+  - Do: For such a line, ask for a confirmation with `"link": true`.
+- **`consent-server`: a no with `"scope": "all"` counts for all calls, and always.**
+  - Was: It was refused on a line without evidence, and otherwise counted for this call only.
+  - Effect: It reaches what a withdrawal on this line reaches. `reached` in the answer says what that is.
+- **`consent-server`: a no is filed also beside something that is refused.**
+  - Was: An unknown purpose in the same answer, or another mistake in a report about a child, dropped it.
+  - Effect: The answer still names the mistake. What says no is in force.
+- **`consent-server`: an open dispute also covers what is filed after it.**
+  - Was: Without an earlier record for the purpose, a later yes counted.
+  - Effect: The answer is `disputed` until a member of staff has closed it.
+- **`consent-server`: the same stop again adds nothing to the database.**
+  - Was: Each withdrawal with a valid reference added entries, and later answers became slower.
+  - Effect: Without a yes since the last one, the answer is `done` and nothing is filed.
+- **`consent-server`: one address can have 256 of the 1024 connections over HTTPS.**
+  - Effect: More are closed at once, so others still get through.
+  - Do: Behind a proxy that passes TLS on, limit each client there.
+- **`consent-server` and `consent-client`: a Call-ID in two open sessions is recorded for neither.**
+  - Was: The gate could record both calls with the yes of one.
+  - Effect: The gate stops, and hands on nothing from the time in which there were two.
+  - Do: End each session when its call is over.
+- **`consent-client`: `run` ends its command in time when the server does not answer.**
+  - Was: It could go on for some seconds after the yes had ended.
+  - Effect: The command is told to end up to 5 seconds before that, and is gone then.
+- **`consent-client`: the gate refuses an answer of rtpengine with very many levels.**
+  - Was: One could end the gate.
+
 ### Added
 
 - **Website: a page lists the standards and drafts, each with its status.**

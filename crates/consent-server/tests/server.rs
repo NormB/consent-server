@@ -669,7 +669,7 @@ fn a_report_that_is_refused_closes_nothing() {
         json!({"kind": "human", "number": "12025550123"}),
         json!({"kind": "human", "taken_for": "nobody"}),
         json!({"kind": "human", "staff_login": true}),
-        json!({"kind": "human", "taken_for": "somebody", "staff_login": true, "child": true}),
+        json!({"kind": "human", "taken_for": "somebody", "staff_login": true}),
     ];
     for place in ["", "/1"] {
         for body in &wrong {
@@ -688,6 +688,22 @@ fn a_report_that_is_refused_closes_nothing() {
         }
     }
     assert_eq!(server.why(&call, "record"), ["parties-not-known"], "nothing has changed");
+}
+
+#[test]
+fn a_child_counts_also_in_a_report_that_is_refused() {
+    let server = Server::start("refused-child");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&call, "record"));
+    let path = format!("/v1/sessions/{call}/parties/0");
+    // It was said already that this is a person, and nobody has this name.
+    for wrong in [json!({"kind": "human", "child": true}), json!({"taken_for": "x", "child": true})]
+    {
+        server.post("switchboard", &path, &wrong).expect_err("refused");
+        assert_eq!(server.why(&call, "record"), ["stated-child"], "{wrong}");
+        assert_eq!(acts(&server), (1, 0), "once is enough");
+    }
 }
 
 #[test]
@@ -1703,4 +1719,263 @@ fn changed_rules_need_a_higher_version() {
     server.restart(|_| std::fs::write(&path, &changed).expect("the rules"));
     let answer = server.ask(&call, "record");
     assert_eq!((why(&answer), &answer["rules"]), (vec!["level-too-low".to_owned()], &json!(2)));
+}
+
+/// Somebody on a line answers for all of their calls.
+fn answer_for_all(server: &Server, call: &str, answers: &Value) -> Result<Value, (u16, String)> {
+    let body = json!({
+        "party": 0, "answers": answers, "by": "key-press", "at": server.time(),
+        "prompt": {"id": "record-en", "version": 3, "language": "en"}, "scope": "all",
+    });
+    server.post("switchboard", &format!("/v1/sessions/{call}/evidence"), &body)
+}
+
+#[test]
+fn a_yes_of_a_person_counts_for_one_line_only() {
+    let server = Server::start("one-line");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.john_confirms(&call, &share());
+    let allowed = || server.ask_for(&call, "share", Some("acme"));
+    assert_eq!(allowed()["allow"], true);
+    // Somebody else joins and says that he is John.
+    let joins = json!({"kind": "human", "taken_for": JOHN});
+    let path = format!("/v1/sessions/{call}/parties");
+    server.post("switchboard", &path, &joins).expect("joined");
+    let answer = allowed();
+    assert_eq!(answer["allow"], false, "{answer}");
+    let parties: Vec<_> = answer["reasons"].as_array().expect("reasons").iter().collect();
+    assert!(parties.iter().any(|one| one["party"] == 2 && one["code"] == "not-linked"), "{answer}");
+    // John is on both, and says so for each.
+    server.john_confirms(&call, &json!({"party": 0, "link": true}));
+    assert_eq!(why(&allowed()), ["not-linked"]);
+    server.john_confirms(&call, &json!({"party": 2, "link": true}));
+    assert_eq!(allowed()["allow"], true);
+}
+
+#[test]
+fn a_no_for_all_calls_is_filed_without_a_link_and_ends_a_standing_yes() {
+    let server = Server::start("no-for-all");
+    server.john_is_known();
+    let first = standing_yes(&server, 300);
+    assert!(server.is_yes(&first, "record"));
+    // Nothing shows that this is John. His no counts all the same, as his withdrawal does.
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&call, "record"));
+    let answer = answer_for_all(&server, &call, &json!({"record": false})).expect("filed");
+    assert_eq!(answer["reached"], "person");
+    for call in [&call, &first] {
+        assert_eq!(server.why(call, "record"), ["refused"]);
+    }
+    // It was not John, as a member of staff finds. Whoever it was said no all the same.
+    let body = json!({"session": call, "party": 0, "about": call});
+    let opened = server.post("website", "/v1/disputes", &body).expect("a dispute");
+    let close = json!({
+        "by": "A. Clerk", "reason": "John was abroad", "outcome": "other-person", "calls": [call],
+    });
+    let path = format!("/v1/disputes/{}/close", opened["dispute"].as_str().expect("a name"));
+    server.post("staff", &path, &close).expect("closed");
+    assert_eq!(server.why(&call, "record"), ["refused"]);
+}
+
+#[test]
+fn a_no_for_all_calls_on_a_line_that_is_surely_theirs_is_not_for_this_call_alone() {
+    let server = Server::start("no-for-all-linked");
+    server.john_is_known();
+    let second = standing_yes(&server, 300);
+    let linked = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.john_confirms(&linked, &json!({"party": 0, "link": true}));
+    assert!(server.is_yes(&second, "record") && server.is_yes(&linked, "record"));
+    answer_for_all(&server, &linked, &json!({"record": false})).expect("filed");
+    assert!(!server.is_yes(&second, "record") && !server.is_yes(&linked, "record"));
+}
+
+#[test]
+fn a_no_counts_beside_a_yes_that_is_refused() {
+    let server = Server::start("no-beside-yes");
+    let staff = json!({"contacts": [], "staff": true});
+    server.send("customers", "PUT", "/v1/people/clerk", &staff).expect("a person");
+    for (answers, code) in [
+        (json!({"record": false, "share": true}), "not-linked"),
+        (json!({"record": false, "sing": true}), "not-linked"),
+        (json!({"record": false, "sing": false}), "purpose-not-configured"),
+        (json!({"record": false, "Not a name": false}), "bad-purpose"),
+    ] {
+        // Nobody is known on the first line. The other one says the name of a member of staff.
+        for name in [None, Some("clerk")] {
+            let call = server.call(name, JANES_NUMBER);
+            server.press(&call, 0, &yes()).expect("filed");
+            assert!(server.is_yes(&call, "record"));
+            let refused = answer_for_all(&server, &call, &answers).expect_err("refused");
+            assert_eq!(refused.1, code, "{answers}");
+            assert_eq!(server.why(&call, "record"), ["refused"], "{answers}");
+        }
+    }
+    // A name that was only said stops nothing of a member of staff.
+    let other = server.call(Some("clerk"), JANES_NUMBER);
+    server.press(&other, 0, &yes()).expect("filed");
+    let call = server.call(Some("clerk"), JANES_NUMBER);
+    let answer = answer_for_all(&server, &call, &json!({"record": false})).expect("filed");
+    assert_eq!(answer["reached"], "conversation");
+    assert!(server.is_yes(&other, "record"));
+}
+
+#[test]
+fn a_second_withdrawal_of_the_same_thing_adds_no_entry() {
+    let server = Server::start("again");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    let reference = server.press(&call, 0, &yes()).expect("filed")["reference"].clone();
+    let by_reference = json!({"reference": reference, "call_date": &server.time()[..10]});
+    let by_line = json!({"session": call, "party": 0});
+    let withdraw = |body: &Value| {
+        let answer = server.post("website", "/v1/withdrawals", body).expect("done");
+        assert_eq!((&answer["done"], &answer["second_copy"]), (&json!(true), &json!(true)));
+        assert!(!server.is_yes(&call, "record"));
+        (acts(&server), signed_records(&server))
+    };
+    for body in [&by_reference, &by_line] {
+        let once = withdraw(body);
+        for _ in 0..5 {
+            assert_eq!(withdraw(body), once, "{body}");
+        }
+    }
+    // For one use, and for one recipient, all of it was said already.
+    let before = withdraw(&by_line);
+    let mut one = by_line.clone();
+    (one["purpose"], one["recipient"]) = (json!("share"), json!("acme"));
+    assert_eq!(withdraw(&one), before);
+    // After a yes it is a new one, whatever the yes is for.
+    server.press(&call, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&call, "record"));
+    assert_ne!(withdraw(&by_reference), before);
+    server.john_confirms(&call, &share());
+    let shared = || server.ask_for(&call, "share", Some("acme"))["allow"].clone();
+    assert_eq!(shared(), true);
+    withdraw(&one);
+    assert_eq!(shared(), false);
+}
+
+#[test]
+fn what_was_said_once_is_not_filed_again() {
+    let server = Server::start("said-once");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    let dispute = json!({"session": call, "party": 0});
+    let open = || server.post("website", "/v1/disputes", &dispute).expect("a dispute");
+    let first = open();
+    let before = acts(&server);
+    assert_eq!(open()["dispute"], first["dispute"]);
+    assert_eq!(acts(&server), before);
+    assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+    let before = acts(&server);
+    assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+    assert_eq!(acts(&server), before);
+}
+
+#[test]
+fn a_yes_after_a_dispute_without_records_does_not_count() {
+    let mut server = Server::start("early-dispute");
+    server.john_is_known();
+    // Nobody is known on the one line, and the other one is taken for John.
+    let lines = [server.call(None, JANES_NUMBER), server.call(Some(JOHN), JOHNS_NUMBER)];
+    let disputes = lines.clone().map(|call| {
+        let body = json!({"session": call, "party": 0});
+        let opened = server.post("website", "/v1/disputes", &body).expect("a dispute");
+        opened["dispute"].as_str().expect("a name").to_owned()
+    });
+    for call in &lines {
+        server.press(call, 0, &yes()).expect("filed");
+        assert_eq!(server.why(call, "record"), ["disputed"]);
+    }
+    server.john_confirms(&lines[1], &share());
+    assert_eq!(why(&server.ask_for(&lines[1], "share", Some("acme"))), ["disputed"]);
+    // John is disputed in his later calls too, and other people are not.
+    let later = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.press(&later, 0, &yes()).expect("filed");
+    assert_eq!(server.why(&later, "record"), ["disputed"]);
+    let other = server.call(None, JANES_NUMBER);
+    server.press(&other, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&other, "record"));
+    // Somebody agreed, and only then it is said that this is John.
+    let named = server.call(None, JANES_NUMBER);
+    server.press(&named, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&named, "record"));
+    let path = format!("/v1/sessions/{named}/parties/0");
+    server.post("switchboard", &path, &json!({"taken_for": JOHN})).expect("known");
+    assert_eq!(server.why(&named, "record"), ["disputed"]);
+    server.restart(|_| ());
+    // Whoever looks at it sees what came later, and it counts when they have closed it.
+    for (call, dispute) in lines.iter().zip(&disputes) {
+        let found = server.get("staff", &format!("/v1/disputes/{dispute}"));
+        assert!(!found["records"].as_array().expect("a list").is_empty(), "{found}");
+        let close = json!({"by": "A. Clerk", "reason": "it was", "outcome": "same-person"});
+        server.post("staff", &format!("/v1/disputes/{dispute}/close"), &close).expect("closed");
+        assert!(server.is_yes(call, "record"));
+    }
+    assert!(server.is_yes(&later, "record"));
+}
+
+#[test]
+fn a_call_id_in_two_sessions_is_listed_for_neither() {
+    let server = Server::start("two-sessions");
+    let begin = |calls: &[&str], recorder: Option<&str>| {
+        let body = json!({"call_ids": calls, "recorder": recorder, "parties": [{"kind": "human"}]});
+        server.post("switchboard", "/v1/sessions", &body).expect("a session")["session"].clone()
+    };
+    let listed = || {
+        let found = server.get("recorder", "/v1/recordings?recorder=relay-1");
+        let found = found["recordings"].as_array().expect("a list").iter();
+        found.map(|one| (one["session"].clone(), one["call_ids"].clone())).collect::<Vec<_>>()
+    };
+    let first = begin(&["a", "b"], Some("relay-1"));
+    assert_eq!(listed(), [(first.clone(), json!(["a", "b"]))]);
+    // The other one is recorded by nobody, or by somebody else.
+    let second = begin(&["a"], None);
+    assert_eq!(listed(), [(first.clone(), json!(["b"]))]);
+    let third = begin(&["b", "c"], Some("relay-1"));
+    assert_eq!(listed(), [(first.clone(), json!([])), (third.clone(), json!(["c"]))]);
+    end(&server, second.as_str().expect("a name"));
+    end(&server, third.as_str().expect("a name"));
+    assert_eq!(listed(), [(first.clone(), json!(["a", "b"]))]);
+    // One call can name an id twice.
+    let fourth = begin(&["d", "d"], Some("relay-1"));
+    assert_eq!(listed(), [(first, json!(["a", "b"])), (fourth, json!(["d"]))]);
+}
+
+/// Whether a connection was closed by the other side in this time.
+fn is_closed(stream: &mut TcpStream, within: std::time::Duration) -> bool {
+    stream.set_read_timeout(Some(within)).expect("a time");
+    match stream.read(&mut [0]) {
+        Ok(len) => len == 0,
+        Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn one_address_cannot_take_all_places() {
+    let server = Server::start("places");
+    let port = port(&server);
+    let mut silent: Vec<_> =
+        (0..256).map(|_| TcpStream::connect(("127.0.0.1", port)).expect("a connection")).collect();
+    let mut more = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
+    assert!(is_closed(&mut more, std::time::Duration::from_secs(5)), "it has too many");
+    // This machine has more than one address, and a withdrawal comes from another one.
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+    let other = runtime.expect("a runtime").block_on(async {
+        let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+        socket.bind(([127, 0, 0, 2], 0).into()).expect("bound");
+        socket.connect(([127, 0, 0, 1], port).into()).await.expect("a connection").into_std()
+    });
+    let mut other = other.expect("a connection");
+    other.set_nonblocking(false).expect("it waits");
+    assert!(!is_closed(&mut other, std::time::Duration::from_millis(500)), "it has a place");
+    // Whoever goes makes room.
+    silent.clear();
+    let start = std::time::Instant::now();
+    while !shake_hands(port, vec![kx_group::X25519MLKEM768]) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "there is no place");
+    }
 }

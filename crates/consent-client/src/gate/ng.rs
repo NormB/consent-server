@@ -125,17 +125,21 @@ fn stamp() -> u128 {
     consent_client::boot_time().as_nanos()
 }
 
+/// How deep lists and dictionaries can be in each other. rtpengine needs a few levels.
+const MAX_DEPTH: u32 = 32;
+
 /// The first item of a bencoded text, and what comes after it.
-fn item(text: &[u8]) -> Option<(&[u8], &[u8])> {
+fn item(text: &[u8], depth: u32) -> Option<(&[u8], &[u8])> {
     match text {
         [b'i', ..] => {
             let end = text.iter().position(|byte| *byte == b'e')?;
             Some(text.split_at(end + 1))
         }
         [b'l' | b'd', rest @ ..] => {
+            let depth = depth.checked_sub(1)?;
             let mut left = rest;
             while *left.first()? != b'e' {
-                left = item(left)?.1;
+                left = item(left, depth)?.1;
             }
             Some(text.split_at(text.len() - left.len() + 1))
         }
@@ -159,8 +163,8 @@ fn string(item: &[u8]) -> Option<&[u8]> {
 fn find<'a>(text: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
     let mut left = text.strip_prefix(b"d")?;
     while *left.first()? != b'e' {
-        let (key, rest) = item(left)?;
-        let (value, rest) = item(rest)?;
+        let (key, rest) = item(left, MAX_DEPTH)?;
+        let (value, rest) = item(rest, MAX_DEPTH)?;
         if string(key)? == name {
             return string(value);
         }
@@ -183,5 +187,21 @@ mod tests {
         for damaged in [&b""[..], b"d", b"d6:result", b"d6:result9:ok", b"d99999999999999999999:"] {
             assert_eq!(find(damaged, b"result"), None);
         }
+    }
+
+    #[test]
+    fn an_answer_that_is_nested_too_deeply_is_refused() {
+        let nested = |levels: usize| {
+            [b"d1:a", &b"l".repeat(levels)[..], &b"e".repeat(levels), b"6:result2:oke"].concat()
+        };
+        assert_eq!(find(&nested(32), b"result"), Some(&b"ok"[..]));
+        // As much as one datagram holds, and with less room than any thread has.
+        let small = std::thread::Builder::new().stack_size(256 * 1024);
+        let look = move || {
+            for text in [nested(33), nested(32_000), b"l".repeat(65_000), b"d1:a".repeat(16_000)] {
+                assert_eq!(find(&text, b"result"), None);
+            }
+        };
+        small.spawn(look).expect("a thread").join().expect("it does not end the process");
     }
 }

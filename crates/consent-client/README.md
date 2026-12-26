@@ -25,7 +25,7 @@ consent-client --help > /dev/null
 | Command | What it does |
 |---|---|
 | `ask` | Asks "may I?" and prints the answer. Exit status 0 is a yes, 1 a no, 3 no answer |
-| `run ... -- COMMAND` | Starts a command only after a yes. If the yes has an age limit, it is renewed, and the command is ended when the yes ends |
+| `run ... -- COMMAND` | Starts a command only after a yes. If the yes has an age limit, it is renewed, and the command is ended when the yes ends. It is told to end up to 5 seconds before |
 | `gate` | Lets rtpengine record only while there is a yes |
 | `withdraw` | Takes back what was agreed to, for a line or with a reference |
 | `request` | Sends any request of the [interface](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#the-interface) |
@@ -72,6 +72,8 @@ consent-client gate --url https://consent.example:8445 --token-file recorder.tok
   closed folder either.
 - A dispute keeps a stretch in the closed folder until a member of staff has closed it.
 - The rule for the purpose needs a `max_age_s` of 5 or more.
+- rtpengine knows a call by its Call-ID alone. If two sessions that have not ended have the same one,
+  the gate records neither.
 - The clocks of this machine and of the server may differ: the gate compares them. But this
   machine and rtpengine have to have the same one.
 - Whoever reaches the control port of rtpengine can start a recording without the gate. The

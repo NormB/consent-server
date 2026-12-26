@@ -423,7 +423,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/sessions` | `evidence` | A call begins: `parties`, `call_ids`, `recorder` |
 | `POST /v1/sessions/ID/parties` | `evidence` | Somebody joins. With `parties = "all"` the answer is no until they have agreed. With `"one"` it stays as it is |
 | `POST /v1/sessions/ID/parties/PLACE` | `evidence` | Something became known: `kind`, `taken_for`, `staff_login`, `child` |
-| `POST /v1/sessions/ID/evidence` | `evidence` | Somebody answered: `party`, `answers`, `by`, `at`, `prompt`, and if wanted `recipient`, `detail`, `scope`, `days` |
+| `POST /v1/sessions/ID/evidence` | `evidence` | Somebody answered: `party`, `answers`, `by`, `at`, `prompt`, and if wanted `recipient`, `detail`, `scope`, `days`. A no counts also beside a yes that is refused. With `"scope": "all"` it reaches what a withdrawal on this line reaches, and `reached` says so |
 | `POST /v1/sessions/ID/signed-number` | `evidence` | The `identity` headers of the call as they came, with `party`, `from`, `to`, `request`, `at` |
 | `POST /v1/sessions/ID/confirmations` | `evidence` | Asks a contact of the person: `party`, `items`, `link`. The answer has the code to speak |
 | `GET /v1/sessions/ID/confirmations/ID` | `evidence` | Whether the contact has confirmed |
@@ -439,7 +439,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/objections/ID/overrule` | `resolve` | The data is kept all the same: `by`, `reason`, and if wanted a `note` |
 | `POST /v1/sessions/ID/hold`, `/hold/end` | `resolve` | Nothing of this conversation is removed, or it can be again: `by`, `note`, and for a hold the `reason` |
 | `POST /v1/receipts` | `audit` | What is left of a yes after a deletion: `call_date`, and `reference` or `number` |
-| `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about` |
+| `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about`. While it is open, what is filed later does not count either |
 | `GET /v1/disputes/ID` | `audit` | The calls in which the name was claimed, the records, and who relied on them |
 | `POST /v1/disputes/ID/close` | `resolve` | `by`, `reason`, `outcome` (`same-person` or `other-person`), `calls` |
 | `PUT /v1/people/ID`, `DELETE` | `contacts` | All `contacts` of a person, and `staff`; erases a person |

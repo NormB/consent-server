@@ -27,10 +27,20 @@ const SLOW_MS: u64 = 500;
 pub(super) struct Stretch {
     pub(super) id: String,
     pub(super) session: String,
-    call_id: String,
+    pub(super) call_id: String,
     stopped: bool,
     /// The files that it left, in the closed folder.
     files: Vec<String>,
+    /// Another session had the same Call-ID later than this, in milliseconds since 1970 as this
+    /// machine counts them. What came after that can be of the other call.
+    #[serde(default)]
+    pub(super) own_until: Option<u64>,
+}
+
+/// The time of day of this machine, which the packets have, in milliseconds since 1970.
+pub(super) fn wall() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(now.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// What became of the beginning of a stretch.
@@ -173,13 +183,13 @@ impl Places {
         session: &str,
         call_id: &str,
     ) -> Result<Started, String> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
         let stretch = Stretch {
-            id: format!("{session}-{now}-{}", boot_time().as_nanos() % 1_000_000),
+            id: format!("{session}-{}-{}", wall(), boot_time().as_nanos() % 1_000_000),
             session: session.to_owned(),
             call_id: call_id.to_owned(),
             stopped: false,
             files: Vec::new(),
+            own_until: None,
         };
         self.store(&stretch).map_err(of_file(&self.path(&stretch.id)))?;
         match rtpengine.start(call_id) {
@@ -275,10 +285,6 @@ impl Places {
         purpose: &str,
         stretch: &Stretch,
     ) -> Result<Handed, String> {
-        let wall = || {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-            u64::try_from(now.as_millis()).unwrap_or(u64::MAX)
-        };
         let path = format!("/v1/sessions/{}/agreed", stretch.session);
         // What the network takes is cut off at both ends of an interval, so the answer
         // that came fastest is taken.
@@ -323,7 +329,8 @@ impl Places {
                         Value::Null => clock.server,
                         until => time(until).ok_or_else(wrong)?,
                     };
-                    keep.push(clock.here(from, until));
+                    let (from, until) = clock.here(from, until);
+                    keep.push((from, stretch.own_until.map_or(until, |own| own.min(until))));
                 }
                 self.hand_on(stretch, &keep).map_err(|error| format!("{}: {error}", stretch.id))?;
             }
