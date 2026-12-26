@@ -20,6 +20,47 @@ where to read more.
   - Effect: `parties` is named beside the first sentence, with both of its values.
   - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
 
+## [consent-server 0.3.2] - 2026-12-25
+
+### Security
+
+- **`consent-server`: an open dispute is a no also where one party is enough.**
+  - Was: With `parties = "one"`, a disputed line without an answer did not stop the yes of another line.
+  - Effect: The answer is `disputed`, and nothing of the recording is handed on, until a member of staff has closed it.
+  - Do: If you use `parties = "one"`, look at recordings of calls with a dispute.
+- **`consent-server`: a dispute about a call reaches each line of the person.**
+  - Was: Only the first line taken for the person was reached. A person named on a disputed line kept their yes.
+  - Effect: Each such line is `disputed`. If it was somebody else, what was filed for this person in the call never counts again.
+- **`consent-server`: a call with more than 64 parties stays a no.**
+  - Was: When the last party became known, the answer could be yes, although later ones were not counted.
+  - Effect: The answer is `parties-not-known`. To say what the 65th party is gives 409 with `too-many`.
+  - Limit: Whoever has left counts too. For more than 64, begin a new session.
+- **`consent-server`: a no is filed also with a wrong time or text beside it.**
+  - Was: A mistake in `at`, `prompt`, `recipient`, `detail` or `days` dropped it.
+  - Effect: The error still comes, and the no is in force. Without a good `recipient` it is a no to all.
+  - Do: Nothing. A no needs neither `at` nor `prompt` any more.
+- **`consent-server`: a time in which two sessions had one Call-ID is not agreed.**
+  - Was: If the gate had not seen both in one list, it could hand that time on.
+  - Effect: `/agreed` leaves it out, also for sessions in which somebody was erased. The gate needs no update from 0.3.1.
+  - Do: End each session when its call is over. One that nobody ended counts for a day.
+  - Limit: Of a session whose data was deleted, nobody knows the time any more.
+- **`consent-server`: a stop counts also if another record is damaged.**
+  - Was: One record that did not fit its signature made a withdrawal fail with 500, also for another purpose.
+  - Effect: The stop is filed. A yes that rests on such a record still gives an error.
+- **`consent-server`: noes that change nothing add nothing to the database.**
+  - Was: Each repeated no, and each withdrawal for another recipient or an unknown purpose, added entries.
+  - Effect: A repeated no names the entry that is there. After 64 withdrawals of single things, the next one withdraws everything.
+  - Do: Let your web page pass on only purposes and recipients that you have.
+
+## [consent 0.3.2] - 2026-12-25
+
+### Security
+
+- **`consent`: a party can be disputed without a record.**
+  - Was: Only a record could be. With `Parties::One`, a disputed participant who had not answered stopped nothing.
+  - Effect: With the new field `Party::disputed`, every answer is no.
+  - Do: If you use the library without the server, set it while a dispute about this participant or person is open.
+
 ## [consent-server 0.3.1] - 2026-12-25
 
 ### Security

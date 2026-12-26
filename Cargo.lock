@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "consent"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "consent-client"
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "consent-server"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aws-lc-rs",
  "base64",

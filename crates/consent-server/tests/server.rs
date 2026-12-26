@@ -934,7 +934,7 @@ fn the_journal_names_nobody() {
         let encode = |bytes: &[u8]| URL_SAFE_NO_PAD.encode(bytes);
         [&aws_lc_rs::digest::SHA256, &aws_lc_rs::digest::SHA384].map(|a| encode(digest(a).as_ref()))
     };
-    for name in [JOHN, JOHNS_NUMBER, JANES_NUMBER, "a84b4c76e66710@192.0.2.1", &call] {
+    for name in [JOHN, JOHNS_NUMBER, JANES_NUMBER, "a84b4c76e66710", &call] {
         assert!(!journal.contains(name), "{name}");
         // Not even in the signed text, or as a plain hash.
         for hash in hashes(name) {
@@ -1984,6 +1984,358 @@ fn a_yes_after_a_dispute_without_records_does_not_count() {
         assert!(server.is_yes(call, "record"));
     }
     assert!(server.is_yes(&later, "record"));
+}
+
+/// The names of the reasons, or none for a yes.
+fn why_not(server: &Server, call: &str, purpose: &str) -> Vec<String> {
+    let answer = server.ask(call, purpose);
+    if answer["allow"] == true { Vec::new() } else { why(&answer) }
+}
+
+/// Opens a dispute, and returns its path.
+fn dispute(server: &Server, body: &Value) -> String {
+    let opened = server.post("website", "/v1/disputes", body).expect("a dispute");
+    format!("/v1/disputes/{}", opened["dispute"].as_str().expect("a name"))
+}
+
+fn close(server: &Server, dispute: &str, outcome: &str) {
+    let body = json!({"by": "A. Clerk", "reason": "asked", "outcome": outcome});
+    server.post("staff", &format!("{dispute}/close"), &body).expect("closed");
+}
+
+fn agreed_state(server: &Server, call: &str) -> Value {
+    let path = format!("/v1/sessions/{call}/agreed");
+    server.post("recorder", &path, &json!({"purpose": "record"})).expect("an answer")["state"]
+        .take()
+}
+
+#[test]
+fn where_one_is_enough_a_dispute_without_a_record_is_still_a_no() {
+    let rules = RULES.replace("about = 'participant'", "about = 'participant'\nparties = 'one'");
+    let mut server = Server::with_rules("one-disputes", &rules);
+    server.john_is_known();
+    let human = |name: Option<&str>| json!({"kind": "human", "taken_for": name});
+    for (name, about) in [(None, false), (Some(JOHN), false), (Some(JOHN), true)] {
+        // The second line did not answer, and the yes of the first one is enough.
+        let call = server.call_of(&json!([human(None), human(name)]));
+        server.press(&call, 0, &yes()).expect("filed");
+        assert!(server.is_yes(&call, "record"));
+        assert_eq!(agreed_state(&server, &call), "ok");
+        let about = about.then_some(&call);
+        let opened = dispute(&server, &json!({"session": call, "party": 1, "about": about}));
+        server.restart(|_| ());
+        assert_eq!(server.why(&call, "record"), ["disputed"], "{name:?} {about:?}");
+        assert_eq!(agreed_state(&server, &call), "disputed");
+        close(&server, &opened, "same-person");
+        assert!(server.is_yes(&call, "record"));
+        assert_eq!(agreed_state(&server, &call), "ok");
+    }
+}
+
+#[test]
+fn a_dispute_about_a_call_reaches_each_line_of_the_person() {
+    let server = Server::start("two-lines-disputed");
+    server.john_is_known();
+    let john = json!({"kind": "human", "taken_for": JOHN});
+    let call = server.call_of(&json!([john, john]));
+    for line in 0..2 {
+        server.press(&call, line, &yes()).expect("filed");
+    }
+    assert!(server.is_yes(&call, "record"));
+    let opened = dispute(&server, &json!({"session": call, "party": 0, "about": call}));
+    let answer = server.ask(&call, "record");
+    let reasons = answer["reasons"].as_array().expect("reasons").iter();
+    let reasons: Vec<_> = reasons.map(|one| (&one["code"], &one["party"])).collect();
+    let disputed = json!("disputed");
+    assert_eq!(reasons, [(&disputed, &json!(0)), (&disputed, &json!(1))]);
+    // Whoever looks at it sees what both lines said.
+    assert_eq!(server.get("staff", &opened)["records"].as_array().expect("a list").len(), 2);
+}
+
+#[test]
+fn what_was_filed_for_somebody_on_a_disputed_line_counts_again_only_if_it_was_them() {
+    let server = Server::start("disputed-staff");
+    let staff = json!({"contacts": [], "staff": true});
+    server.send("customers", "PUT", "/v1/people/clerk", &staff).expect("a person");
+    for (outcome, why) in [("same-person", &[][..]), ("other-person", &["no-person"][..])] {
+        let person = json!({"kind": "human", "taken_for": "clerk", "staff_login": true});
+        let call = server.call_of(&json!([person]));
+        server.press(&call, 0, &json!({"train": true})).expect("filed");
+        let before = why_not(&server, &call, "train");
+        assert!(before.is_empty() || before == ["level-too-low"], "{before:?}");
+        // A claim of a name alone reaches nobody of the staff, so this is about the line.
+        let claimed = server.call(Some("clerk"), JANES_NUMBER);
+        server.press(&claimed, 0, &json!({"train": true})).expect("filed");
+        let opened = dispute(&server, &json!({"session": claimed, "party": 0}));
+        let found = server.get("staff", &opened);
+        assert_eq!(found["records"].as_array().expect("a list").len(), 1, "{found}");
+        assert_eq!(why_not(&server, &claimed, "train"), ["disputed"]);
+        close(&server, &opened, outcome);
+        let after = why_not(&server, &claimed, "train");
+        assert!(after == why || (why.is_empty() && after == ["level-too-low"]), "{after:?}");
+        assert_eq!(why_not(&server, &call, "train"), before, "the other call is not concerned");
+    }
+}
+
+#[test]
+fn a_call_with_too_many_parties_stays_a_no_when_the_last_one_becomes_known() {
+    let mut server = Server::start("one-too-many");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    let joins = |server: &Server| {
+        let path = format!("/v1/sessions/{call}/parties");
+        server.post("switchboard", &path, &json!({"kind": "machine"}))
+    };
+    for _ in 2..64 {
+        joins(&server).expect("joined");
+    }
+    assert!(server.is_yes(&call, "record"));
+    let too_many = Err((400, "too-many".to_owned()));
+    assert_eq!(joins(&server), too_many);
+    // Nobody after this one is counted, so nobody can say what they all are.
+    let path = format!("/v1/sessions/{call}/parties/64");
+    let known = server.post("switchboard", &path, &json!({"kind": "machine"}));
+    assert_eq!(known, Err((409, "too-many".to_owned())));
+    assert_eq!(server.why(&call, "record"), ["parties-not-known"]);
+    assert_eq!(joins(&server), too_many);
+    // An earlier version took it.
+    server.restart(|files| {
+        let path = files.place.join("data").join("consent.sqlite");
+        let database = rusqlite::Connection::open(path).expect("the database");
+        let sql = "UPDATE party SET kind = 'machine' WHERE place = 64";
+        assert_eq!(database.execute(sql, []).expect("changed"), 1);
+    });
+    assert_eq!(server.why(&call, "record"), ["parties-not-known"]);
+    assert_eq!(intervals(&server, &call, 0).len(), 1, "what was agreed to before stays");
+}
+
+#[test]
+fn a_no_counts_with_a_time_or_a_prompt_that_cannot_be_read() {
+    let server = Server::start("no-with-faults");
+    let good = json!({"id": "record-en", "version": 3, "language": "en"});
+    let long = "x".repeat(65);
+    let faults = [
+        (json!({"at": "yesterday"}), "bad-time"),
+        (json!({"at": 5}), "bad-request"),
+        (json!({"prompt": {"id": "", "version": 3, "language": "en"}}), "bad-name"),
+        (json!({"prompt": {"id": long, "version": 3, "language": "en"}}), "bad-name"),
+        (json!({"prompt": {"id": "x", "version": 3, "language": long}}), "bad-name"),
+        (json!({"prompt": {"id": "x", "version": -3, "language": "en"}}), "bad-request"),
+        (json!({"recipient": "Acme Ltd"}), "bad-recipient"),
+        (json!({"recipient": 5}), "bad-request"),
+        (json!({"detail": "a bit"}), "bad-request"),
+        (json!({"days": -1}), "bad-request"),
+    ];
+    let send = |answers: Value, fault: &Value| {
+        let call = server.call(None, JANES_NUMBER);
+        server.press(&call, 0, &yes()).expect("filed");
+        assert!(server.is_yes(&call, "record"));
+        let mut body = json!({
+            "party": 0, "answers": answers, "by": "key-press", "at": server.time(), "prompt": good,
+        });
+        body.as_object_mut().expect("an object").extend(fault.as_object().expect("one").clone());
+        let path = format!("/v1/sessions/{call}/evidence");
+        (server.post("switchboard", &path, &body), why_not(&server, &call, "record"))
+    };
+    for (fault, code) in &faults {
+        let refused = Err((400, (*code).to_owned()));
+        for answers in [json!({"record": false}), json!({"record": false, "share": true})] {
+            let (answer, why) = send(answers, fault);
+            assert_eq!((&answer, &why[..]), (&refused, &["refused".to_owned()][..]), "{fault}");
+        }
+        // Nothing is filed for a yes.
+        let before = signed_records(&server);
+        assert_eq!(send(yes(), fault).0, refused, "{fault}");
+        assert_eq!(signed_records(&server), before + 1, "only the first yes: {fault}");
+    }
+    // Without them a no is whole, and a yes is not.
+    let none = json!({"at": null, "prompt": null});
+    let (answer, why) = send(json!({"record": false}), &none);
+    assert!(answer.is_ok() && why == ["refused"], "{answer:?} {why:?}");
+    for lacks in ["at", "prompt"] {
+        let (answer, why) = send(yes(), &json!({lacks: null}));
+        assert_eq!((answer, why.len()), (Err((400, "bad-request".to_owned())), 0), "{lacks}");
+    }
+}
+
+#[test]
+fn noes_that_change_nothing_add_no_entry() {
+    let server = Server::start("many-noes");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    let reference = server.press(&call, 0, &yes()).expect("filed")["reference"].clone();
+    // Somebody presses 0 again and again.
+    let no = json!({"record": false});
+    for all in [false, true] {
+        let press = || {
+            let answer =
+                if all { answer_for_all(&server, &call, &no) } else { server.press(&call, 0, &no) };
+            let answer = answer.expect("filed");
+            assert_eq!(answer["second_copy"], true);
+            (answer["records"].clone(), acts(&server), signed_records(&server))
+        };
+        let once = press();
+        assert_eq!(press(), once);
+        assert_eq!(press(), once);
+        // Nor beside a yes that is refused.
+        let refused = server.press(&call, 0, &json!({"record": false, "sing": true}));
+        assert_eq!(refused, Err((400, "purpose-not-configured".to_owned())));
+        assert_eq!(press(), once);
+        server.press(&call, 0, &yes()).expect("filed");
+        assert!(server.is_yes(&call, "record"));
+        assert_ne!(press(), once, "after a yes it is a new one");
+        assert_eq!(server.why(&call, "record"), ["refused"]);
+        server.press(&call, 0, &yes()).expect("filed");
+    }
+    // Somebody with a reference withdraws what nobody knows, or for one recipient after another.
+    let day = server.time()[..10].to_owned();
+    let withdraw = |purpose: Option<String>, recipient: Option<String>| {
+        let body = json!({
+            "reference": reference, "call_date": day, "purpose": purpose, "recipient": recipient,
+        });
+        server.post("website", "/v1/withdrawals", &body).expect("done");
+    };
+    for number in 0..66 {
+        withdraw(Some(format!("use-{number}")), None);
+    }
+    // The first ones for themselves, and then one for all: the purposes that the rules name, and
+    // the 64 others.
+    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+    let before = (acts(&server), signed_records(&server));
+    for number in 0..4 {
+        withdraw(Some("record".to_owned()), Some(format!("firm-{number}")));
+        withdraw(None, Some(format!("firm-{number}")));
+        withdraw(Some(format!("other-{number}")), None);
+    }
+    withdraw(None, None);
+    assert_eq!((acts(&server), signed_records(&server)), before);
+    // A yes is a yes again, and a no to one recipient is no no to the others.
+    server.john_confirms(&call, &share());
+    let shared = || server.ask_for(&call, "share", Some("acme"))["allow"].clone();
+    assert_eq!(shared(), true);
+    withdraw(Some("share".to_owned()), Some("another".to_owned()));
+    assert_eq!(shared(), true);
+    withdraw(Some("share".to_owned()), Some("acme".to_owned()));
+    assert_eq!(shared(), false);
+}
+
+#[test]
+fn a_no_to_the_source_counts_again_beside_a_yes_in_the_same_answer() {
+    let rules = format!("{RULES}[purpose.transcribe]\nabout = 'participant'\n");
+    let server = Server::with_rules("again-beside-yes", &rules);
+    let call = server.call(None, JANES_NUMBER);
+    let both = json!({"record": false, "transcribe": true});
+    server.press(&call, 0, &json!({"record": false})).expect("filed");
+    // It was said before too, but in one answer the no wins.
+    server.press(&call, 0, &both).expect("filed");
+    assert_eq!(server.why(&call, "transcribe"), ["source-refused"]);
+}
+
+#[test]
+fn a_withdrawal_counts_beside_a_damaged_record_of_another_purpose() {
+    let mut server = Server::start("damaged");
+    server.john_is_known();
+    let calls: [_; 4] = std::array::from_fn(|_| {
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.press(&call, 0, &yes()).expect("filed");
+        server.john_confirms(&call, &share());
+        server.advance(HOUR);
+        call
+    });
+    server.restart(|files| {
+        let path = files.place.join("data").join("consent.sqlite");
+        let database = rusqlite::Connection::open(path).expect("the database");
+        let sql = "UPDATE event SET signed = 'x' WHERE seq IN
+            (SELECT seq FROM record WHERE purpose = 'share')";
+        assert_eq!(database.execute(sql, []).expect("changed"), 4);
+    });
+    let stops = |body: &Value| {
+        let answer = server.post("website", "/v1/withdrawals", body).expect("done");
+        assert_eq!(answer["done"], true);
+    };
+    for call in &calls {
+        assert!(server.is_yes(call, "record"));
+    }
+    server.press(&calls[0], 0, &json!({"record": false})).expect("filed");
+    // Nobody can say which yes the new one takes the place of. The no beside it counts.
+    let refused = server.press(&calls[1], 0, &json!({"record": false, "share": true}));
+    assert_eq!(refused, Err((500, "storage-failed".to_owned())));
+    for call in &calls[..2] {
+        assert_eq!(server.why(call, "record"), ["refused"]);
+    }
+    assert!(server.is_yes(&calls[2], "record") && server.is_yes(&calls[3], "record"));
+    stops(&json!({"session": calls[2], "party": 0, "purpose": "record"}));
+    assert_eq!(server.why(&calls[2], "record"), ["withdrawn"]);
+    server.press(&calls[3], 0, &yes()).expect("filed");
+    assert!(server.is_yes(&calls[3], "record"));
+    stops(&json!({"session": calls[3], "party": 0}));
+    assert_eq!(server.why(&calls[3], "record"), ["withdrawn"]);
+}
+
+#[test]
+fn a_time_in_which_two_sessions_had_one_call_id_is_not_agreed() {
+    let mut server = Server::start("shared-time");
+    server.john_is_known();
+    let begin = |calls: &[&str], name: Option<&str>| {
+        let person = json!({"kind": "human", "taken_for": name});
+        let body = json!({"call_ids": calls, "recorder": "relay-1", "parties": [person]});
+        let answer = server.post("switchboard", "/v1/sessions", &body).expect("a session");
+        answer["session"].as_str().expect("a name").to_owned()
+    };
+    let erase = || server.send("customers", "DELETE", &format!("/v1/people/{JOHN}"), &Value::Null);
+    let start = server.now();
+    // In minutes, because the test itself takes some time.
+    let agreed = |call: &str| -> Vec<_> {
+        let minutes = |ms: i64| ms / MINUTE;
+        let found = intervals(&server, call, start).into_iter();
+        found.map(|(from, until)| (minutes(from), until.map(minutes))).collect()
+    };
+    let first = begin(&["a", "b"], None);
+    server.press(&first, 0, &yes()).expect("filed");
+    server.advance(10 * MINUTE);
+    assert_eq!(agreed(&first), [(0, None)]);
+    // Another call with one of its Call-IDs, on which nobody agrees, and one with none of them.
+    let second = begin(&["x", "b"], None);
+    begin(&["y"], None);
+    server.advance(10 * MINUTE);
+    assert_eq!(agreed(&first), [(0, Some(10))]);
+    end(&server, &second);
+    server.advance(10 * MINUTE);
+    assert_eq!(agreed(&first), [(0, Some(10)), (20, None)]);
+    // Somebody of the third one is erased while it goes on. Then nobody knows its Call-ID, and it
+    // is still not one of the first one alone.
+    let third = begin(&["a"], Some(JOHN));
+    let listed = || {
+        let found = server.get("recorder", "/v1/recordings?recorder=relay-1");
+        let found = found["recordings"].as_array().expect("a list").iter();
+        found.map(|one| (one["session"].clone(), one["call_ids"].clone())).collect::<Vec<_>>()
+    };
+    let is_listed = |call: &str, ids: Value| listed().contains(&(json!(call), ids));
+    assert!(is_listed(&first, json!(["b"])));
+    erase().expect("erased");
+    assert!(is_listed(&first, json!(["b"])));
+    assert!(!listed().iter().any(|one| one.0 == third.as_str()), "nobody can say which it is");
+    server.advance(10 * MINUTE);
+    end(&server, &third);
+    server.advance(10 * MINUTE);
+    assert!(is_listed(&first, json!(["a", "b"])));
+    let whole = [(0, Some(10)), (20, Some(30)), (40, None)];
+    assert_eq!(agreed(&first), whole);
+    end(&server, &first);
+    assert_eq!(agreed(&second), [], "nobody agreed there");
+    // A day later nobody needs the codes of the erased one any more.
+    for (days, left) in [(0, 1), (2, 0)] {
+        server.advance(days * DAY);
+        server.restart(|_| ());
+        server.stop();
+        let path = server.files.place.join("data").join("consent.sqlite");
+        let database = rusqlite::Connection::open(path).expect("the database");
+        let sql = "SELECT count(calls) FROM session WHERE id = ?1";
+        let count: u32 = database.query_row(sql, [&third], |row| row.get(0)).expect("known");
+        assert_eq!(count, left);
+        drop(database);
+        server.restart(|_| ());
+    }
 }
 
 #[test]

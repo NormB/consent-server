@@ -142,6 +142,10 @@ pub struct Party {
     /// Somebody said that this is a child. Then every answer is no. Nothing
     /// guesses an age from a voice.
     pub stated_child: bool,
+    /// Somebody disputes that it was this participant, or the person whom it is taken for, who
+    /// answered here, and nobody has looked at it yet. Then every answer is no, also if there is
+    /// no [record](Record::disputed) of this participant.
+    pub disputed: bool,
     /// The person that this participant is taken for, if any.
     pub link: Option<PersonLink>,
 }
@@ -150,7 +154,7 @@ impl Party {
     /// A participant of whom nothing else is known.
     #[must_use]
     pub fn new(kind: PartyKind, joined: Time) -> Self {
-        Self { kind, joined, stated_child: false, link: None }
+        Self { kind, joined, stated_child: false, disputed: false, link: None }
     }
 
     /// The same participant, taken for `person` because of `evidence`.

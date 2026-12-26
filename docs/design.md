@@ -158,7 +158,7 @@ consent, and what was done before stays lawful.
 | What it does | Withdrawal: "I no longer agree" | Dispute: "That was not me" |
 |---|---|---|
 | Meaning | The yes was good until now | The yes may never have existed |
-| Effect | All new use stops | The same |
+| Effect | All new use stops | The same, also if nothing is on file for this line and one party is enough |
 | Earlier decisions | Listed | Listed **and marked doubtful** |
 | Ends by | A new yes | A member of staff closes it, with a reason |
 

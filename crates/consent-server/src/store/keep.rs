@@ -165,6 +165,12 @@ impl Store {
         } else {
             Ok(())
         };
+        let sql = "SELECT EXISTS (SELECT 1 FROM session
+            WHERE recorder = '' AND coalesce(ended, began) < ?1)";
+        if self.db.query_row(sql, [now.saturating_sub(DAY_MS)], |row| row.get(0))? {
+            self.change(now, |change| change.end_codes())?;
+            is_changed = true;
+        }
         if keep != Keep::default() && self.swept != Some((day(now), keep)) {
             let mut acts = Vec::new();
             if let Some(days) = keep.record_days {

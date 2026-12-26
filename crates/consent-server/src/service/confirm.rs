@@ -412,7 +412,10 @@ impl Service {
                     // does not count before somebody has looked.
                     let mut refused = Vec::new();
                     if session.is_some() {
-                        for Item { purpose, recipient, .. } in read_items(&items)?.0.items {
+                        // If they cannot be read, the dispute alone stops it.
+                        let items =
+                            read_items(&items).map_or_else(|_| Vec::new(), |(it, _)| it.items);
+                        for Item { purpose, recipient, .. } in items {
                             let handle = random_name("rec_")?;
                             refused.push(Refused { handle, purpose, recipient });
                         }

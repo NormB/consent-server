@@ -2,14 +2,15 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! What the switchboard reports: calls, who is there, and what they answer.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use consent::About as Whom;
 use rusqlite::params;
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-use super::stops::reached;
+use super::stops::{already_said, reached, said};
 use super::{Outcome, Service, name, number, party, purpose, recipient};
 use crate::clock::from_text;
 use crate::crypto::{random_below, random_name, seal};
@@ -17,10 +18,9 @@ use crate::error::Refusal;
 use crate::model::{
     About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, MAX_DAYS, PromptWord, Proof, word,
 };
-use crate::store::{Change, Filed, Filing, OPEN_SESSIONS, Party, is_yes, person_key};
-
-/// The most parties of one conversation.
-const MAX_PARTIES: usize = 64;
+use crate::store::{
+    CallIds, Change, Filed, Filing, MAX_PARTIES, OPEN_SESSIONS, Party, is_yes, person_key,
+};
 
 /// Evidence that was seen so long before or after it came is late, in milliseconds.
 const LATE_MS: u64 = 10_000;
@@ -84,6 +84,26 @@ pub(super) enum ScopeWord {
     All,
 }
 
+/// A member that only a yes needs. What is wrong with it must not lose a no beside it.
+#[derive(Debug)]
+struct ForYes<T>(Result<T, String>);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for ForYes<T> {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(from)?;
+        let read = serde_json::from_value(value);
+        Ok(Self(read.map_err(|error| crate::json_error::problem(&error))))
+    }
+}
+
+impl<T> ForYes<T> {
+    /// What it says, if it is there. `name` is that of the member.
+    fn read<'a>(member: Option<&'a Self>, name: &str) -> Result<Option<&'a T>, Refusal> {
+        let wrong = |why: &String| Refusal::new(400, "bad-request", format!("{name}: {why}"));
+        member.map(|one| one.0.as_ref().map_err(wrong)).transpose()
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[expect(clippy::struct_field_names, reason = "the names are those of the interface")]
@@ -93,14 +113,62 @@ pub(crate) struct Answers {
     answers: BTreeMap<String, bool>,
     by: By,
     /// When the switchboard saw it.
-    at: String,
+    at: Option<ForYes<String>>,
     /// The text that was played.
-    prompt: PromptWord,
-    recipient: Option<String>,
-    detail: Option<DetailWord>,
+    prompt: Option<ForYes<PromptWord>>,
+    recipient: Option<ForYes<String>>,
+    detail: Option<ForYes<DetailWord>>,
     scope: Option<ScopeWord>,
     /// How long the yes lasts.
+    days: Option<ForYes<u64>>,
+}
+
+/// What only a yes needs, as far as it is good. A no that does not say to whom is one to all.
+struct Rest<'a> {
+    recipient: Option<&'a str>,
+    prompt: Option<&'a PromptWord>,
+    seen: Option<u64>,
+    detail: Option<DetailWord>,
     days: Option<u64>,
+}
+
+impl Answers {
+    /// The rest of the answer, and the first thing that is wrong with it.
+    fn rest(&self) -> (Rest<'_>, Option<Refusal>) {
+        /// What is good, or else nothing.
+        fn good<T>(read: Result<Option<T>, Refusal>, wrong: &mut Option<Refusal>) -> Option<T> {
+            read.unwrap_or_else(|why| {
+                wrong.get_or_insert(why);
+                None
+            })
+        }
+        let mut wrong = None;
+        let to = ForYes::read(self.recipient.as_ref(), "recipient").and_then(|to| {
+            let to = to.map(String::as_str);
+            recipient(to).map(|()| to)
+        });
+        let prompt = ForYes::read(self.prompt.as_ref(), "prompt").and_then(|prompt| {
+            for text in prompt.iter().flat_map(|prompt| [(&prompt.id, 64), (&prompt.language, 35)])
+            {
+                name("prompt", text.0, text.1)?;
+            }
+            Ok(prompt)
+        });
+        let seen = ForYes::read(self.at.as_ref(), "at").and_then(|at| {
+            let bad = || Refusal::new(400, "bad-time", "at: this is no time of RFC 3339");
+            at.map(|at| from_text(at).ok_or_else(bad)).transpose()
+        });
+        let detail = ForYes::read(self.detail.as_ref(), "detail");
+        let days = ForYes::read(self.days.as_ref(), "days");
+        let rest = Rest {
+            recipient: good(to, &mut wrong),
+            prompt: good(prompt, &mut wrong),
+            seen: good(seen, &mut wrong),
+            detail: good(detail, &mut wrong).copied(),
+            days: good(days, &mut wrong).copied(),
+        };
+        (rest, wrong)
+    }
 }
 
 impl Change<'_> {
@@ -147,8 +215,10 @@ impl Change<'_> {
 }
 
 /// Why this line cannot agree to anything in this way.
-fn why_no_yes(new: &Answers, line: &Party, all: bool) -> Option<Refusal> {
-    let (status, code, text) = if new.days.is_some_and(|days| days == 0 || days > MAX_DAYS) {
+fn why_no_yes(new: &Answers, rest: &Rest<'_>, line: &Party, all: bool) -> Option<Refusal> {
+    let (status, code, text) = if rest.prompt.is_none() || rest.seen.is_none() {
+        (400, "bad-request", "a yes needs prompt and at".to_owned())
+    } else if rest.days.is_some_and(|days| days == 0 || days > MAX_DAYS) {
         (400, "bad-days", format!("days: a yes lasts 1 to {MAX_DAYS} days"))
     } else if line.kind != KindWord::Human {
         let text = "a program can give no consent, and who is not known to be a person neither";
@@ -203,7 +273,10 @@ impl Service {
             return Err(Refusal::new(409, "removed", text));
         }
         let place = session.parties.len();
-        let too_many = Refusal::new(400, "too-many", "that are too many parties");
+        let text = format!(
+            "a call has at most {MAX_PARTIES} parties here, so each answer for this one is no"
+        );
+        let too_many = Refusal::new(400, "too-many", text);
         if place > MAX_PARTIES {
             return Err(too_many);
         }
@@ -244,6 +317,10 @@ impl Service {
         } else {
             !new.child || store.copy_stops()
         };
+        if new.kind.is_some() && place >= MAX_PARTIES {
+            let text = "this party stands for all who came after it, and nobody knows them";
+            return Err(Refusal::new(409, "too-many", text));
+        }
         if new.kind.is_some() && known.kind != KindWord::Unknown {
             return Err(Refusal::new(409, "known", "what this party is was said already"));
         }
@@ -294,19 +371,16 @@ impl Service {
     pub(crate) fn answers(&self, id: &str, new: &Answers) -> Outcome {
         let settings = self.settings();
         let rules = &settings.rules.rules;
-        recipient(new.recipient.as_deref())?;
-        name("prompt", &new.prompt.id, 64)?;
-        name("prompt", &new.prompt.language, 35)?;
-        let seen = from_text(&new.at)
-            .ok_or_else(|| Refusal::new(400, "bad-time", "at: this is no time of RFC 3339"))?;
+        // Why no yes is filed. A no is never refused for a formal reason, and counts also beside
+        // a yes that is refused.
+        let (rest, mut refusal) = new.rest();
         let mut store = self.store();
         let session_now = store.session(id)?;
         let line = party(&session_now, new.party)?;
         let all = new.scope == Some(ScopeWord::All);
-        // Why no yes is filed. A no is never refused for a formal reason, and counts also beside
-        // a yes that is refused.
-        let mut refusal =
-            if new.answers.values().any(|yes| *yes) { why_no_yes(new, line, all) } else { None };
+        if refusal.is_none() && new.answers.values().any(|yes| *yes) {
+            refusal = why_no_yes(new, &rest, line, all);
+        }
         // A no for all conversations reaches those that a withdrawal on this line reaches.
         let reached = reached(&store, &session_now, new.party)?.map(ToOwned::to_owned);
         let of_line = || About::Participant { session: id.to_owned(), party: new.party };
@@ -358,38 +432,42 @@ impl Service {
                         time: store.act_time(now),
                         about,
                         purpose: word.clone(),
-                        recipient: new.recipient.clone(),
+                        recipient: rest.recipient.map(ToOwned::to_owned),
                         answer: AnswerWord::Refused,
-                        prompt: Some(new.prompt.clone()),
+                        prompt: rest.prompt.cloned(),
                         by: by.to_owned(),
                         answer_id: Some(answer_id.clone()),
                     });
                     continue;
                 }
-                if !settings.rules.is_asked_by(&new.prompt.id, new.prompt.version, &purpose) {
-                    not_named.get_or_insert(word);
+                // Without a text the yes is refused already.
+                let Some(prompt) = rest.prompt else { continue };
+                if !settings.rules.is_asked_by(&prompt.id, prompt.version, &purpose) {
+                    not_named.get_or_insert((word, prompt));
                     continue;
                 }
-                let earlier = store.records(&session_now, Some(&[word.as_str()]))?;
-                yeses.push((
-                    word,
-                    about.clone(),
-                    handle,
-                    replaced(&earlier, &about, new.recipient.as_deref()),
-                ));
+                match store.records(&session_now, Some(&[word.as_str()])) {
+                    Ok(earlier) => {
+                        let replaces = replaced(&earlier, &about, rest.recipient);
+                        yeses.push((word, about, handle, replaces));
+                    }
+                    // The no beside it counts all the same.
+                    Err(error) => {
+                        refusal.get_or_insert(error.into());
+                    }
+                }
             }
         }
         if refusal.is_some() {
             // The first reason is the one that is said.
-        } else if let Some(word) = not_named {
-            let PromptWord { id, version, .. } = &new.prompt;
+        } else if let Some((word, PromptWord { id, version, .. })) = not_named {
             let text = format!(
                 "{word}: the rules do not say that version {version} of the text {id:?} names this \
                  purpose, and no yes is filed"
             );
             refusal = Some(Refusal::new(409, "not-in-text", text));
         } else if !yeses.is_empty() {
-            refusal = if now.abs_diff(seen) > LATE_MS {
+            refusal = if rest.seen.is_none_or(|seen| now.abs_diff(seen) > LATE_MS) {
                 let text = "the yes was seen more than 10 seconds from now, and is not filed";
                 Some(Refusal::new(409, "late", text))
             } else if session_now.ended.is_some() {
@@ -401,6 +479,19 @@ impl Service {
         if refusal.is_some() {
             yeses.clear();
         }
+        // The same no again would change nothing. Beside a yes it does: in one answer the no wins.
+        if yeses.is_empty() {
+            let said = said(&store, &session_now, reached.as_deref());
+            acts.retain(|act| {
+                let Act::No { handle, about, purpose, recipient, .. } = act else { return true };
+                let earlier = already_said(&said, about, purpose, recipient.as_deref());
+                let Some(earlier) = earlier else { return true };
+                for one in handles.iter_mut().filter(|one| one["handle"] == handle.as_str()) {
+                    one["handle"] = earlier.body.handle.as_str().into();
+                }
+                false
+            });
+        }
         // A login and a signed number say who is on this line, whatever it answers. A
         // confirmation was for one request.
         let of_line = |proof: &&Proof| !matches!(proof, Proof::Confirmation { .. });
@@ -408,7 +499,7 @@ impl Service {
         let (reference, copied) = store.stop(now, &acts, |change| {
             let mut reference = None;
             for (word, about, handle, replaces) in yeses {
-                let days = new.days.unwrap_or(match about {
+                let days = rest.days.unwrap_or(match about {
                     About::Participant { .. } => LINE_DAYS,
                     About::Person { .. } => MAX_DAYS,
                 });
@@ -427,11 +518,11 @@ impl Service {
                         subject: String::new(),
                         since: None,
                         purpose: word.clone(),
-                        recipient: new.recipient.clone(),
+                        recipient: rest.recipient.map(ToOwned::to_owned),
                         answer: AnswerWord::Given,
-                        detail: Some(new.detail.unwrap_or(DetailWord::Full)),
+                        detail: Some(rest.detail.unwrap_or(DetailWord::Full)),
                         until: Some(change.now + days * DAY_MS),
-                        prompt: Some(new.prompt.clone()),
+                        prompt: rest.prompt.cloned(),
                         by: by.to_owned(),
                         evidence: evidence.clone(),
                         level: 0,
@@ -443,14 +534,19 @@ impl Service {
             }
             Ok(reference)
         })?;
-        if let Some(refusal) = refusal {
+        if let Some(mut refusal) = refusal {
+            if new.answers.values().any(|yes| !yes) {
+                refusal
+                    .detail
+                    .push_str(". Each no to a purpose that the rules name counts all the same");
+            }
             return Err(refusal);
         }
         let mut answer = json!({"records": handles, "second_copy": copied});
         if let Some(reference) = reference {
             answer["reference"] = Value::String(reference);
         }
-        if all && !acts.is_empty() {
+        if all && new.answers.values().any(|yes| !yes) {
             let word = if reached.is_some() { "person" } else { "conversation" };
             answer["reached"] = word.into();
         }
@@ -466,23 +562,29 @@ impl Service {
         let mut found = Vec::new();
         // In how many sessions a Call-ID is, whoever records them.
         let mut sessions: HashMap<String, u32> = HashMap::new();
+        let mut erased = Vec::new();
         while let Some(row) = rows.next()? {
             let (id, calls): (String, Option<Vec<u8>>) = (row.get(0)?, row.get(1)?);
-            // After an erasure nobody knows which call it was.
             let Some(calls) = calls else { continue };
-            let calls = crate::crypto::unseal(&store.keys.fields, "calls", &calls)?;
-            let calls: BTreeSet<String> = serde_json::from_slice(&calls)
-                .map_err(|error| crate::Error::new(crate::json_error::problem(&error)))?;
-            for call in &calls {
+            let calls = CallIds::open(&store.keys, &calls)?;
+            for call in &calls.plain {
                 *sessions.entry(call.clone()).or_default() += 1;
             }
-            if row.get::<_, Option<String>>(4)?.as_deref() == Some(recorder) {
-                found.push((id, calls, row.get::<_, u64>(2)?, row.get::<_, bool>(3)?));
+            // After an erasure nobody knows which call it was, only that another one is not.
+            if calls.is_erased() {
+                erased.push(calls);
+            } else if row
+                .get::<_, Option<String>>(4)?
+                .is_some_and(|name| name == recorder && !name.is_empty())
+            {
+                found.push((id, calls.plain, row.get::<_, u64>(2)?, row.get::<_, bool>(3)?));
             }
         }
         // A recorder knows a call by its Call-ID alone. If two sessions have the same one, what
         // it records would be the calls of both, on the yes of one.
-        let is_its_own = |call: &&String| sessions.get(*call) == Some(&1);
+        let is_its_own = |call: &&String| {
+            sessions.get(*call) == Some(&1) && !erased.iter().any(|one| one.has(&store.keys, call))
+        };
         let found = found.iter().map(|(session, calls, changed, deleted)| {
             json!({
                 "session": session,

@@ -157,6 +157,23 @@ fn placed(store: &Store, session: &str, purpose: &str, mut answer: Value) -> Out
     Ok(answer)
 }
 
+/// What is left of intervals outside of `others`. One without an end goes on until `now`.
+fn without(
+    intervals: Vec<(u64, Option<u64>)>,
+    others: &[(u64, u64)],
+    now: u64,
+) -> Vec<(u64, Option<u64>)> {
+    others.iter().fold(intervals, |left, &(from, until)| {
+        let cut = |(start, end): (u64, Option<u64>)| {
+            let first = if from > now { end } else { Some(end.map_or(from, |end| end.min(from))) };
+            let before = (start < from).then_some((start, first));
+            let after = (until < end.unwrap_or(now)).then(|| (start.max(until), end));
+            [before, after].into_iter().flatten()
+        };
+        left.into_iter().flat_map(cut).collect()
+    })
+}
+
 /// The numbers of the records that a yes rests on, each once.
 fn rests_on(yes: &Yes) -> Vec<u64> {
     let mut records: Vec<_> =
@@ -355,7 +372,9 @@ impl Service {
         }
         let records =
             store.records(&session, Some(&settings.rules.with_sources(&asked.purpose)))?;
-        if records.iter().any(|one| one.disputed) {
+        let is_disputed = session.parties.iter().any(|party| party.disputed)
+            || records.iter().any(|one| one.disputed);
+        if is_disputed {
             return Ok(answer("disputed", &[]));
         }
         // Every moment at which the answer can change.
@@ -380,10 +399,43 @@ impl Service {
                 _ => {}
             }
         }
-        let intervals: Vec<_> = intervals
+        // A recorder knows a call by its Call-ID alone, so while another conversation had the same
+        // one it can have taken both.
+        let intervals: Vec<_> = without(intervals, &store.shared_times(&session, now)?, now)
             .into_iter()
             .map(|(from, until)| json!({"from": to_text(from), "until": until.map(to_text)}))
             .collect();
         Ok(answer("ok", &intervals))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without;
+
+    #[test]
+    fn what_others_had_is_cut_out_of_each_interval() {
+        let now = 100;
+        for (intervals, others, left) in [
+            (vec![(10, None)], vec![], vec![(10, None)]),
+            // One that goes on, one that began before it, and one that fills it.
+            (vec![(10, None)], vec![(50, 200)], vec![(10, Some(50))]),
+            (vec![(10, None)], vec![(5, 50)], vec![(50, None)]),
+            (vec![(10, None)], vec![(10, 100)], vec![]),
+            // In the middle, twice, and at the ends.
+            (
+                vec![(10, None)],
+                vec![(20, 30), (40, 50)],
+                vec![(10, Some(20)), (30, Some(40)), (50, None)],
+            ),
+            (vec![(10, Some(60))], vec![(20, 30)], vec![(10, Some(20)), (30, Some(60))]),
+            (vec![(10, Some(60))], vec![(60, 90), (0, 10)], vec![(10, Some(60))]),
+            (vec![(10, Some(60))], vec![(0, 200)], vec![]),
+            // The clock was set back, and the other one is still to come.
+            (vec![(10, None)], vec![(150, 200)], vec![(10, None)]),
+            (vec![(10, Some(20)), (30, None)], vec![(15, 40)], vec![(10, Some(15)), (40, None)]),
+        ] {
+            assert_eq!(without(intervals.clone(), &others, now), left, "{intervals:?} {others:?}");
+        }
     }
 }

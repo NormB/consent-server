@@ -427,9 +427,9 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | Request | Right | What it does |
 |---|---|---|
 | `POST /v1/sessions` | `evidence` | A call begins: `parties`, `call_ids`, `recorder` |
-| `POST /v1/sessions/ID/parties` | `evidence` | Somebody joins. With `parties = "all"` the answer is no until they have agreed. With `"one"` it stays as it is. If the name or the number is refused, they are in the call all the same, and the text of the error says under which number |
+| `POST /v1/sessions/ID/parties` | `evidence` | Somebody joins. With `parties = "all"` the answer is no until they have agreed. With `"one"` it stays as it is. If the name or the number is refused, they are in the call all the same, and the text of the error says under which number. A call has at most 64 parties here, also those who have left: with one more, each answer is no |
 | `POST /v1/sessions/ID/parties/PLACE` | `evidence` | Something became known: `kind`, `taken_for`, `staff_login`, `child` |
-| `POST /v1/sessions/ID/evidence` | `evidence` | Somebody answered: `party`, `answers`, `by`, `at`, `prompt`, and if wanted `recipient`, `detail`, `scope`, `days`. A no counts also beside a yes that is refused. With `"scope": "all"` it reaches what a withdrawal on this line reaches, and `reached` says so |
+| `POST /v1/sessions/ID/evidence` | `evidence` | Somebody answered: `party`, `answers`, `by`, `at`, `prompt`, and if wanted `recipient`, `detail`, `scope`, `days`. A no needs neither `at` nor `prompt`, and counts whatever is wrong with them or with a yes beside it. Without a good `recipient` it is one to all. With `"scope": "all"` it reaches what a withdrawal on this line reaches, and `reached` says so |
 | `POST /v1/sessions/ID/signed-number` | `evidence` | The `identity` headers of the call as they came, with `party`, `from`, `to`, `request`, `at` |
 | `POST /v1/sessions/ID/confirmations` | `evidence` | Asks a contact of the person: `party`, `items`, `link`. The answer has the code to speak |
 | `GET /v1/sessions/ID/confirmations/ID` | `evidence` | Whether the contact has confirmed |
@@ -437,15 +437,15 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/replies` | `reply` | `channel`, `from` and `text` of an answer |
 | `POST /v1/decisions` | `ask` | May I? `purpose`, `session`, `used_by`, and if wanted `recipient`, `detail` |
 | `POST /v1/decisions/ID/renew`, `/end` | `ask` | The same question again; the act is over |
-| `POST /v1/sessions/ID/agreed` | `record` | The intervals in which the consent that the rule needs was there |
+| `POST /v1/sessions/ID/agreed` | `record` | The intervals in which the consent that the rule needs was there, without the time in which another call had the same Call-ID |
 | `GET /v1/recordings?recorder=NAME` | `record` | The calls that a gate is to look after |
-| `POST /v1/withdrawals` | `stop` | `session` and `party`, or `reference` and `call_date`, and then `delete` and `client` too if wanted; `purpose` for one use only |
+| `POST /v1/withdrawals` | `stop` | `session` and `party`, or `reference` and `call_date`, and then `delete` and `client` too if wanted; `purpose` for one use only, `recipient` for one recipient. After 64 for single recipients or for purposes that the rules do not name, the next one is for all |
 | `POST /v1/objections` | `stop` | Ends each [legitimate interest](#call-data-without-a-yes) in the data of a call, or of all calls of a person: `session` and `party`, or `reference`, `call_date` and `client` |
 | `GET /v1/objections/ID` | `audit` | Whose it is, and whether it was overruled |
 | `POST /v1/objections/ID/overrule` | `resolve` | The data is kept all the same: `by`, `reason`, and if wanted a `note` |
 | `POST /v1/sessions/ID/hold`, `/hold/end` | `resolve` | Nothing of this conversation is removed, or it can be again: `by`, `note`, and for a hold the `reason` |
 | `POST /v1/receipts` | `audit` | What is left of a yes after a deletion: `call_date`, and `reference` or `number` |
-| `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about`. While it is open, what is filed later does not count either |
+| `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about`. While it is open, each answer about this line or person is no, also if one party is enough and this one did not answer |
 | `GET /v1/disputes/ID` | `audit` | The calls in which the name was claimed, the records, and who relied on them |
 | `POST /v1/disputes/ID/close` | `resolve` | `by`, `reason`, `outcome` (`same-person` or `other-person`), `calls` |
 | `PUT /v1/people/ID`, `DELETE` | `contacts` | All `contacts` of a person, and `staff`; erases a person |
@@ -621,6 +621,8 @@ in the stop log, before the server says that it is done.
   stop log has, and begins a new epoch. A yes that was lost stays lost.
 - An erasure blanks what named the person in both files, and a deletion what was about the call. A
   copy that you keep of the stop log still has it.
+- An erasure also removes the Call-IDs of the person's calls. Codes over them, made with a secret key, stay
+  for a day after the end of each call, so that no recorder takes it for another one.
 - Three kinds of acts stay after a deletion, because an older copy needs them: the end of a hold, the
   closing of a dispute, and a dispute about all that a person said. They have random names of calls,
   and the last one the id of the person until an erasure. None has a contact or a number.

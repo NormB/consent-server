@@ -228,6 +228,11 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
     // When the last no ended that a newer yes took the place of.
     let mut last_no_ended = began;
     for (place, party) in parties.iter().enumerate() {
+        if party.disputed {
+            // Whatever is on file, and whoever else agreed.
+            reasons.push(Reason { code: Code::Disputed, party: Some(place) });
+            continue;
+        }
         if party.kind != PartyKind::Human {
             continue;
         }

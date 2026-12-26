@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! The database, the journal in it, and what a start compares.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::Path;
 
@@ -13,7 +14,9 @@ use crate::crypto::{
     mac, random, random_name, seal, unseal,
 };
 use crate::error::Refusal;
-use crate::model::{About, Act, AnswerWord, Body, DAY_MS, Found, Proof, Refused, from_word, word};
+use crate::model::{
+    About, Act, AnswerWord, Body, DAY_MS, Found, KindWord, Proof, Refused, from_word, word,
+};
 use crate::rules_file::{Keep, RulesFile};
 use crate::stop_log::{self, Line, Mark, StopLog};
 use crate::{Error, files, json_error};
@@ -182,6 +185,19 @@ const FORMAT_3: &str = "
 const SESSION_OPEN: &str =
     "CREATE INDEX IF NOT EXISTS session_open ON session (began) WHERE ended IS NULL";
 
+/// For [`SESSIONS_BESIDE`], and no part of a format either.
+const SESSION_BEGAN: &str = "CREATE INDEX IF NOT EXISTS session_began ON session (began)";
+
+/// The conversations that began in a time, but for one and for those that were over at another
+/// time, with what a recorder knows them by.
+const SESSIONS_BESIDE: &str = "SELECT calls, began, ended FROM session INDEXED BY session_began
+    WHERE began BETWEEN ?1 AND ?2 AND id != ?3 AND (ended IS NULL OR ended > ?4)
+        AND calls IS NOT NULL";
+
+/// The most parties of one conversation. One more is there without being known, and then every
+/// answer is no.
+pub(crate) const MAX_PARTIES: usize = 64;
+
 /// The calls that go on and began after a time. A recorder asks for them twice a second, so this
 /// reads no other ones.
 pub(crate) const OPEN_SESSIONS: &str = "SELECT id, calls, changed, deleted, recorder FROM session
@@ -330,9 +346,11 @@ pub(crate) struct Filed {
 
 pub(crate) struct Party {
     pub(crate) place: usize,
-    pub(crate) kind: crate::model::KindWord,
+    pub(crate) kind: KindWord,
     pub(crate) joined: u64,
     pub(crate) child: bool,
+    /// There is an open dispute about this line or its person, whatever is on file for them.
+    pub(crate) disputed: bool,
     pub(crate) person: Option<String>,
     pub(crate) number: Option<String>,
     pub(crate) link: Vec<Proof>,
@@ -547,6 +565,7 @@ impl Store {
         let mut db = connect(&data.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         upgrade(&mut db)?;
         db.execute(SESSION_OPEN, [])?;
+        db.execute(SESSION_BEGAN, [])?;
         let head = read_head(&db)?;
         let (stop_log, found) = StopLog::open(stop_log, &keys.stops)?;
         let mut store = Self {
@@ -912,6 +931,48 @@ impl Store {
         Ok(self.db.prepare_cached(sql)?.query_row([person], |row| row.get(0))?)
     }
 
+    /// The purposes to which there is a record that a stop of this conversation or person can
+    /// reach. This needs the text of none.
+    pub(crate) fn purposes_of(
+        &self,
+        session: &str,
+        person: Option<&str>,
+    ) -> Result<Vec<String>, Error> {
+        let sql = "SELECT DISTINCT purpose FROM record WHERE session = ?1 OR person = ?2
+            OR session IN (SELECT session FROM party WHERE person = ?2)";
+        let mut statement = self.db.prepare_cached(sql)?;
+        let found = statement.query_map([Some(session), person], |row| row.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    /// When other conversations had a Call-ID of this one, as far as that is still stored. Each
+    /// counts for a day at most, because no recorder looks after it any longer.
+    pub(crate) fn shared_times(
+        &self,
+        session: &Session,
+        now: u64,
+    ) -> Result<Vec<(u64, u64)>, Refusal> {
+        let sql = "SELECT calls FROM session WHERE id = ?1";
+        let own = self.db.query_row(sql, [&session.id], |row| row.get::<_, Option<Vec<u8>>>(0))?;
+        let Some(own) = own else { return Ok(Vec::new()) };
+        let own = CallIds::open(&self.keys, &own)?;
+        let mut statement = self.db.prepare_cached(SESSIONS_BESIDE)?;
+        let began = session.began;
+        let until = session.ended.unwrap_or(now).min(began.saturating_add(DAY_MS));
+        let from = began.saturating_sub(DAY_MS);
+        let mut rows = statement.query(params![from, until, session.id, began])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let calls = CallIds::open(&self.keys, &row.get::<_, Vec<u8>>(0)?)?;
+            if own.has_one_of(&self.keys, &calls) {
+                let (began, ended): (u64, Option<u64>) = (row.get(1)?, row.get(2)?);
+                let last = began.saturating_add(DAY_MS);
+                found.push((began, ended.map_or(last, |ended| ended.min(last))));
+            }
+        }
+        Ok(found)
+    }
+
     /// Whether somebody of a conversation objected, and no member of staff overruled it.
     pub(crate) fn has_objection(&self, session: &str) -> Result<bool, Refusal> {
         let sql = "SELECT EXISTS (SELECT 1 FROM objection WHERE overruled IS NULL
@@ -980,15 +1041,67 @@ pub struct Verified {
     pub signed: u64,
 }
 
+/// The Call-IDs of a conversation. After an erasure there are only codes over them, with which it
+/// can still be seen that another conversation has the same one.
+#[derive(Debug, Default)]
+pub(crate) struct CallIds {
+    pub(crate) plain: BTreeSet<String>,
+    codes: BTreeSet<String>,
+}
+
+/// Before a code. No Call-ID has it.
+const CODE: char = '\0';
+
+impl CallIds {
+    pub(crate) fn open(keys: &StoreKeys, sealed: &[u8]) -> Result<Self, Error> {
+        let all = unseal(&keys.fields, "calls", sealed)?;
+        let all: BTreeSet<String> = serde_json::from_slice(&all)
+            .map_err(|error| Error::new(json_error::problem(&error)))?;
+        let (codes, plain) = all.into_iter().partition(|one| one.starts_with(CODE));
+        Ok(Self { plain, codes })
+    }
+
+    fn code(keys: &StoreKeys, id: &str) -> String {
+        format!("{CODE}{}", base64url(&keys.search("call-id", &[id])))
+    }
+
+    /// Whether this is all that is left of them.
+    pub(crate) fn is_erased(&self) -> bool {
+        !self.codes.is_empty()
+    }
+
+    /// Whether `id` is one of them.
+    pub(crate) fn has(&self, keys: &StoreKeys, id: &str) -> bool {
+        self.plain.contains(id) || (self.is_erased() && self.codes.contains(&Self::code(keys, id)))
+    }
+
+    fn has_one_of(&self, keys: &StoreKeys, other: &Self) -> bool {
+        !self.codes.is_disjoint(&other.codes)
+            || self.plain.iter().any(|id| other.has(keys, id))
+            || other.plain.iter().any(|id| self.has(keys, id))
+    }
+
+    /// Only the codes, sealed.
+    fn erased(keys: &StoreKeys, sealed: &[u8]) -> Result<Vec<u8>, Error> {
+        let Self { plain, mut codes } = Self::open(keys, sealed)?;
+        codes.extend(plain.iter().map(|id| Self::code(keys, id)));
+        seal(&keys.fields, "calls", json!(codes).to_string().as_bytes())
+    }
+}
+
 /// Whether the dispute `x` is about the record `r`, whenever that was filed: about what is
-/// there for its person, in all calls or in its own, about what its line agreed to, and about what
-/// lines agreed to that were taken for its person.
+/// there for its person, in all calls or in its own, about what its line agreed to, about what
+/// lines agreed to that were taken for its person, and about what was filed in its call for the
+/// person whom its line is taken for.
 const IS_ABOUT: &str = "(
     (r.person = x.person AND (x.session IS NULL OR x.session IN (r.session, r.origin)))
     OR (r.person IS NULL AND r.session = x.session AND r.party = x.party)
-    OR (r.person IS NULL AND x.session IS NULL AND EXISTS (
+    OR (r.person IS NULL AND (x.session IS NULL OR x.session = r.session) AND EXISTS (
         SELECT 1 FROM party p
         WHERE p.session = r.session AND p.place = r.party AND p.person = x.person))
+    OR (r.person IS NOT NULL AND x.person IS NULL AND x.session IN (r.session, r.origin)
+        AND EXISTS (SELECT 1 FROM party p
+            WHERE p.session = x.session AND p.place = x.party AND p.person = r.person))
 )";
 
 /// The code over whom a record is about, and from when on it counts for all conversations.
@@ -1070,8 +1183,12 @@ fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal>
     let Some((began, ended, deleted, aged, removed)) = found.optional()? else {
         return Err(Refusal::new(404, "unknown-session", "there is no such session"));
     };
-    let sql = "SELECT place, kind, joined, child, person, number, link, test FROM party
-        WHERE session = ?1 ORDER BY place";
+    let sql = "SELECT place, kind, joined, child, person, number, link, test,
+            EXISTS (SELECT 1 FROM dispute x INDEXED BY dispute_open WHERE x.closed IS NULL
+                AND ((x.session = party.session AND x.party = party.place)
+                    OR (x.person = party.person
+                        AND (x.session IS NULL OR x.session = party.session))))
+        FROM party WHERE session = ?1 ORDER BY place";
     let mut statement = db.prepare_cached(sql)?;
     let mut rows = statement.query([id])?;
     let mut parties = Vec::new();
@@ -1083,11 +1200,14 @@ fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal>
             link.clear();
         }
         keep_good(db, &mut link, is_test)?;
+        let (place, kind) = (row.get(0)?, from_word(&row.get::<_, String>(1)?)?);
         parties.push(Party {
-            place: row.get(0)?,
-            kind: from_word(&row.get::<_, String>(1)?)?,
+            place,
+            // Whoever comes after this one is not counted, so it stands for all of them.
+            kind: if place < MAX_PARTIES { kind } else { KindWord::Unknown },
             joined: row.get(2)?,
             child: row.get(3)?,
+            disputed: row.get(8)?,
             person: row.get(4)?,
             number: row.get(5)?,
             link,
@@ -1112,7 +1232,8 @@ fn records(
             EXISTS (
                 SELECT 1 FROM disputed d JOIN dispute x ON x.id = d.dispute
                 WHERE d.record = r.seq AND x.closed IS NULL
-            ) OR EXISTS (SELECT 1 FROM dispute x WHERE x.closed IS NULL AND {IS_ABOUT}), r.since
+            ) OR EXISTS (SELECT 1 FROM dispute x INDEXED BY dispute_open
+                WHERE x.closed IS NULL AND {IS_ABOUT}), r.since
         FROM record r JOIN event e USING (seq)
         WHERE NOT r.void AND (?2 IS NULL OR r.purpose IN (SELECT value FROM json_each(?2)))
             AND ((r.session = ?1 AND r.person IS NULL)
@@ -1489,10 +1610,13 @@ impl Change<'_> {
         outcome: Found,
         calls: &[String],
     ) -> Result<(), Refusal> {
-        let sql = "SELECT person, session FROM dispute WHERE id = ?1 AND closed IS NULL";
-        let found: Option<(Option<String>, Option<String>)> =
-            self.db.query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
-        let Some((person, session)) = found else { return Ok(()) };
+        // Without a person whom it reached, it is about whomever its line is taken for.
+        let sql = "SELECT person, session, coalesce(person, (SELECT p.person FROM party p
+                WHERE p.session = x.session AND p.place = x.party))
+            FROM dispute x WHERE id = ?1 AND closed IS NULL";
+        let found = self.db.query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+        let found: Option<(Option<String>, Option<String>, Option<String>)> = found.optional()?;
+        let Some((person, session, whom)) = found else { return Ok(()) };
         self.db.execute("UPDATE dispute SET closed = ?2 WHERE id = ?1", params![id, time])?;
         for call in calls {
             // What somebody else agreed to in this name never counts again, and the call is no
@@ -1501,10 +1625,10 @@ impl Change<'_> {
                 AND (session = ?2 OR origin = ?2) AND handle IN
                 (SELECT handle FROM record JOIN event USING (seq)
                     WHERE body ->> '$.record.answer' = 'given')";
-            self.db.execute(sql, params![person, call])?;
+            self.db.execute(sql, params![whom, call])?;
             let sql = "UPDATE party SET person = NULL, link = '[]'
                 WHERE session = ?2 AND person = ?1";
-            self.db.execute(sql, params![person, call])?;
+            self.db.execute(sql, params![whom, call])?;
             self.touch(Some(call), None)?;
         }
         self.event("dispute-closed", &json!({"dispute": id, "outcome": outcome}))?;
@@ -1521,9 +1645,8 @@ impl Change<'_> {
             self.db.execute(sql, [person])?;
         }
         self.touch(None, Some(person))?;
+        self.erase_calls(person)?;
         for sql in [
-            "UPDATE session SET calls = NULL
-                WHERE id IN (SELECT session FROM party WHERE person = ?1)",
             "DELETE FROM basis WHERE record IN (SELECT seq FROM record WHERE person = ?1)",
             "DELETE FROM disputed WHERE record IN (SELECT seq FROM record WHERE person = ?1)",
             "DELETE FROM record WHERE person = ?1",
@@ -1539,6 +1662,35 @@ impl Change<'_> {
             self.db.execute(sql, [person])?;
         }
         self.event("erased", &json!({}))?;
+        Ok(())
+    }
+
+    /// Removes the Call-IDs of the conversations of a person. For a day after the end there are
+    /// codes over them, so that no recorder takes one of these calls for another one. The empty
+    /// name of a recorder marks them.
+    fn erase_calls(&self, person: &str) -> Result<(), Refusal> {
+        let sql = "SELECT id, calls FROM session WHERE calls IS NOT NULL
+            AND id IN (SELECT session FROM party WHERE person = ?1)";
+        let calls: Vec<(String, Vec<u8>)> = {
+            let mut statement = self.db.prepare(sql)?;
+            let rows = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for (id, sealed) in calls {
+            // What cannot be read has no code, and goes all the same.
+            let codes = CallIds::erased(self.keys, &sealed).ok();
+            let mark = codes.is_some().then_some("");
+            let sql = "UPDATE session SET calls = ?2, recorder = ?3 WHERE id = ?1";
+            self.db.execute(sql, params![id, codes, mark])?;
+        }
+        self.end_codes()
+    }
+
+    /// Removes the codes over Call-IDs that nobody needs any more.
+    fn end_codes(&self) -> Result<(), Refusal> {
+        let sql = "UPDATE session SET calls = NULL, recorder = NULL
+            WHERE recorder = '' AND coalesce(ended, began) < ?1";
+        self.db.execute(sql, [self.now.saturating_sub(DAY_MS)])?;
         Ok(())
     }
 
@@ -1637,6 +1789,12 @@ mod tests {
         let found = statement.query_map([0], |row| row.get::<_, String>(3)).expect("a plan");
         let found: Vec<_> = found.collect::<Result<_, _>>().expect("a plan");
         assert_eq!(found, ["SEARCH session USING INDEX session_open (began>?)"]);
+        drop(statement);
+        let plan = format!("EXPLAIN QUERY PLAN {SESSIONS_BESIDE}");
+        let mut statement = store.db().prepare(&plan).expect("a plan");
+        let found = statement.query_map(params![0, 0, "", 0], |row| row.get::<_, String>(3));
+        let found: Vec<_> = found.expect("a plan").collect::<Result<_, _>>().expect("a plan");
+        assert_eq!(found, ["SEARCH session USING INDEX session_began (began>? AND began<?)"]);
         drop(statement);
         drop(store);
         std::fs::remove_dir_all(&place).expect("removed");

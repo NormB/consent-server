@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! Withdrawals, disputes, and who relied on a record.
 
+use consent::Purpose;
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,13 +12,16 @@ use crate::clock::{day, day_from_text, to_text};
 use crate::crypto::{base64url, random_name};
 use crate::error::Refusal;
 use crate::model::{About, Act, AnswerWord, Found, Proof};
-use crate::store::{Session, Store, handles_of, is_yes};
+use crate::store::{Filed, Session, Store, handles_of, is_yes};
 
 /// How many wrong references one client of a caller can send in a minute, and all of
 /// them together. The second one keeps guessing slow, and a page with many visitors has to
 /// name them, so that one of them cannot use up the first for all.
 const WRONG_PER_CLIENT: u32 = 10;
 const WRONG_PER_CALLER: u32 = 30;
+/// After so many withdrawals of single things, each for one recipient or for a purpose that the
+/// rules do not name, the next one is one of everything. Each later question reads all of them.
+const MAX_NARROW: usize = 64;
 /// The most entries of the journal in one answer.
 const MAX_ENTRIES: u64 = 1000;
 
@@ -96,6 +100,43 @@ pub(super) fn reached<'a>(
     Ok(is_reached.then_some(person))
 }
 
+/// What was said since the last yes that a stop on a line of this conversation can reach. It is
+/// nothing if a record cannot be read, or if the stop log may lack something: then the stop is
+/// filed again.
+pub(super) fn said(store: &Store, session: &Session, person: Option<&str>) -> Vec<Filed> {
+    if store.closed.is_some() {
+        return Vec::new();
+    }
+    let read = || {
+        let mut records = store.records(session, None)?;
+        let yeses = records.iter().filter(|one| is_yes(one.body.answer)).map(|one| one.seq);
+        let last = yeses.max().unwrap_or_default();
+        // A no for all calls of a person also reaches what lines agreed to in the other ones.
+        let last = last.max(person.map_or(Ok(0), |person| store.last_yes_of(person))?);
+        records.retain(|one| one.seq > last);
+        Ok::<_, crate::Error>(records)
+    };
+    read().unwrap_or_else(|error| {
+        eprintln!("consent-server: {error}. The stop is filed all the same");
+        Vec::new()
+    })
+}
+
+/// The no in `said` that says all that this one would.
+pub(super) fn already_said<'a>(
+    said: &'a [Filed],
+    about: &About,
+    purpose: &str,
+    recipient: Option<&str>,
+) -> Option<&'a Filed> {
+    said.iter().find(|one| {
+        one.about == *about
+            && one.body.purpose == purpose
+            && (one.body.recipient.is_none() || one.body.recipient.as_deref() == recipient)
+            && (about.session().is_some() || one.since == Some(0))
+    })
+}
+
 /// One yes, for whoever has to chase what came of it.
 fn decision(row: &Row<'_>) -> rusqlite::Result<Value> {
     let time = |time: Option<u64>| time.map(to_text);
@@ -170,33 +211,32 @@ impl Service {
             let session = (!whole).then(|| session.id.clone());
             whom.push(About::Person { person: person.clone(), session });
         }
-        let records = store.records(&session, None)?;
-        // The same again would change nothing, and each later question has to read it. Any yes
-        // since then makes it a new one, and so does a stop log that may lack the first one.
-        let may_lack = store.closed.is_some();
-        let last_yes = records.iter().filter(|one| is_yes(one.body.answer)).map(|one| one.seq);
-        let last_yes = last_yes.max().unwrap_or_default();
-        // A no for all calls of a person also reaches what lines agreed to in the other ones.
-        let last_yes = match &person {
-            Some(person) => last_yes.max(store.last_yes_of(person)?),
-            None => last_yes,
-        };
-        let is_stopped = |about: &About, purpose: &str| {
-            records.iter().filter(|one| !may_lack && one.seq > last_yes).any(|one| {
-                one.about == *about
-                    && one.body.purpose == purpose
-                    && (one.body.recipient.is_none() || one.body.recipient == new.recipient)
-                    && (about.session().is_some() || one.since == Some(0))
-            })
-        };
-        let purposes = if let Some(one) = &new.purpose {
-            vec![purpose(one)?.to_string()]
+        // The same again would change nothing, and each later question has to read it.
+        let said = said(&store, &session, person.as_deref());
+        let settings = self.settings();
+        let rules = &settings.rules.rules;
+        let one = new.purpose.as_deref().map(purpose).transpose()?;
+        // Whoever has said a no to many single things says it to all of them with the next one.
+        let is_narrow =
+            |to: Option<&str>, purpose: &Purpose| to.is_some() || rules.get(purpose).is_none();
+        let narrow = said.iter().filter(|no| {
+            no.about == whom[0]
+                && no
+                    .body
+                    .purpose
+                    .parse()
+                    .is_ok_and(|purpose| is_narrow(no.body.recipient.as_deref(), &purpose))
+        });
+        let is_one_more = one.as_ref().is_none_or(|one| is_narrow(new.recipient.as_deref(), one));
+        let is_all = is_one_more && narrow.count() >= MAX_NARROW;
+        let recipient = new.recipient.as_deref().filter(|_| !is_all);
+        let purposes = if let Some(one) = one.filter(|_| !is_all) {
+            vec![one.to_string()]
         } else {
-            let settings = self.settings();
-            let mut all: Vec<_> =
-                settings.rules.rules.iter().map(|(purpose, _)| purpose.to_string()).collect();
-            // Also those that the rules named once.
-            all.extend(records.iter().map(|one| one.body.purpose.clone()));
+            let mut all: Vec<_> = rules.iter().map(|(purpose, _)| purpose.to_string()).collect();
+            // Also those that the rules named once. A list that cannot be read keeps nobody from
+            // the rest.
+            all.extend(store.purposes_of(&session.id, person.as_deref()).unwrap_or_default());
             all.sort_unstable();
             all.dedup();
             all
@@ -204,13 +244,14 @@ impl Service {
         let answer_id = random_name("ans_")?;
         let mut acts = Vec::new();
         for purpose in purposes {
-            for about in whom.iter().filter(|about| !is_stopped(about, &purpose)) {
+            let is_new = |about: &&About| already_said(&said, about, &purpose, recipient).is_none();
+            for about in whom.iter().filter(is_new) {
                 acts.push(Act::No {
                     handle: random_name("rec_")?,
                     time: store.act_time(now),
                     about: about.clone(),
                     purpose: purpose.clone(),
-                    recipient: new.recipient.clone(),
+                    recipient: recipient.map(ToOwned::to_owned),
                     answer: AnswerWord::Withdrawn,
                     prompt: None,
                     by: if whole { "line" } else { "reference" }.to_owned(),
@@ -218,7 +259,7 @@ impl Service {
                 });
             }
         }
-        if new.delete && (may_lack || !session.deleted) {
+        if new.delete && (store.closed.is_some() || !session.deleted) {
             acts.push(Act::Delete { session: session.id.clone(), blanks: Vec::new() });
         }
         let copied = if acts.is_empty() {

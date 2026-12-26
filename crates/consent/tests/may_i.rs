@@ -518,6 +518,26 @@ fn where_one_is_enough_a_no_of_another_still_counts() {
 }
 
 #[test]
+fn a_disputed_party_without_a_record_is_a_no_for_every_purpose() {
+    let one = rules_with(|rule| rule.parties = Parties::One);
+    let records = [line(1, 0, "record", given()), of_john(2, "share", given(), CONFIRMED)];
+    for kind in [PartyKind::Human, PartyKind::Machine] {
+        let mut disputed = Party::new(kind, Time::from_unix(NOW - 60));
+        let parties = |other: &Party| call(vec![as_john(CONFIRMED), other.clone()]);
+        for name in ["record", "share"] {
+            assert!(ask(&one, name, &parties(&disputed), &records).is_yes());
+        }
+        disputed.disputed = true;
+        for name in ["record", "share"] {
+            for rules in [&one, &rules()] {
+                let decision = ask(rules, name, &parties(&disputed), &records);
+                assert_eq!(codes(&decision), [Code::Disputed]);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_reasons_are_in_the_order_of_the_checks() {
     let ended = Answer::Given {
         detail: Detail::Full,
