@@ -1,0 +1,5 @@
+/target
+# What libFuzzer adds while it runs. The seeds are in seeds/.
+/corpus
+# Inputs that crash a target. Do not commit one: write a test from it.
+/artifacts

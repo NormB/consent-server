@@ -46,6 +46,7 @@ check "tests of the runner of the pages' commands" python3 -I scripts/test_try_i
 check "tests of the release script" python3 -I scripts/test_release.py --quiet
 check "tests of the proof after a merge and the gate of a release" python3 -I scripts/test_proven_tree.py --quiet
 check "tests of the changelog check" python3 -I scripts/test_changelog.py --quiet
+check "tests of the report of a red night" python3 -I scripts/test_night_issue.py --quiet
 check "form of the changelog" python3 -I scripts/check_changelog.py
 check "tests of the list of standards" python3 -I scripts/test_standards.py --quiet
 check "the list of standards and README.md" python3 -I scripts/standards.py check

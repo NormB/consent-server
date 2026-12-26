@@ -29,6 +29,9 @@ use crate::stir::{Checker, Stir};
 use crate::store::{Session, Store, Verified};
 use crate::tokens::{Caller, Tokens};
 
+#[cfg(fuzzing)]
+pub(crate) use confirm::fuzz as read_confirmation;
+
 pub(crate) type Outcome = Result<Value, Refusal>;
 
 /// The rules and the tokens that are in force.

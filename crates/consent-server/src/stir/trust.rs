@@ -67,7 +67,7 @@ pub(crate) struct Trust {
 }
 
 impl Trust {
-    #[cfg(test)]
+    #[cfg(any(test, fuzzing))]
     pub(super) fn for_test(authorities: Vec<Vec<u8>>) -> Self {
         let (revoked, administrator) = (BTreeSet::new(), Vec::new());
         Self { authorities, revoked, until: u64::MAX, sequence: 1, administrator }
@@ -232,6 +232,16 @@ fn directory_name(names: &[u8]) -> Option<String> {
         names = rest;
     }
     None
+}
+
+/// Reads a text as each of the two lists, signed by `signer`, and as a list of names.
+#[cfg(fuzzing)]
+pub(super) fn read_any(text: &[u8], signer: &X509Certificate<'_>) {
+    if let Ok(text) = std::str::from_utf8(text) {
+        let _ = read_list(text, signer);
+        let _ = read_revoked(text, signer);
+    }
+    let _ = directory_name(text);
 }
 
 /// Says what the lists in a directory are, for an operator who has just fetched them.

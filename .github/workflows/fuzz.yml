@@ -1,0 +1,78 @@
+name: Fuzz
+
+# The targets in fuzz/, built and run by ClusterFuzzLite in its own image
+# (.clusterfuzzlite/): five minutes on a pull request that changes what they
+# read, an hour each night on main, all targets sharing the time, and by hand.
+# A red night opens an issue, and the next green one closes it.
+#
+# There is no other storage, so the inputs that were found, and one that
+# crashes a target, are artifacts of the run.
+on:
+  pull_request:
+    paths:
+      - 'crates/consent-server/src/crypto.rs'
+      - 'crates/consent-server/src/files.rs'
+      - 'crates/consent-server/src/fuzzing.rs'
+      - 'crates/consent-server/src/service/confirm.rs'
+      - 'crates/consent-server/src/stir.rs'
+      - 'crates/consent-server/src/stir/**'
+      - 'crates/consent-server/src/stop_log.rs'
+      - 'crates/consent-client/src/gate/ng.rs'
+      - 'crates/consent-client/src/gate/pcap.rs'
+      - 'fuzz/**'
+      - '.clusterfuzzlite/**'
+      - '.github/workflows/fuzz.yml'
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      # Every target is kept, so the build does not look for a coverage report
+      # among all artifacts of the repository: no run here makes one.
+      - name: Build the targets
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: rust
+          sanitizer: address
+          keep-unaffected-fuzz-targets: true
+      - name: Run the targets
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          mode: ${{ github.event_name == 'pull_request' && 'code-change' || 'batch' }}
+          fuzz-seconds: ${{ github.event_name == 'pull_request' && 300 || 3600 }}
+          sanitizer: address
+          parallel-fuzzing: ${{ github.event_name != 'pull_request' }}
+
+  night:
+    name: issue for a red night
+    needs: fuzz
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # It opens the issue, comments on it and closes it.
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.fuzz.result }}
+        run: python3 -I scripts/night_issue.py Fuzz "$RESULT"
