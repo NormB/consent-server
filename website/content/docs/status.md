@@ -14,9 +14,9 @@ nobody outside the project has used it, and no independent audit has been made.
 
 | Crate | On crates.io |
 |---|---|
-| consent-server | [0.2.1](https://crates.io/crates/consent-server/0.2.1) |
-| consent-client | [0.2.1](https://crates.io/crates/consent-client/0.2.1) |
-| consent | [0.2.0](https://crates.io/crates/consent/0.2.0) |
+| consent-server | [0.3.0](https://crates.io/crates/consent-server/0.3.0) |
+| consent-client | [0.3.0](https://crates.io/crates/consent-client/0.3.0) |
+| consent | [0.3.0](https://crates.io/crates/consent/0.3.0) |
 
 ```bash
 cargo install --locked consent-server consent-client
@@ -26,13 +26,14 @@ It needs Linux or another Unix, Rust 1.89 or later and a C compiler. Every file 
 by a workflow of the repository, and
 [can be checked](https://github.com/NormB/consent-server/blob/main/RELEASING.md#checking-a-release).
 
-A database of 0.1 gets the new format at the first start of 0.2: make a backup before.
+A database of 0.1 or 0.2 gets the new format at the first start of 0.3, and the deletions that were asked for
+earlier begin then. Back up the data and the stop log before.
 
 ## Built
 
 | Part | What works |
 |---|---|
-| [`consent-server`](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md) | The server: HTTPS with post-quantum key exchange, one SQLite file, records signed with ML-DSA, a code through a known contact, withdrawal, a reference for callers without a name, dispute, the list of who relied on a yes, and a stop log against restored backups |
+| [`consent-server`](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md) | The server: HTTPS with post-quantum key exchange, one SQLite file, records signed with ML-DSA, a code through a known contact, withdrawal, a reference for callers without a name, dispute, the list of who relied on a yes, an end of stored data by age, deletion with a receipt, holds, what is kept of a call without a yes, and a stop log against restored backups |
 | [`consent-client`](https://github.com/NormB/consent-server/blob/main/crates/consent-client/README.md) | A command and a library that ask, and that let a yes end in time. A gate that lets the media relay rtpengine record only while there is a yes |
 | [`consent`](https://github.com/NormB/consent-server/blob/main/crates/consent/README.md) | The model and the decision, without network, files or clock |
 
