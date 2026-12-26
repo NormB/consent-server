@@ -480,6 +480,10 @@ pub(crate) enum Act {
         /// The numbers of the acts about it, which are blank now.
         #[serde(default)]
         blanks: Vec<u64>,
+        /// Nothing kept the data, and it is gone. Before 0.3.2 only the numbers showed that, if
+        /// there were any.
+        #[serde(default)]
+        gone: bool,
     },
     /// Nothing about this conversation is removed, for this reason.
     Hold {

@@ -260,7 +260,8 @@ impl Service {
             }
         }
         if new.delete && (store.closed.is_some() || !session.deleted) {
-            acts.push(Act::Delete { session: session.id.clone(), blanks: Vec::new() });
+            let session = session.id.clone();
+            acts.push(Act::Delete { session, blanks: Vec::new(), gone: false });
         }
         let copied = if acts.is_empty() {
             store.copy_stops()

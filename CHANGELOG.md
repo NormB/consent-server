@@ -20,7 +20,7 @@ where to read more.
   - Effect: `parties` is named beside the first sentence, with both of its values.
   - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
 
-## [consent-server 0.3.2] - 2026-12-25
+## [consent-server 0.3.2] - 2026-12-26
 
 ### Security
 
@@ -47,12 +47,17 @@ where to read more.
 - **`consent-server`: a stop counts also if another record is damaged.**
   - Was: One record that did not fit its signature made a withdrawal fail with 500, also for another purpose.
   - Effect: The stop is filed. A yes that rests on such a record still gives an error.
+- **`consent-server`: a deletion holds after a restore, also when a dispute followed it.**
+  - Was: Since 0.3.0, that dispute kept the data in the old copy, if the call still ran at the backup. The answer stayed `deleted`.
+  - Effect: The data is removed at the start. The same holds for calls that `record_days` had removed.
+  - Do: If you restored a backup with 0.3.0 or 0.3.1, close open disputes. Then the data goes.
+  - Limit: In a restored copy, a dispute no longer keeps an old call that only a hold had kept, once the hold ends.
 - **`consent-server`: noes that change nothing add nothing to the database.**
   - Was: Each repeated no, and each withdrawal for another recipient or an unknown purpose, added entries.
   - Effect: A repeated no names the entry that is there. After 64 withdrawals of single things, the next one withdraws everything.
   - Do: Let your web page pass on only purposes and recipients that you have.
 
-## [consent 0.3.2] - 2026-12-25
+## [consent 0.3.2] - 2026-12-26
 
 ### Security
 
