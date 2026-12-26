@@ -176,6 +176,11 @@ impl Service {
         let may_lack = store.closed.is_some();
         let last_yes = records.iter().filter(|one| is_yes(one.body.answer)).map(|one| one.seq);
         let last_yes = last_yes.max().unwrap_or_default();
+        // A no for all calls of a person also reaches what lines agreed to in the other ones.
+        let last_yes = match &person {
+            Some(person) => last_yes.max(store.last_yes_of(person)?),
+            None => last_yes,
+        };
         let is_stopped = |about: &About, purpose: &str| {
             records.iter().filter(|one| !may_lack && one.seq > last_yes).any(|one| {
                 one.about == *about

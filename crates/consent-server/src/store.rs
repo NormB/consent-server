@@ -177,6 +177,16 @@ const FORMAT_3: &str = "
         WHERE coalesce(body ->> '$.decision', body ->> '$.dispute') IS NOT NULL;
 ";
 
+/// For [`OPEN_SESSIONS`]. It is no part of a format: an earlier version of this program can go on
+/// with a database that has it.
+const SESSION_OPEN: &str =
+    "CREATE INDEX IF NOT EXISTS session_open ON session (began) WHERE ended IS NULL";
+
+/// The calls that go on and began after a time. A recorder asks for them twice a second, so this
+/// reads no other ones.
+pub(crate) const OPEN_SESSIONS: &str = "SELECT id, calls, changed, deleted, recorder FROM session
+    WHERE ended IS NULL AND began > ?1 ORDER BY began";
+
 /// Where the journal is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Head {
@@ -536,6 +546,7 @@ impl Store {
 
         let mut db = connect(&data.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         upgrade(&mut db)?;
+        db.execute(SESSION_OPEN, [])?;
         let head = read_head(&db)?;
         let (stop_log, found) = StopLog::open(stop_log, &keys.stops)?;
         let mut store = Self {
@@ -887,6 +898,18 @@ impl Store {
         purposes: Option<&[&str]>,
     ) -> Result<Vec<Filed>, Error> {
         records(&self.db, self.signer.public(), session, purposes, self.is_test)
+    }
+
+    /// The number of the last yes that a no for all calls of a person can reach: one of theirs, or
+    /// one of a line that is taken for them. 0 if there is none.
+    pub(crate) fn last_yes_of(&self, person: &str) -> Result<u64, Error> {
+        let sql = "SELECT coalesce(max(seq), 0) FROM (
+                SELECT seq FROM record WHERE person = ?1
+                UNION ALL SELECT r.seq FROM party p JOIN record r
+                    ON r.session = p.session AND r.party = p.place AND r.person IS NULL
+                    WHERE p.person = ?1
+            ) JOIN event USING (seq) WHERE coalesce(body ->> '$.record.answer', 'given') = 'given'";
+        Ok(self.db.prepare_cached(sql)?.query_row([person], |row| row.get(0))?)
     }
 
     /// Whether somebody of a conversation objected, and no member of staff overruled it.
@@ -1600,6 +1623,24 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recorder_that_asks_reads_no_call_that_is_over() {
+        let place = std::env::temp_dir().join(format!("consent-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let store = Store::open(&data, &stops, false).expect("a store");
+        let plan = format!("EXPLAIN QUERY PLAN {OPEN_SESSIONS}");
+        let mut statement = store.db().prepare(&plan).expect("a plan");
+        let found = statement.query_map([0], |row| row.get::<_, String>(3)).expect("a plan");
+        let found: Vec<_> = found.collect::<Result<_, _>>().expect("a plan");
+        assert_eq!(found, ["SEARCH session USING INDEX session_open (began>?)"]);
+        drop(statement);
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
 
     #[test]
     fn a_stop_is_in_the_stop_log_or_the_answer_says_that_it_is_not() {

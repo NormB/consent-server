@@ -662,8 +662,7 @@ fn a_report_that_is_refused_closes_nothing() {
     let server = Server::start("refused-report");
     server.put("somebody", &json!([]));
     let call = server.call_of(&json!([{"kind": "human"}, {"kind": "unknown"}]));
-    let stops = server.files.place.join("stop-log").join("stops.log");
-    let before = std::fs::read(&stops).expect("the stop log");
+    let mut joined = acts(&server).0;
     let wrong = [
         json!({"kind": "human", "number": "anonymous"}),
         json!({"kind": "human", "number": "12025550123"}),
@@ -684,10 +683,50 @@ fn a_report_that_is_refused_closes_nothing() {
             let refused = server.post("switchboard", &path, &body).expect_err("refused");
             assert!((400..500).contains(&refused.0), "{path} {body} {refused:?}");
             assert_eq!(server.get("recorder", "/health")["ready"], true, "{path} {body}");
-            assert_eq!(std::fs::read(&stops).expect("the stop log"), before, "{path} {body}");
+            // That somebody joins is a stop, and all that is filed of it.
+            let expected = acts(&server).0 - usize::from(place.is_empty());
+            assert_eq!(expected, joined, "{path} {body}");
+            joined += usize::from(place.is_empty());
         }
     }
-    assert_eq!(server.why(&call, "record"), ["parties-not-known"], "nothing has changed");
+    assert_eq!(server.why(&call, "record"), ["parties-not-known"]);
+}
+
+#[test]
+fn whoever_joins_is_there_also_if_the_rest_of_the_report_is_refused() {
+    let server = Server::start("refused-join");
+    let join = |call: &str, body: &Value| {
+        server.post("switchboard", &format!("/v1/sessions/{call}/parties"), body)
+    };
+    for (more, code, why) in [
+        (json!({"taken_for": "gone", "child": true}), 404, &["no-record", "stated-child"][..]),
+        (json!({"number": "anonymous"}), 400, &["no-record"][..]),
+        (json!({"staff_login": true}), 400, &["no-record"][..]),
+    ] {
+        let call = server.call(None, JANES_NUMBER);
+        server.press(&call, 0, &yes()).expect("filed");
+        assert!(server.is_yes(&call, "record"));
+        let mut body = json!({"kind": "human"});
+        body.as_object_mut().expect("an object").extend(more.as_object().expect("one").clone());
+        assert_eq!(join(&call, &body).expect_err("refused").0, code);
+        assert_eq!(server.why(&call, "record"), why, "{body}");
+        // They can agree, and the next one gets the next place.
+        server.press(&call, 2, &yes()).expect("filed");
+        assert_eq!(server.is_yes(&call, "record"), !why.contains(&"stated-child"), "{body}");
+        assert_eq!(join(&call, &json!({"kind": "machine"})).expect("joined")["party"], 3);
+    }
+    // One more than a call can have here ends it too, and only one.
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    for _ in 2..64 {
+        join(&call, &json!({"kind": "machine"})).expect("joined");
+    }
+    assert!(server.is_yes(&call, "record"));
+    for _ in 0..3 {
+        let refused = join(&call, &json!({"kind": "machine"}));
+        assert_eq!(refused, Err((400, "too-many".to_owned())));
+        assert_eq!(server.why(&call, "record"), ["parties-not-known"]);
+    }
 }
 
 #[test]
@@ -1855,6 +1894,36 @@ fn a_second_withdrawal_of_the_same_thing_adds_no_entry() {
     assert_eq!(shared(), true);
     withdraw(&one);
     assert_eq!(shared(), false);
+}
+
+#[test]
+fn a_withdrawal_for_all_calls_ends_a_yes_that_a_line_gave_since_the_last_one() {
+    let server = Server::start("again-elsewhere");
+    server.john_is_known();
+    let withdraw = |call: &str| {
+        let body = json!({"session": call, "party": 0});
+        let answer = server.post("website", "/v1/withdrawals", &body).expect("done");
+        assert_eq!(answer["reached"], "person");
+        acts(&server)
+    };
+    withdraw(&server.call(Some(JOHN), JANES_NUMBER));
+    // In a later call the line agrees for itself. In another one there is no yes at all.
+    let agreed = server.call(Some(JOHN), JANES_NUMBER);
+    server.press(&agreed, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&agreed, "record"));
+    let other = server.call(Some(JOHN), JANES_NUMBER);
+    let once = withdraw(&other);
+    assert_eq!(server.why(&agreed, "record"), ["withdrawn"]);
+    assert_eq!(withdraw(&other), once);
+    // The same if it is said only later that the line is his.
+    let named = server.call(None, JANES_NUMBER);
+    server.press(&named, 0, &yes()).expect("filed");
+    let path = format!("/v1/sessions/{named}/parties/0");
+    server.post("switchboard", &path, &json!({"taken_for": JOHN})).expect("known");
+    assert!(server.is_yes(&named, "record"));
+    let once = withdraw(&other);
+    assert_eq!(server.why(&named, "record"), ["withdrawn"]);
+    assert_eq!(withdraw(&other), once);
 }
 
 #[test]

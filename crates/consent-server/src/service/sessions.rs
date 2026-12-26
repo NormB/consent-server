@@ -17,7 +17,7 @@ use crate::error::Refusal;
 use crate::model::{
     About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, MAX_DAYS, PromptWord, Proof, word,
 };
-use crate::store::{Change, Filed, Filing, Party, is_yes, person_key};
+use crate::store::{Change, Filed, Filing, OPEN_SESSIONS, Party, is_yes, person_key};
 
 /// The most parties of one conversation.
 const MAX_PARTIES: usize = 64;
@@ -203,16 +203,33 @@ impl Service {
             return Err(Refusal::new(409, "removed", text));
         }
         let place = session.parties.len();
-        if place >= MAX_PARTIES {
-            return Err(Refusal::new(400, "too-many", "that are too many parties"));
+        let too_many = Refusal::new(400, "too-many", "that are too many parties");
+        if place > MAX_PARTIES {
+            return Err(too_many);
         }
         let now = self.clock.now();
         let (session, time) = (id.to_owned(), store.act_time(now));
-        let joined = Act::Joined { session, party: place, kind: new.kind, time };
+        // One more than there can be is there all the same, and nobody knows who it is.
+        let kind = if place == MAX_PARTIES { KindWord::Unknown } else { new.kind };
+        let joined = Act::Joined { session, party: place, kind, time };
         let child = Act::Child { session: id.to_owned(), party: place };
         let acts = if new.child { vec![joined, child] } else { vec![joined] };
-        let ((), copied) = store.stop(now, &acts, |change| change.add_party(id, place, new))?;
-        Ok(json!({"party": place, "second_copy": copied}))
+        let done = store.stop(now, &acts, |change| {
+            if place == MAX_PARTIES { Err(too_many) } else { change.add_party(id, place, new) }
+        });
+        match done {
+            Ok(((), copied)) => Ok(json!({"party": place, "second_copy": copied})),
+            // Somebody is in the call, whatever is wrong with the rest that was said of them.
+            Err(refusal) if refusal.status < 500 => {
+                store.stop(now, &acts, |_| Ok(()))?;
+                let detail = format!(
+                    "{}. The party is in the call as number {place}, without a name and a number",
+                    refusal.detail
+                );
+                Err(Refusal { detail, ..refusal })
+            }
+            Err(refusal) => Err(refusal),
+        }
     }
 
     /// Something became known of a party.
@@ -444,9 +461,7 @@ impl Service {
     pub(crate) fn recordings(&self, recorder: &str) -> Outcome {
         let store = self.store();
         let now = self.clock.now();
-        let sql = "SELECT id, calls, changed, deleted, recorder FROM session
-            WHERE ended IS NULL AND began > ?1 ORDER BY began";
-        let mut statement = store.db().prepare_cached(sql)?;
+        let mut statement = store.db().prepare_cached(OPEN_SESSIONS)?;
         let mut rows = statement.query([now.saturating_sub(DAY_MS)])?;
         let mut found = Vec::new();
         // In how many sessions a Call-ID is, whoever records them.
