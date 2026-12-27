@@ -14,7 +14,7 @@ nobody outside the project has used it, and no independent audit has been made.
 
 | Crate | On crates.io |
 |---|---|
-| consent-server | [0.3.2](https://crates.io/crates/consent-server/0.3.2) |
+| consent-server | [0.3.3](https://crates.io/crates/consent-server/0.3.3) |
 | consent-client | [0.3.1](https://crates.io/crates/consent-client/0.3.1) |
 | consent | [0.3.2](https://crates.io/crates/consent/0.3.2) |
 
@@ -26,7 +26,7 @@ It needs Linux or another Unix, Rust 1.89 or later and a C compiler. Every file 
 by a workflow of the repository, and
 [can be checked](https://github.com/NormB/consent-server/blob/main/RELEASING.md#checking-a-release).
 
-**Update the server to 0.3.2, and `consent-client` to 0.3.1.** In earlier versions a no, a stop or a limit did not
+**Update the server to 0.3.3, and `consent-client` to 0.3.1.** In earlier versions a no, a stop or a limit did not
 hold in some cases. The
 [advisories](https://github.com/NormB/consent-server/security/advisories?state=published) say who is affected and what to do.
 

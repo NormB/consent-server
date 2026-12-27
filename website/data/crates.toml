@@ -25,5 +25,5 @@ text = "A command and a library that ask, a yes that ends in time, and a gate th
 name = "consent-server"
 what = "Server"
 state = "released"
-version = "0.3.2"
+version = "0.3.3"
 text = "One program and one SQLite file: levels 0, 1 and 2, withdrawal, dispute, signed records, and a stop log against restored backups."
