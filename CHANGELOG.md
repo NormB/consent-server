@@ -20,6 +20,54 @@ where to read more.
   - Effect: `parties` is named beside the first sentence, with both of its values.
   - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
 
+## [consent-server 0.3.3] - 2026-12-26
+
+### Security
+
+- **`consent-server`: a no stays with a line when the name on it goes.**
+  - Was: With `parties = "one"`, an erasure or a dispute closed as `other-person` could end a no of a line without a yes.
+  - Effect: Each no is filed for the line too, and an erasure leaves all that reached it, with its time.
+  - Do: With `parties = "one"`, look at calls of erased people and closed disputes. A no can have two handles in `records`.
+  - Limit: What was lost with an earlier version cannot be found again. After an erasure, `record_days` begins anew for its calls.
+- **`consent-server`: a restore keeps the name of whoever joined.**
+  - Was: The stop log lacked a name given while joining, and one not on file in the copy was dropped. Their no missed the line.
+  - Effect: The name is there after a restore, with each no and each dispute of this person.
+  - Do: Make a new backup after the update. Names given while joining before it are only in the database.
+- **`consent-server`: a stop that is said again reaches a line that is named later.**
+  - Was: It was not filed if no yes of this person was known. A line named later could then count as a yes.
+  - Effect: It is filed again if a line without a name agreed in between, or somebody agreed for all of their calls.
+  - Limit: A no repeated on a named line is not filed again for another's yes. If either line later gets the other's name, that yes counts.
+- **`consent-server`: only a release opens a server that is closed.**
+  - Was: After a deletion or an erasure, the next start could open it. Stops that only the stop log had were lost.
+  - Effect: The deletion counts at once. It is written to the stop log with the release.
+- **`consent-server`: a NO to a message counts also after the call was deleted.**
+  - Was: The answer was `nothing-asked`, and a yes for all calls from that call stayed.
+  - Effect: For a day it opens a dispute about all that is in this name.
+  - Do: Close it with `other-person` and without `calls`. Then such a yes never counts again.
+- **`consent-server`: closing a dispute holds after a restore, and a wrong call is refused.**
+  - Was: A closing about a line of staff could be lost. With a mistyped call, the disputed yes counted again.
+  - Effect: The closing says whom it was about. A call without this person gives 404, and the dispute stays open.
+- **`consent-server`: a no and a name count whatever else is wrong.**
+  - Was: A wrong `by`, `scope`, answer or unknown member dropped each no beside it. A wrong `kind` or `staff_login` dropped the name.
+  - Effect: The error still comes, and the no and the name are in force.
+- **`consent-server`: an objection is filed for the line too.**
+  - Was: If the line turned out to be somebody else, the objection of whoever spoke there ended.
+  - Effect: It stays with the line. Whoever overrules the first one overrules both, as long as the line has the name.
+  - Limit: An objection from before the update has none for its line.
+- **`consent-server`: time after the end of a session is looked at too.**
+  - Was: A call with the same Call-ID that began later was not seen, although a gate can still record then.
+  - Effect: `/agreed` leaves that time out as well.
+  - Limit: If the Call-IDs are gone, by `call_days`, an erasure or a deletion, a shared time is not known.
+
+### Fixed
+
+- **`consent-server`: an erasure is done also beside a damaged record.**
+  - Was: It failed with 500 each time.
+  - Effect: What cannot be read is a no for its line.
+- **`consent-server`: `second_copy` is right also for what was said before.**
+  - Was: A repeated no or name said true, also if the stop log had not taken the first one.
+  - Effect: It is tried again, and the answer says whether both have it.
+
 ## [consent-server 0.3.2] - 2026-12-26
 
 ### Security

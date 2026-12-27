@@ -345,7 +345,8 @@ your programs keep. They have to keep only these fields, and for no longer than 
 their reference for one call, or from the line for all calls of the person it was taken for:
 `POST /v1/objections`. The answer says in `other_basis` what may be kept all the same. A deletion counts as an
 objection. A member of staff can overrule one, with the `reason` `compelling-grounds` or `legal-claims`. The
-stop log has the objection and not that: after a restore, overrule it again. Of a call that is gone there
+stop log has the objection and not that: after a restore, overrule it again. The line has an objection of
+its own, which stays if a dispute finds that it was somebody else. It is overruled with the first one as long as the line has the name. Of a call that is gone there
 is nothing left to object to, and the answer has `done` and no `objection`.
 
 ### How long it is kept
@@ -385,6 +386,9 @@ which also tells a recorder to delete. The answer says in `own_data` what became
 | `removed` | It is gone |
 | `later` | `why` is `not-over`: the call goes on. It is removed at the first checkpoint after its end |
 | `held` | It has to stay, and `why` is `legal-hold`, `dispute` or `billing`. No answer is yes in the meantime |
+
+Whoever got a [message](#a-code-through-a-known-contact) in that call can still answer NO for a day. That opens a
+dispute about all that is in their name. So until then it stays here that this person was asked, without the call.
 
 This server knows only its own data. A store of recordings has its own holds and its own answer.
 
@@ -427,9 +431,9 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | Request | Right | What it does |
 |---|---|---|
 | `POST /v1/sessions` | `evidence` | A call begins: `parties`, `call_ids`, `recorder` |
-| `POST /v1/sessions/ID/parties` | `evidence` | Somebody joins. With `parties = "all"` the answer is no until they have agreed. With `"one"` it stays as it is. If the name or the number is refused, they are in the call all the same, and the text of the error says under which number. A call has at most 64 parties here, also those who have left: with one more, each answer is no |
-| `POST /v1/sessions/ID/parties/PLACE` | `evidence` | Something became known: `kind`, `taken_for`, `staff_login`, `child` |
-| `POST /v1/sessions/ID/evidence` | `evidence` | Somebody answered: `party`, `answers`, `by`, `at`, `prompt`, and if wanted `recipient`, `detail`, `scope`, `days`. A no needs neither `at` nor `prompt`, and counts whatever is wrong with them or with a yes beside it. Without a good `recipient` it is one to all. With `"scope": "all"` it reaches what a withdrawal on this line reaches, and `reached` says so |
+| `POST /v1/sessions/ID/parties` | `evidence` | Somebody joins. With `parties = "all"` the answer is no until they have agreed. With `"one"` it stays as it is. If something of it is refused, they are in the call all the same, without that, and the text of the error says under which number. A call has at most 64 parties here, also those who have left: with one more, each answer is no |
+| `POST /v1/sessions/ID/parties/PLACE` | `evidence` | Something became known: `kind`, `taken_for`, `staff_login`, `child`. A child and the name of a person on file count also if the rest is refused |
+| `POST /v1/sessions/ID/evidence` | `evidence` | Somebody answered: `party`, `answers`, `by`, `at`, `prompt`, and if wanted `recipient`, `detail`, `scope`, `days`. A no needs neither `at` nor `prompt`, and counts whatever else is wrong with the request. Without a good `recipient` it is one to all, and without a good `scope` it is for this call. With `"scope": "all"` it reaches what a withdrawal on this line reaches, and `reached` says so |
 | `POST /v1/sessions/ID/signed-number` | `evidence` | The `identity` headers of the call as they came, with `party`, `from`, `to`, `request`, `at` |
 | `POST /v1/sessions/ID/confirmations` | `evidence` | Asks a contact of the person: `party`, `items`, `link`. The answer has the code to speak |
 | `GET /v1/sessions/ID/confirmations/ID` | `evidence` | Whether the contact has confirmed |
@@ -447,7 +451,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/receipts` | `audit` | What is left of a yes after a deletion: `call_date`, and `reference` or `number` |
 | `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about`. While it is open, each answer about this line or person is no, also if one party is enough and this one did not answer |
 | `GET /v1/disputes/ID` | `audit` | The calls in which the name was claimed, the records, and who relied on them |
-| `POST /v1/disputes/ID/close` | `resolve` | `by`, `reason`, `outcome` (`same-person` or `other-person`), `calls` |
+| `POST /v1/disputes/ID/close` | `resolve` | `by`, `reason`, `outcome` (`same-person` or `other-person`), `calls`. With `other-person`, `calls` are those in which it was somebody else, or the one that the dispute is about. A call in which nobody was taken for this person gives 404, and the dispute stays open. What was said on a line stays with it. A yes for all calls from a call that is deleted never counts again |
 | `PUT /v1/people/ID`, `DELETE` | `contacts` | All `contacts` of a person, and `staff`; erases a person |
 | `POST /v1/release` | `resolve` | Opens a server that is closed, or confirms its clock [after 7 days without an entry](#how-long-it-is-kept): `by`, `reason` |
 | `GET /v1/journal?from=N` | `audit` | The entries, which name nobody |
@@ -619,13 +623,15 @@ in the stop log, before the server says that it is done.
   apart from it: whoever has both can read the contacts.
 - At each start the server compares both. If the database is behind, it does again what the
   stop log has, and begins a new epoch. A yes that was lost stays lost.
-- An erasure blanks what named the person in both files, and a deletion what was about the call. A
+- An erasure blanks what named the person in both files, and a deletion what was about the call. While the
+  server is closed, the stop log keeps it until the release. A
   copy that you keep of the stop log still has it.
 - An erasure also removes the Call-IDs of the person's calls. Codes over them, made with a secret key, stay
   for a day after the end of each call, so that no recorder takes it for another one.
 - Three kinds of acts stay after a deletion, because an older copy needs them: the end of a hold, the
   closing of a dispute, and a dispute about all that a person said. They have random names of calls,
-  and the last one the id of the person until an erasure. None has a contact or a number.
+  and the last one the id of the person until an erasure. The closing has a code over that id, made with a
+  secret key, which stays. None has a contact or a number.
 - With `record_days`, acts about calls that are older than that and a year are blank too. By then every
   yes in a backup from before them has ended. The end of a hold and the closing of a dispute stay.
 - If the stop log is missing, older or changed, **every answer is no** until a member of staff

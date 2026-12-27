@@ -117,7 +117,7 @@ fn an_erasure_brings_no_transcript_of_a_stopped_recording_back() {
     assert_eq!(server.why(&call, "transcribe"), ["source-withdrawn"]);
     let path = format!("/v1/people/{JOHN}");
     server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
-    assert_eq!(server.why(&call, "transcribe"), ["withdrawn"]);
+    assert_eq!(server.why(&call, "transcribe"), ["source-withdrawn"]);
 }
 
 #[test]
@@ -290,6 +290,40 @@ fn an_objection_reaches_all_calls_of_a_person_and_outlives_a_restore_and_them() 
     check(&server);
     server.restart(|files| files.restore(&backup));
     check(&server);
+}
+
+/// Somebody in John's name objects. It was not John, and it is still an objection.
+#[test]
+fn an_objection_stays_with_its_line_when_the_name_goes() {
+    let server = start("objection-line");
+    server.john_is_known();
+    let [(overruled, _), (kept, last)] = [true, false].map(|is_overruled| {
+        let call = server.call(Some(JOHN), JANES_NUMBER);
+        let body = json!({"session": call, "party": 0});
+        let answer = server.post("website", "/v1/objections", &body).expect("done");
+        assert_eq!(answer["reached"], "person");
+        let id = answer["objection"].as_str().expect("a name").to_owned();
+        let again = server.post("website", "/v1/objections", &body).expect("done");
+        assert_eq!(again["objection"], id.as_str());
+        if is_overruled {
+            let path = format!("/v1/objections/{id}/overrule");
+            let body = json!({"by": "A. Clerk", "reason": "legal-claims"});
+            server.post("staff", &path, &body).expect("overruled");
+        }
+        let body = json!({"session": call, "party": 0, "about": call});
+        let opened = server.post("website", "/v1/disputes", &body).expect("a dispute");
+        let path = format!("/v1/disputes/{}/close", opened["dispute"].as_str().expect("a name"));
+        let body = json!({"by": "A. Clerk", "reason": "asked", "outcome": "other-person"});
+        server.post("staff", &path, &body).expect("closed");
+        (call, id)
+    });
+    assert_eq!(bases(&server.ask(&kept, "call-data")), ["billing"]);
+    // The one in his name was overruled, and that of the line with it.
+    assert_eq!(bases(&server.ask(&overruled, "call-data")), ["billing", "fraud"]);
+    // What is said about John later does not concern whoever used his name.
+    let body = json!({"by": "A. Clerk", "reason": "legal-claims"});
+    server.post("staff", &format!("/v1/objections/{last}/overrule"), &body).expect("overruled");
+    assert_eq!(bases(&server.ask(&kept, "call-data")), ["billing"]);
 }
 
 #[test]

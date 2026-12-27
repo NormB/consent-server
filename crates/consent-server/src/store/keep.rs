@@ -181,9 +181,10 @@ impl Store {
             Ok(())
         };
         let sql = "SELECT EXISTS (SELECT 1 FROM session
-            WHERE recorder = '' AND coalesce(ended, began) < ?1)";
+            WHERE recorder = '' AND coalesce(ended, began) < ?1)
+            OR EXISTS (SELECT 1 FROM asked WHERE session IS NULL AND time < ?1)";
         if self.db.query_row(sql, [now.saturating_sub(DAY_MS)], |row| row.get(0))? {
-            self.change(now, |change| change.end_codes())?;
+            self.change(now, |change| change.end_day())?;
             is_changed = true;
         }
         if keep != Keep::default() && self.swept != Some((day(now), keep)) {
@@ -347,6 +348,12 @@ impl Change<'_> {
             "UPDATE dispute SET session = NULL WHERE session = ?1 AND person IN {HELD_PERSONS}"
         );
         self.db.execute(&sql, [id])?;
+        // Whoever was asked can still say for a day that it was not them. Then that is about all
+        // that is in their name.
+        let sql = "UPDATE asked SET session = NULL, party = 0, items = '[]', secret = '',
+                state = 'notice'
+            WHERE session = ?1 AND time > ?2 AND state != 'no'";
+        self.db.execute(sql, params![id, self.now.saturating_sub(DAY_MS)])?;
         for sql in [
             "UPDATE event SET salt = NULL, body = NULL, signed = NULL,
                     time = time - time % 86400000

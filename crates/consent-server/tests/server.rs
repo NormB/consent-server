@@ -683,10 +683,10 @@ fn a_report_that_is_refused_closes_nothing() {
             let refused = server.post("switchboard", &path, &body).expect_err("refused");
             assert!((400..500).contains(&refused.0), "{path} {body} {refused:?}");
             assert_eq!(server.get("recorder", "/health")["ready"], true, "{path} {body}");
-            // That somebody joins is a stop, and all that is filed of it.
-            let expected = acts(&server).0 - usize::from(place.is_empty());
-            assert_eq!(expected, joined, "{path} {body}");
-            joined += usize::from(place.is_empty());
+            // That somebody joins is a stop, and so is the name of somebody who is known.
+            let is_named = body["taken_for"] == "somebody";
+            joined += usize::from(place.is_empty()) + usize::from(is_named);
+            assert_eq!(acts(&server).0, joined, "{path} {body}");
         }
     }
     assert_eq!(server.why(&call, "record"), ["parties-not-known"]);
@@ -1963,6 +1963,15 @@ fn a_second_withdrawal_of_the_same_thing_adds_no_entry() {
     let mut one = by_line.clone();
     (one["purpose"], one["recipient"]) = (json!("share"), json!("acme"));
     assert_eq!(withdraw(&one), before);
+    // What somebody else agrees to for all of their calls is not his.
+    let staff = json!({"contacts": [], "staff": true});
+    server.send("customers", "PUT", "/v1/people/clerk", &staff).expect("a person");
+    let clerk = json!({"kind": "human", "taken_for": "clerk", "staff_login": true});
+    answer_for_all(&server, &server.call_of(&json!([clerk])), &yes()).expect("filed");
+    let before = (acts(&server), signed_records(&server));
+    for body in [&by_reference, &by_line] {
+        assert_eq!(withdraw(body), before, "{body}");
+    }
     // After a yes it is a new one, whatever the yes is for.
     server.press(&call, 0, &yes()).expect("filed");
     assert!(server.is_yes(&call, "record"));
@@ -2153,6 +2162,411 @@ fn what_was_filed_for_somebody_on_a_disputed_line_counts_again_only_if_it_was_th
         assert!(after == why || (why.is_empty() && after == ["level-too-low"]), "{after:?}");
         assert_eq!(why_not(&server, &call, "train"), before, "the other call is not concerned");
     }
+}
+
+/// What each of these tests needs: in a call one yes is enough, and a use that needs the person
+/// takes the name for it.
+fn where_one_is_enough(name: &str) -> Server {
+    let rules =
+        RULES.replace("about = 'participant'", "about = 'participant'\nparties = 'one'").replace(
+            "[purpose.train]\nabout = 'person'",
+            "[purpose.train]\nabout = 'person'\nparties = 'one'\nlevel = 0\nallow_weak = true",
+        );
+    let server = Server::with_rules(name, &rules);
+    server.john_is_known();
+    server
+}
+
+fn human(name: Option<&str>) -> Value {
+    json!({"kind": "human", "taken_for": name})
+}
+
+/// Whoever is on this line takes everything back.
+fn stop(server: &Server, call: &str, party: usize) {
+    let body = json!({"session": call, "party": party});
+    server.post("website", "/v1/withdrawals", &body).expect("done");
+}
+
+fn erase(server: &Server, person: &str) {
+    let path = format!("/v1/people/{person}");
+    server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
+}
+
+/// It is said later who is on the first line.
+fn take_for(server: &Server, call: &str, person: &str) {
+    let path = format!("/v1/sessions/{call}/parties/0");
+    server.post("switchboard", &path, &json!({"taken_for": person})).expect("known");
+}
+
+/// The no came with the name, and the name goes.
+#[test]
+fn where_one_is_enough_an_erasure_and_a_closed_dispute_keep_the_no_of_a_line() {
+    let mut server = where_one_is_enough("one-noes");
+    server.put("per_jane", &json!([]));
+    let start = server.now();
+    let call = server.call_of(&json!([human(None), human(Some(JOHN))]));
+    server.press(&call, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&call, "record"));
+    // He says no in another call, and in a later one he agrees again.
+    server.advance(HOUR);
+    stop(&server, &server.call(Some(JOHN), JANES_NUMBER), 0);
+    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+    server.advance(HOUR);
+    let later = server.call_of(&json!([human(None), human(Some(JOHN))]));
+    server.press(&later, 1, &yes()).expect("filed");
+    let agreed = intervals(&server, &call, start);
+    assert!(agreed.len() == 1 && agreed[0].1.is_some_and(|end| end < 2 * HOUR), "{agreed:?}");
+    server.advance(HOUR);
+    erase(&server, JOHN);
+    for _ in 0..2 {
+        assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+        assert_eq!(intervals(&server, &call, start), agreed);
+        assert!(server.is_yes(&later, "record"), "that yes is of after it");
+        server.restart(|_| ());
+    }
+
+    // Somebody uses his name, and says no to what only he could agree to.
+    server.john_is_known();
+    let call = server.call_of(&json!([human(Some("per_jane")), human(Some(JOHN))]));
+    server.press(&call, 0, &json!({"train": true})).expect("filed");
+    assert!(server.is_yes(&call, "train"));
+    server.press(&call, 1, &json!({"train": false})).expect("filed");
+    let opened = dispute(&server, &json!({"session": call, "party": 1, "about": call}));
+    assert_eq!(server.why(&call, "train"), ["disputed"]);
+    close(&server, &opened, "other-person");
+    assert_eq!(server.why(&call, "train"), ["refused"]);
+}
+
+/// Whoever it was, it was not John. What he took back in another call does not concern this line
+/// any more, and what was said on it still does.
+#[test]
+fn a_closed_dispute_leaves_a_line_what_was_said_on_it_and_nothing_else() {
+    let mut server = where_one_is_enough("name-gone");
+    let calls = [false, true].map(|says_no| {
+        let call = server.call_of(&json!([human(None), human(Some(JOHN))]));
+        server.press(&call, 0, &yes()).expect("filed");
+        if says_no {
+            stop(&server, &call, 1);
+        } else {
+            assert!(server.is_yes(&call, "record"));
+        }
+        call
+    });
+    stop(&server, &server.call(Some(JOHN), JOHNS_NUMBER), 0);
+    for call in &calls {
+        assert_eq!(server.why(call, "record"), ["withdrawn"]);
+        let opened = dispute(&server, &json!({"session": call, "party": 1, "about": call}));
+        close(&server, &opened, "other-person");
+    }
+    for _ in 0..2 {
+        assert!(server.is_yes(&calls[0], "record"));
+        assert_eq!(server.why(&calls[1], "record"), ["withdrawn"]);
+        server.restart(|_| ());
+    }
+}
+
+/// Whoever is taken for somebody else gets the name after the backup: with a join, or because
+/// nobody had this person on file before.
+#[test]
+fn a_restore_keeps_who_a_line_was_taken_for() {
+    for (name, joins, disputes) in [
+        ("joined-no", true, false),
+        ("joined-dispute", true, true),
+        ("new-no", false, false),
+        ("new-dispute", false, true),
+    ] {
+        let mut server = where_one_is_enough(name);
+        let call = server.call(None, JANES_NUMBER);
+        server.press(&call, 0, &yes()).expect("filed");
+        server.stop();
+        let backup = server.files.back_up();
+        server.restart(|_| ());
+        let person = if joins {
+            let path = format!("/v1/sessions/{call}/parties");
+            server.post("switchboard", &path, &human(Some(JOHN))).expect("joined");
+            JOHN
+        } else {
+            server.put("per_new", &json!([]));
+            take_for(&server, &call, "per_new");
+            "per_new"
+        };
+        assert!(server.is_yes(&call, "record"), "{name}");
+        let other = server.call(Some(person), JANES_NUMBER);
+        let expected = if disputes {
+            dispute(&server, &json!({"session": other, "party": 0}));
+            "disputed"
+        } else {
+            stop(&server, &other, 0);
+            "withdrawn"
+        };
+        assert_eq!(server.why(&call, "record"), [expected], "{name}");
+        server.restart(|files| files.restore(&backup));
+        assert_eq!(server.why(&call, "record"), [expected], "{name}: after the restore");
+    }
+}
+
+/// When the stop is said again, nobody knows yet that it concerns the yes.
+#[test]
+fn a_repeated_stop_reaches_a_line_that_is_named_later() {
+    let server = Server::start("named-later");
+    server.john_is_known();
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    let presses = [false, true].map(|presses| {
+        let say_no = || {
+            if presses {
+                answer_for_all(&server, &his, &json!({"record": false})).expect("filed");
+            } else {
+                stop(&server, &his, 0);
+            }
+        };
+        say_no();
+        let call = server.call(None, JANES_NUMBER);
+        server.press(&call, 0, &yes()).expect("filed");
+        say_no();
+        take_for(&server, &call, JOHN);
+        server.why(&call, "record")
+    });
+    assert_eq!(presses, [["withdrawn"], ["refused"]]);
+
+    // The other way round: a line says no twice, and his yes for all calls came in between.
+    server.john_confirms(&his, &json!({"party": 0, "link": true}));
+    for presses in [false, true] {
+        let call = server.call(None, JOHNS_NUMBER);
+        let say_no = || {
+            if presses {
+                server.press(&call, 0, &json!({"record": false})).expect("filed");
+            } else {
+                stop(&server, &call, 0);
+            }
+        };
+        say_no();
+        answer_for_all(&server, &his, &yes()).expect("filed");
+        say_no();
+        take_for(&server, &call, JOHN);
+        server.advance(2 * HOUR);
+        server.john_confirms(&call, &json!({"party": 0, "link": true}));
+        let expected = if presses { "refused" } else { "withdrawn" };
+        assert_eq!(server.why(&call, "record"), [expected]);
+        assert!(server.is_yes(&his, "record"));
+    }
+}
+
+/// Until a member of staff has looked, each start has to see that the files do not fit.
+#[test]
+fn a_deletion_while_the_server_is_closed_does_not_open_it() {
+    let mut server = Server::start("closed-deletion");
+    server.john_is_known();
+    let (call, reference, _) = finished_call(&server);
+    // The deletion takes this out of the stop log, and the erasure his contact.
+    let body = json!({"session": call, "party": 0, "purpose": "train"});
+    server.post("website", "/v1/withdrawals", &body).expect("done");
+    let other = server.call(None, JANES_NUMBER);
+    server.press(&other, 0, &yes()).expect("filed");
+    let path = server.files.place.join("stop-log").join("stops.log");
+    for erases in [false, true] {
+        let older = std::fs::read(&path).expect("the stop log");
+        stop(&server, &server.call(None, JANES_NUMBER), 0);
+        server.restart(|_| std::fs::write(&path, &older).expect("written"));
+        assert_eq!(server.why(&other, "record"), ["not-ready"]);
+        if erases {
+            erase(&server, JOHN);
+        } else {
+            assert_eq!(delete(&server, &reference)["own_data"]["state"], "removed");
+        }
+        for _ in 0..2 {
+            server.restart(|_| ());
+            assert_eq!(server.why(&other, "record"), ["not-ready"], "erased: {erases}");
+        }
+        server.confirm_time();
+        let is_blank = acts(&server).1 > 0;
+        assert!(is_blank, "the release removed it from the stop log too");
+        server.restart(|_| ());
+        assert!(server.is_yes(&other, "record"));
+        assert_eq!(server.why(&call, "record"), ["deleted"]);
+    }
+}
+
+/// Which disputes are open, as only the database says.
+fn open_disputes(server: &Server) -> Vec<String> {
+    let path = server.files.place.join("data").join("consent.sqlite");
+    let database = rusqlite::Connection::open(path).expect("the database");
+    let sql = "SELECT '/v1/disputes/' || id FROM dispute WHERE closed IS NULL";
+    let mut statement = database.prepare(sql).expect("a query");
+    let found = statement.query_map([], |row| row.get(0)).expect("an answer");
+    found.collect::<Result<_, _>>().expect("the names")
+}
+
+/// Whoever used his name could delete the call before he read the message.
+#[test]
+fn a_no_to_a_message_opens_a_dispute_after_the_call_was_deleted() {
+    let mut server = Server::start("late-reply");
+    server.john_is_known();
+    let call = standing_yes(&server, 300);
+    let reference = server.press(&call, 0, &yes()).expect("filed")["reference"].clone();
+    end(&server, &call);
+    assert_eq!(delete(&server, reference.as_str().expect("one"))["own_data"]["state"], "removed");
+    server.restart(|_| ());
+    server.advance(20 * HOUR);
+    assert_eq!(server.reply(JOHNS_NUMBER, "NO"), "disputed");
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.john_confirms(&his, &json!({"party": 0, "link": true}));
+    assert_eq!(server.why(&his, "record"), ["disputed"]);
+    // No call is left that staff could name, and the yes from it does not count again.
+    let opened = open_disputes(&server);
+    assert_eq!(opened.len(), 1);
+    close(&server, &opened[0], "other-person");
+    assert_eq!(server.why(&his, "record"), ["no-record"]);
+
+    // After a day it is too late, and nobody can see any more that he was asked.
+    server.advance(2 * DAY);
+    let (_, reference, _) = finished_call(&server);
+    delete(&server, &reference);
+    server.advance(DAY + HOUR);
+    server.restart(|_| ());
+    assert_eq!(server.reply(JOHNS_NUMBER, "NO"), "nothing-asked");
+}
+
+/// The name of a member of staff was only said on that line, so the dispute has the line alone.
+#[test]
+fn a_closed_dispute_about_a_line_holds_after_a_restore() {
+    for is_deleted in [true, false] {
+        let mut server = Server::start("void-line");
+        let staff = json!({"contacts": [], "staff": true});
+        server.send("customers", "PUT", "/v1/people/clerk", &staff).expect("a person");
+        let logged_in = json!({"kind": "human", "taken_for": "clerk", "staff_login": true});
+        let old = server.call_of(&json!([logged_in, human(Some("clerk"))]));
+        answer_for_all(&server, &old, &yes()).expect("filed");
+        let reference = server.press(&old, 0, &yes()).expect("filed")["reference"].clone();
+        let is_agreed = |server: &Server| {
+            let call = server.call_of(&json!([logged_in]));
+            why_not(server, &call, "record").is_empty()
+        };
+        assert!(is_agreed(&server));
+        server.stop();
+        let backup = server.files.back_up();
+        server.restart(|_| ());
+        let (call, party) = if is_deleted {
+            (old.clone(), 1)
+        } else {
+            // This call is not in the copy.
+            (server.call(Some("clerk"), JANES_NUMBER), 0)
+        };
+        let opened = dispute(&server, &json!({"session": call, "party": party}));
+        assert_eq!(server.get("staff", &opened)["person"], Value::Null);
+        let body = json!({
+            "by": "A. Clerk", "reason": "asked", "outcome": "other-person", "calls": [call, old],
+        });
+        server.post("staff", &format!("{opened}/close"), &body).expect("closed");
+        assert!(!is_agreed(&server));
+        if is_deleted {
+            end(&server, &old);
+            let reference = reference.as_str().expect("a reference");
+            assert_eq!(delete(&server, reference)["own_data"]["state"], "removed");
+        }
+        server.restart(|files| files.restore(&backup));
+        assert!(!is_agreed(&server), "deleted: {is_deleted}");
+    }
+}
+
+/// Otherwise what was disputed would count again, because somebody typed a wrong name.
+#[test]
+fn a_dispute_stays_open_if_a_named_call_is_not_one_of_this_person() {
+    let server = Server::start("wrong-call");
+    server.john_is_known();
+    let call = standing_yes(&server, 300);
+    let his = server.call(Some(JOHN), JANES_NUMBER);
+    let opened = dispute(&server, &json!({"session": his, "party": 0}));
+    let janes = server.call(None, JANES_NUMBER);
+    let close = |calls: Value| {
+        let body = json!({
+            "by": "A. Clerk", "reason": "asked", "outcome": "other-person", "calls": calls,
+        });
+        server.post("staff", &format!("{opened}/close"), &body)
+    };
+    for wrong in [json!(["ses_none"]), json!([janes]), json!([call, janes])] {
+        assert_eq!(close(wrong), Err((404, "unknown-session".to_owned())));
+        assert_eq!(server.get("staff", &opened)["closed"], Value::Null);
+        assert_eq!(server.why(&call, "record"), ["disputed"]);
+    }
+    close(json!([call])).expect("closed");
+    assert_eq!(server.why(&call, "record"), ["no-record"]);
+}
+
+/// What a damaged record was, nobody knows. For an erasure it is a no.
+#[test]
+fn an_erasure_is_done_beside_a_damaged_record() {
+    let mut server = Server::start("damaged-erasure");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    server.john_confirms(&call, &share());
+    let other = server.call(Some(JOHN), JANES_NUMBER);
+    server.press(&other, 0, &json!({"record": true})).expect("filed");
+    stop(&server, &server.call(Some(JOHN), JANES_NUMBER), 0);
+    server.restart(|files| {
+        let path = files.place.join("data").join("consent.sqlite");
+        let database = rusqlite::Connection::open(path).expect("the database");
+        let sql = "UPDATE event SET signed = 'x' WHERE seq IN
+            (SELECT seq FROM record WHERE person IS NOT NULL)";
+        assert!(database.execute(sql, []).expect("changed") > 1);
+    });
+    let ask = json!({"purpose": "record", "session": call, "used_by": "x"});
+    let failed = server.post("recorder", "/v1/decisions", &ask);
+    assert_eq!(failed, Err((500, "storage-failed".to_owned())));
+    erase(&server, JOHN);
+    for call in [&call, &other] {
+        assert_eq!(server.why(call, "record"), ["withdrawn"]);
+    }
+    assert!(!is_stored(&server, JOHN));
+}
+
+/// Faults that are in no member that only a yes needs, and in a report of who is on a line.
+#[test]
+fn a_no_and_a_name_count_whatever_else_is_wrong() {
+    let server = Server::start("other-faults");
+    server.john_is_known();
+    let agreed = || {
+        let call = server.call(None, JANES_NUMBER);
+        server.press(&call, 0, &yes()).expect("filed");
+        assert!(server.is_yes(&call, "record"));
+        call
+    };
+    let no = json!({"record": false});
+    for (answers, fault) in [
+        (&no, json!({"by": null})),
+        (&no, json!({"by": "nodding"})),
+        (&no, json!({"scope": "some"})),
+        (&no, json!({"scope": 5})),
+        (&no, json!({"mood": "bad"})),
+        (&json!({"record": false, "share": "maybe"}), json!({})),
+    ] {
+        let call = agreed();
+        let mut body = json!({
+            "party": 0, "answers": answers, "by": "key-press", "at": server.time(),
+            "prompt": {"id": "record-en", "version": 3, "language": "en"},
+        });
+        body.as_object_mut().expect("an object").extend(fault.as_object().expect("one").clone());
+        let path = format!("/v1/sessions/{call}/evidence");
+        let refused = server.post("switchboard", &path, &body);
+        assert_eq!(refused, Err((400, "bad-request".to_owned())), "{answers} {fault}");
+        assert_eq!(server.why(&call, "record"), ["refused"], "{answers} {fault}");
+    }
+
+    // It is said that this is John, and he took everything back after this line agreed.
+    for (fault, code) in [("kind", "known"), ("staff_login", "not-staff")] {
+        let call = agreed();
+        stop(&server, &server.call(Some(JOHN), JANES_NUMBER), 0);
+        let mut body = json!({"taken_for": JOHN});
+        body[fault] = if fault == "kind" { "human".into() } else { true.into() };
+        let path = format!("/v1/sessions/{call}/parties/0");
+        assert_eq!(server.post("switchboard", &path, &body), Err((409, code.to_owned())));
+        assert_eq!(server.why(&call, "record"), ["withdrawn"], "{fault}");
+    }
+    let call = agreed();
+    let path = format!("/v1/sessions/{call}/parties");
+    let joins = json!({"kind": "human", "taken_for": JOHN, "number": "anonymous"});
+    server.post("switchboard", &path, &joins).expect_err("refused");
+    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
 }
 
 #[test]
@@ -2400,6 +2814,10 @@ fn a_time_in_which_two_sessions_had_one_call_id_is_not_agreed() {
     let whole = [(0, Some(10)), (20, Some(30)), (40, None)];
     assert_eq!(agreed(&first), whole);
     end(&server, &first);
+    // A recorder that did not hear of its end goes on, and takes what comes next.
+    begin(&["b"], None);
+    server.advance(10 * MINUTE);
+    assert_eq!(agreed(&first), [(0, Some(10)), (20, Some(30)), (40, Some(50))]);
     assert_eq!(agreed(&second), [], "nobody agreed there");
     // A day later nobody needs the codes of the erased one any more.
     for (days, left) in [(0, 1), (2, 0)] {

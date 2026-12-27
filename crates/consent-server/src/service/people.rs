@@ -7,14 +7,15 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::confirm::{messages_left, search};
+use super::noes::noes_of_line;
+use super::objections::open_objection;
 use super::{Outcome, Service, name, number};
 use crate::clock::from_text;
 use crate::crypto::{random, random_name, seal, unseal};
 use crate::error::Refusal;
 use crate::messages::Message;
 use crate::model::{About, Act, ChannelWord, ContactKind, Proof, from_word, word};
-use crate::rules_file::RulesFile;
-use crate::store::{Filed, Store, is_yes, person_code, person_key};
+use crate::store::{Store, person_code};
 
 const MAX_CONTACTS: usize = 16;
 
@@ -208,10 +209,19 @@ impl Service {
     /// and not who.
     pub(crate) fn erase(&self, id: &str, keep: bool) -> Outcome {
         let mut store = self.store();
-        person_key(store.db(), &store.keys, id)?;
+        if !store.knows(id)? {
+            return Err(Refusal::new(404, "unknown-person", "there is no such person"));
+        }
         Self::held_for(&store, id)?;
-        let mut acts = stops_of_lines(&store, &self.settings().rules, id, self.clock.now())?;
-        acts.extend(objections_of_lines(&store, id, self.clock.now())?);
+        // What a person took back also stopped the lines that were taken for them, whatever those
+        // had agreed to. The records about the person go now, so each line gets a no of its own.
+        // Otherwise "stop, and then delete me" would end in a yes.
+        let mut acts = Vec::new();
+        let lines = lines_of(&store, id)?;
+        for (call, place) in &lines {
+            acts.extend(noes_of_line(&store, &store.session(call)?, *place, id, false)?);
+        }
+        acts.extend(objections_of_lines(&store, id, lines, self.clock.now())?);
         let blanks = store.acts_naming(id)?;
         acts.push(Act::Erase { person: person_code(&store.keys, id), keep, blanks });
         let ((), copied) = store.stop(self.clock.now(), &acts, |_| Ok(()))?;
@@ -221,86 +231,35 @@ impl Service {
     }
 }
 
-/// What a person took back also stopped the lines that were taken for them, whatever those
-/// had agreed to themselves. The records about the person go with an erasure, so each such
-/// line gets a no of its own. It names nobody. Otherwise "stop, and then delete me" would
-/// end in a yes.
-fn stops_of_lines(
-    store: &Store,
-    rules: &RulesFile,
-    person: &str,
-    now: u64,
-) -> Result<Vec<Act>, Refusal> {
+/// The lines that were taken for a person, each with its call.
+fn lines_of(store: &Store, person: &str) -> Result<Vec<(String, usize)>, Refusal> {
     let sql = "SELECT session, place FROM party WHERE person = ?1 ORDER BY session, place";
     let mut statement = store.db().prepare(sql)?;
     let lines = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    let lines: Vec<(String, usize)> = lines.collect::<Result<_, _>>()?;
-    let mut acts = Vec::new();
-    for (id, party) in lines {
-        let session = store.session(&id)?;
-        let records = store.records(&session, None)?;
-        let of_line = About::Participant { session: id.clone(), party };
-        // The newest yes of the line for each use and recipient.
-        let is_newest = |yes: &&Filed| {
-            !records.iter().any(|one| {
-                one.seq > yes.seq
-                    && one.about == of_line
-                    && is_yes(one.body.answer)
-                    && one.body.purpose == yes.body.purpose
-                    && one.body.recipient == yes.body.recipient
-            })
-        };
-        let yeses = records
-            .iter()
-            .filter(|one| one.about == of_line && is_yes(one.body.answer))
-            .filter(is_newest);
-        for yes in yeses {
-            // As the library judges it: in doubt a no reaches the yes, and one to its source
-            // does unless the yes came in a later answer.
-            let purposes = rules.with_sources(&yes.body.purpose);
-            let reaches = |no: &&Filed| {
-                let recipients = (&no.body.recipient, &yes.body.recipient);
-                let answers = (no.body.answer(), yes.body.answer());
-                let is_own = no.body.purpose == yes.body.purpose;
-                let is_later = matches!(answers, (Some(one), Some(other)) if one != other);
-                (no.seq > yes.seq || (!is_own && !is_later))
-                    && !is_yes(no.body.answer)
-                    && no.about.person() == Some(person)
-                    && no.about.session().is_none_or(|session| session == id)
-                    && purposes.contains(&no.body.purpose.as_str())
-                    && !matches!(recipients, (Some(one), Some(other)) if one != other)
-            };
-            let Some(no) = records.iter().rfind(reaches) else { continue };
-            acts.push(Act::No {
-                handle: random_name("rec_")?,
-                time: store.act_time(now),
-                about: of_line.clone(),
-                purpose: yes.body.purpose.clone(),
-                recipient: yes.body.recipient.clone(),
-                answer: no.body.answer,
-                prompt: None,
-                by: "erasure".to_owned(),
-                answer_id: no.body.answer().map(ToOwned::to_owned),
-            });
-        }
-    }
-    Ok(acts)
+    Ok(lines.collect::<Result<_, _>>()?)
 }
 
 /// An open objection for all calls of a person goes with them. Each line that was taken for them
-/// gets one of its own, which names nobody.
-fn objections_of_lines(store: &Store, person: &str, now: u64) -> Result<Vec<Act>, Refusal> {
-    let sql = "SELECT session, place FROM party WHERE person = ?1
-        AND EXISTS (SELECT 1 FROM objection WHERE person = ?1 AND overruled IS NULL)
-        ORDER BY session, place";
-    let mut statement = store.db().prepare(sql)?;
-    let lines = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    let lines: Vec<(String, usize)> = lines.collect::<Result<_, _>>()?;
-    let objection = |(session, party)| {
+/// and has none gets one of its own, which names nobody.
+fn objections_of_lines(
+    store: &Store,
+    person: &str,
+    lines: Vec<(String, usize)>,
+    now: u64,
+) -> Result<Vec<Act>, Refusal> {
+    if open_objection(store, &About::Person { person: person.to_owned(), session: None })?.is_none()
+    {
+        return Ok(Vec::new());
+    }
+    let mut acts = Vec::new();
+    for (session, party) in lines {
         let about = About::Participant { session, party };
-        Ok(Act::Objection { id: random_name("obj_")?, time: store.act_time(now), about })
-    };
-    lines.into_iter().map(objection).collect()
+        if open_objection(store, &about)?.is_none() {
+            let id = random_name("obj_")?;
+            acts.push(Act::Objection { id, time: store.act_time(now), about });
+        }
+    }
+    Ok(acts)
 }
 
 #[cfg(test)]
@@ -319,11 +278,9 @@ mod tests {
         serde_json::from_value(value).expect("a request")
     }
 
-    /// A withdrawal of 0.2 names no answer. A yes of a later answer ends it all the same, for what
-    /// is made from the recording too, and an erasure takes it along.
-    #[test]
-    fn a_no_of_0_2_is_an_answer_of_its_own() {
-        let place = std::env::temp_dir().join(format!("consent-old-no-{}", std::process::id()));
+    /// A server with its files, and rules for two purposes.
+    fn service(name: &str) -> (std::path::PathBuf, Service) {
+        let place = std::env::temp_dir().join(format!("consent-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&place);
         std::fs::create_dir_all(&place).expect("a directory");
         let places = Places {
@@ -340,7 +297,37 @@ mod tests {
         crate::tokens::create_token(&places.tokens, "x", &[crate::tokens::Right::Ask], false)
             .expect("a token");
         let service = Service::open(&places, None, Clock::new(|| NOW), None).expect("a service");
+        (place, service)
+    }
 
+    /// The other volume is gone. Whoever says the same again hears that too.
+    #[test]
+    fn a_repeated_no_says_that_its_second_copy_is_missing() {
+        let (place, service) = service("no-copy");
+        service.put_person("per_john", &read(json!({"contacts": []}))).expect("known");
+        let new = service.new_session(&read(json!({"parties": [{"kind": "human"}]})));
+        let new = new.expect("a call");
+        let call = new["session"].as_str().expect("a name");
+        let no = || {
+            let body = json!({"party": 0, "answers": {"record": false}, "by": "key-press"});
+            service.answers(call, &read(body)).expect("filed")["second_copy"].clone()
+        };
+        let name = || {
+            let body = read(json!({"taken_for": "per_john"}));
+            service.change_party(call, 0, &body).expect("known")["second_copy"].clone()
+        };
+        assert_eq!([no(), no()], [true, true]);
+        service.store().break_stop_log();
+        assert_eq!([name(), name(), no(), no()], [false; 4]);
+        drop(service);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// A withdrawal of 0.2 names no answer. A yes of a later answer ends it all the same, for what
+    /// is made from the recording too, and an erasure takes it along.
+    #[test]
+    fn a_no_of_0_2_is_an_answer_of_its_own() {
+        let (place, service) = service("old-no");
         service.put_person("per_john", &read(json!({"contacts": []}))).expect("known");
         let new = || {
             let john = json!({"kind": "human", "taken_for": "per_john"});
@@ -370,6 +357,7 @@ mod tests {
                 prompt: None,
                 by: "line".to_owned(),
                 answer_id: None,
+                stands_at: None,
             };
             service.store().stop(NOW, &[old], |_| Ok(())).expect("done");
         };
@@ -388,7 +376,7 @@ mod tests {
         stop("rec_old_2");
         press(&erased, json!({"transcribe": true}));
         service.erase("per_john", false).expect("erased");
-        assert_eq!(why(&third, "transcribe"), "withdrawn");
+        assert_eq!(why(&third, "transcribe"), "source-withdrawn");
         assert_eq!(why(&erased, "transcribe"), Value::Null, "the yes is of a later answer");
         drop(service);
         std::fs::remove_dir_all(&place).expect("removed");
