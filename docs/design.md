@@ -162,6 +162,9 @@ consent, and what was done before stays lawful.
 | Earlier decisions | Listed | Listed **and marked doubtful** |
 | Ends by | A new yes | A member of staff closes it, with a reason |
 
+Each stop is filed for the line on which it was said, and for the person if it reaches them. A name can be
+wrong or go: what was said on the line stays with it.
+
 **Stopping is cheap, deleting is checked.** A false stop costs the operator some use of data;
 a refused true stop costs a person their right.
 
@@ -342,7 +345,7 @@ erased people, and the server cannot see from the file that it is old. So:
 
 1. **A stop log.** Each act that ends a yes is also written to a second file, on another volume
    that is not part of the backup: a refusal, a withdrawal, a dispute, an erasure, a change of a
-   contact, and somebody who joins. It is sealed. An erasure
+   contact, somebody who joins, and whom a line is taken for. It is sealed. An erasure
    blanks the acts that name the person, and the chain over their hashes still holds. "Done" is
    said when both are on disk. Beside it is a mark that says how far the database had come.
 2. **At each start** the database is compared with the stop log, the mark and the last checkpoint.

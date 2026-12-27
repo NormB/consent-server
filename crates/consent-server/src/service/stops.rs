@@ -7,12 +7,13 @@ use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Outcome, Service, lock, name, party, purpose, recipient};
+use super::noes::{Said, noes_of_line, reached};
+use super::{Outcome, Service, lock, name, purpose, recipient};
 use crate::clock::{day, day_from_text, to_text};
 use crate::crypto::{base64url, random_name};
 use crate::error::Refusal;
-use crate::model::{About, Act, AnswerWord, Found, Proof};
-use crate::store::{Filed, Session, Store, handles_of, is_yes};
+use crate::model::{About, Act, AnswerWord, Found};
+use crate::store::{LOST_CALL, Session, Store, handles_of, person_code};
 
 /// How many wrong references one client of a caller can send in a minute, and all of
 /// them together. The second one keeps guessing slow, and a page with many visitors has to
@@ -82,61 +83,6 @@ pub(super) struct Whom<'a> {
     pub(super) client: Option<&'a str>,
 }
 
-fn is_staff(db: &Connection, person: &str) -> Result<bool, Refusal> {
-    let sql = "SELECT staff FROM person WHERE id = ?1";
-    Ok(db.query_row(sql, [person], |row| row.get(0)).optional()?.unwrap_or(false))
-}
-
-/// The person whom a line was taken for, if a stop from this line reaches them. A
-/// member of staff is reached only with a login.
-pub(super) fn reached<'a>(
-    store: &Store,
-    session: &'a Session,
-    place: usize,
-) -> Result<Option<&'a str>, Refusal> {
-    let line = party(session, place)?;
-    let Some(person) = line.person.as_deref() else { return Ok(None) };
-    let is_reached = !is_staff(store.db(), person)? || line.link.contains(&Proof::StaffLogin);
-    Ok(is_reached.then_some(person))
-}
-
-/// What was said since the last yes that a stop on a line of this conversation can reach. It is
-/// nothing if a record cannot be read, or if the stop log may lack something: then the stop is
-/// filed again.
-pub(super) fn said(store: &Store, session: &Session, person: Option<&str>) -> Vec<Filed> {
-    if store.closed.is_some() {
-        return Vec::new();
-    }
-    let read = || {
-        let mut records = store.records(session, None)?;
-        let yeses = records.iter().filter(|one| is_yes(one.body.answer)).map(|one| one.seq);
-        let last = yeses.max().unwrap_or_default();
-        // A no for all calls of a person also reaches what lines agreed to in the other ones.
-        let last = last.max(person.map_or(Ok(0), |person| store.last_yes_of(person))?);
-        records.retain(|one| one.seq > last);
-        Ok::<_, crate::Error>(records)
-    };
-    read().unwrap_or_else(|error| {
-        eprintln!("consent-server: {error}. The stop is filed all the same");
-        Vec::new()
-    })
-}
-
-/// The no in `said` that says all that this one would.
-pub(super) fn already_said<'a>(
-    said: &'a [Filed],
-    about: &About,
-    purpose: &str,
-    recipient: Option<&str>,
-) -> Option<&'a Filed> {
-    said.iter().find(|one| {
-        one.about == *about
-            && one.body.purpose == purpose
-            && (one.body.recipient.is_none() || one.body.recipient.as_deref() == recipient)
-            && (about.session().is_some() || one.since == Some(0))
-    })
-}
-
 /// One yes, for whoever has to chase what came of it.
 fn decision(row: &Row<'_>) -> rusqlite::Result<Value> {
     let time = |time: Option<u64>| time.map(to_text);
@@ -150,6 +96,19 @@ fn decision(row: &Row<'_>) -> rusqlite::Result<Value> {
         "ended": time(row.get(6)?),
         "doubtful": row.get::<_, bool>(7)?,
     }))
+}
+
+/// Whether a dispute is also about a yes for all calls that was given in one that is deleted.
+fn has_lost_call(db: &Connection, dispute: &str) -> Result<bool, Refusal> {
+    let sql = format!("SELECT EXISTS ({LOST_CALL})");
+    Ok(db.query_row(&sql, [dispute], |row| row.get(0))?)
+}
+
+/// Whether somebody was taken for this person in a call, or agreed there in their name.
+fn is_call_of(db: &Connection, call: &str, person: Option<&str>) -> Result<bool, Refusal> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM party WHERE session = ?1 AND person = ?2)
+        OR EXISTS (SELECT 1 FROM record WHERE person = ?2 AND (session = ?1 OR origin = ?1))";
+    Ok(db.query_row(sql, params![call, person], |row| row.get(0))?)
 }
 
 /// Every decision that rests on one of the records that `which` finds.
@@ -212,14 +171,14 @@ impl Service {
             whom.push(About::Person { person: person.clone(), session });
         }
         // The same again would change nothing, and each later question has to read it.
-        let said = said(&store, &session, person.as_deref());
+        let said = Said::read(&store, &session, place, person.as_deref());
         let settings = self.settings();
         let rules = &settings.rules.rules;
         let one = new.purpose.as_deref().map(purpose).transpose()?;
         // Whoever has said a no to many single things says it to all of them with the next one.
         let is_narrow =
             |to: Option<&str>, purpose: &Purpose| to.is_some() || rules.get(purpose).is_none();
-        let narrow = said.iter().filter(|no| {
+        let narrow = said.noes().filter(|no| {
             no.about == whom[0]
                 && no
                     .body
@@ -244,7 +203,7 @@ impl Service {
         let answer_id = random_name("ans_")?;
         let mut acts = Vec::new();
         for purpose in purposes {
-            let is_new = |about: &&About| already_said(&said, about, &purpose, recipient).is_none();
+            let is_new = |about: &&About| said.find(about, &purpose, recipient).is_none();
             for about in whom.iter().filter(is_new) {
                 acts.push(Act::No {
                     handle: random_name("rec_")?,
@@ -256,6 +215,7 @@ impl Service {
                     prompt: None,
                     by: if whole { "line" } else { "reference" }.to_owned(),
                     answer_id: Some(answer_id.clone()),
+                    stands_at: None,
                 });
             }
         }
@@ -437,24 +397,56 @@ impl Service {
         let now = self.clock.now();
         // What was disputed can be a yes again.
         store.ready(now).map_err(|why| Refusal::new(503, "not-ready", why))?;
-        let sql = "SELECT person, session FROM dispute WHERE id = ?1 AND closed IS NULL";
-        let found: Option<(Option<String>, Option<String>)> =
-            store.db().query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
-        let Some((person, session)) = found else {
+        // Without a person whom it reached, it is about whomever its line is taken for.
+        let sql = "SELECT person, session, coalesce(person, (SELECT p.person FROM party p
+                WHERE p.session = x.session AND p.place = x.party))
+            FROM dispute x WHERE id = ?1 AND closed IS NULL";
+        let found =
+            store.db().query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+        let found: Option<(Option<String>, Option<String>, Option<String>)> = found.optional()?;
+        let Some((person, session, whom)) = found else {
             return Err(Refusal::new(404, "unknown-dispute", "there is no such open dispute"));
         };
-        let calls = match close.outcome {
+        let mut calls = match close.outcome {
             Found::SamePerson => Vec::new(),
             Found::OtherPerson if close.calls.is_empty() => session.iter().cloned().collect(),
             Found::OtherPerson => close.calls.clone(),
         };
-        if close.outcome == Found::OtherPerson && calls.is_empty() {
+        calls.sort_unstable();
+        calls.dedup();
+        let is_other = close.outcome == Found::OtherPerson;
+        // A yes for all calls from one that was deleted has no call that could be named.
+        if is_other && calls.is_empty() && !has_lost_call(store.db(), id)? {
             let text = "calls: name the calls in which it was somebody else";
             return Err(Refusal::new(400, "no-calls", text));
         }
-        let (time, outcome) = (store.act_time(now), close.outcome);
-        let act = Act::DisputeClosed { id: id.to_owned(), time, outcome, calls };
-        let ((), copied) = store.stop(now, &[act], |change| {
+        for call in calls.iter().filter(|call| session.as_deref() != Some(call.as_str())) {
+            if !is_call_of(store.db(), call, whom.as_deref())? {
+                let text = "calls: nobody was taken for this person in one of them. The dispute \
+                            stays open";
+                return Err(Refusal::new(404, "unknown-session", text));
+            }
+        }
+        // Whoever was on the line said no all the same. A no of before 0.3.3 can be filed in this
+        // name only. What this person said in other calls does not concern the line any more.
+        let mut acts = Vec::new();
+        if let Some(whom) = &whom {
+            for call in &calls {
+                let session = store.session(call)?;
+                for line in session.parties.iter().filter(|line| line.person.as_ref() == Some(whom))
+                {
+                    acts.extend(noes_of_line(&store, &session, line.place, whom, true)?);
+                }
+            }
+        }
+        acts.push(Act::DisputeClosed {
+            id: id.to_owned(),
+            time: store.act_time(now),
+            outcome: close.outcome,
+            calls,
+            person: whom.filter(|_| is_other).map(|whom| person_code(&store.keys, &whom)),
+        });
+        let ((), copied) = store.stop(now, &acts, |change| {
             let act = json!({"by": close.by, "reason": close.reason});
             change.staff_act(&act, session.as_deref(), person.as_deref())
         })?;

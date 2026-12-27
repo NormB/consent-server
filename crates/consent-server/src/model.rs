@@ -330,6 +330,10 @@ pub(crate) struct Body {
     /// A random word that all records of one answer have. Those of 0.2 have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) answer_id: Option<String>,
+    /// For a no that was filed a second time, for a line whose name went: the number of the first
+    /// one, if the line agreed to anything since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stands_at: Option<u64>,
     /// It was filed while the server ran with an emulation of signed numbers. Such a yes
     /// is none for a server that does not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -364,6 +368,7 @@ impl Body {
             level: 0,
             replaces: None,
             answer_id: None,
+            stands_at: None,
             test: false,
         }
     }
@@ -442,6 +447,8 @@ pub(crate) enum Act {
         by: String,
         #[serde(default)]
         answer_id: Option<String>,
+        #[serde(default)]
+        stands_at: Option<u64>,
     },
     /// Every use of what was filed for a person, or in one call for them.
     Dispute {
@@ -464,6 +471,10 @@ pub(crate) enum Act {
         outcome: Found,
         /// The calls in which it was somebody else.
         calls: Vec<String>,
+        /// Whom they were taken for, as a code over the id like that of an erasure: this act stays
+        /// when the person is gone. One from before 0.3.3 has none.
+        #[serde(default)]
+        person: Option<String>,
     },
     /// Somebody does not want that the operator keeps call data for its own interest: of this
     /// call, or of all calls of a person.

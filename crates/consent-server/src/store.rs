@@ -188,6 +188,10 @@ const SESSION_OPEN: &str =
 /// For [`SESSIONS_BESIDE`], and no part of a format either.
 const SESSION_BEGAN: &str = "CREATE INDEX IF NOT EXISTS session_began ON session (began)";
 
+/// For the acts that the stop log lacks, while it cannot be written. It is no part of a format.
+const STOP_UNCOPIED: &str =
+    "CREATE INDEX IF NOT EXISTS stop_uncopied ON stop (number) WHERE NOT copied";
+
 /// The conversations that began in a time, but for one and for those that were over at another
 /// time, with what a recorder knows them by.
 const SESSIONS_BESIDE: &str = "SELECT calls, began, ended FROM session INDEXED BY session_began
@@ -237,6 +241,7 @@ fn crash_point(name: &str) {
 }
 
 #[derive(Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "each one is about something else")]
 pub(crate) struct Store {
     db: Connection,
     pub(crate) keys: StoreKeys,
@@ -251,6 +256,9 @@ pub(crate) struct Store {
     is_test: bool,
     /// The rules have an end for what is stored, so a wrong clock could remove it.
     has_end: bool,
+    /// The stop log can lack acts that the database has.
+    is_behind: bool,
+    pub(crate) last_yes: LastYes,
     /// The day on which all that was too old was last removed, and under which rules.
     swept: Option<(u64, Keep)>,
     _lock: File,
@@ -335,6 +343,7 @@ pub(crate) struct Filing<'a> {
 /// A record with what the working tables know of it.
 #[derive(Debug, Clone)]
 pub(crate) struct Filed {
+    /// Its number, by which it is known whether a no or a yes was later.
     pub(crate) seq: u64,
     pub(crate) about: About,
     pub(crate) body: Body,
@@ -368,6 +377,16 @@ pub(crate) struct Session {
     pub(crate) parties: Vec<Party>,
 }
 
+/// The numbers of the last yeses that can turn out to be somebody's. Nobody has to search for them:
+/// at a start both are that of the last entry, and then one more no is filed than has to be.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LastYes {
+    /// The last one of a line without a name.
+    pub(crate) nobodys: u64,
+    /// The last one for all calls of a person, whoever that is.
+    pub(crate) for_all: u64,
+}
+
 /// A change that is all there or not at all.
 pub(crate) struct Change<'a> {
     pub(crate) db: rusqlite::Transaction<'a>,
@@ -375,6 +394,7 @@ pub(crate) struct Change<'a> {
     signer: &'a Signer,
     is_test: bool,
     head: Head,
+    last_yes: LastYes,
     /// The time of this change.
     pub(crate) now: u64,
 }
@@ -566,8 +586,10 @@ impl Store {
         upgrade(&mut db)?;
         db.execute(SESSION_OPEN, [])?;
         db.execute(SESSION_BEGAN, [])?;
+        db.execute(STOP_UNCOPIED, [])?;
         let head = read_head(&db)?;
         let (stop_log, found) = StopLog::open(stop_log, &keys.stops)?;
+        let last_yes = LastYes { nobodys: head.seq, for_all: head.seq };
         let mut store = Self {
             db,
             keys,
@@ -578,6 +600,8 @@ impl Store {
             failed: false,
             is_test,
             has_end: false,
+            is_behind: false,
+            last_yes,
             swept: None,
             _lock: lock,
         };
@@ -586,6 +610,7 @@ impl Store {
             Err(why) => Err(why),
         };
         store.closed = compared.err();
+        store.is_behind = true;
         Ok(store)
     }
 
@@ -593,7 +618,10 @@ impl Store {
     fn compare(&mut self, found: stop_log::Found) -> Result<Result<(), String>, Error> {
         match examine(&self.db, &self.keys, self.signer.public(), &self.head, found)? {
             Finding::Fits(false) => {}
-            Finding::Fits(true) => drop(self.copy_stops()),
+            Finding::Fits(true) => {
+                self.is_behind = true;
+                self.copy_stops();
+            }
             Finding::Unclear(why) => return Ok(Err(why)),
             Finding::Behind(missing) => {
                 self.catch_up(&missing)?;
@@ -611,6 +639,10 @@ impl Store {
         let acts = acts.collect::<Result<Vec<_>, Error>>()?;
         // With the time of the last entry: whether the clock is right is judged afterwards.
         self.change_at(self.head.time, |change| {
+            if !missing.is_empty() {
+                // The stop log goes on after what the copy has, so it got all of that later.
+                change.db.execute("UPDATE stop SET copied = 1 WHERE NOT copied", [])?;
+            }
             for (act, line) in acts.iter().zip(missing) {
                 change.add_stop(line)?;
                 // One without its text is about somebody or something that is removed further on.
@@ -723,7 +755,8 @@ impl Store {
         if self.failed {
             return Err(Refusal::new(503, "not-ready", "the storage failed"));
         }
-        let has_all = lines.is_empty() || self.copy_stops();
+        // Also without a line: whoever says something again hears whether it is in both.
+        let has_all = self.copy_stops();
         let now = self.act_time(now);
         let db = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut change = Change {
@@ -732,10 +765,11 @@ impl Store {
             signer: &self.signer,
             is_test: self.is_test,
             head: self.head.clone(),
+            last_yes: self.last_yes,
             now,
         };
         let result = work(&mut change)?;
-        let Change { db, head, .. } = change;
+        let Change { db, head, last_yes, .. } = change;
         if head != self.head {
             let sql = "UPDATE head SET epoch = ?1, seq = ?2, chain = ?3, time = ?4, stops = ?5,
                 stop_mac = ?6";
@@ -758,6 +792,8 @@ impl Store {
             return Err(error.into());
         }
         crash_point("after-commit");
+        self.is_behind |= !copied;
+        self.last_yes = last_yes;
         if head != self.head {
             let new_epoch = head.epoch != self.head.epoch;
             self.head = head;
@@ -771,6 +807,9 @@ impl Store {
     /// Writes the acts to the stop log that it could not take earlier. Returns whether
     /// it has them all.
     pub(crate) fn copy_stops(&mut self) -> bool {
+        if !self.is_behind {
+            return true;
+        }
         let copy = |store: &mut Self| -> Result<(), Error> {
             let lines = read_lines(&store.db, "WHERE NOT copied")?;
             if !lines.is_empty() {
@@ -779,7 +818,9 @@ impl Store {
             }
             Ok(())
         };
-        copy(self).inspect_err(|error| eprintln!("consent-server: {error}")).is_ok()
+        let copied = copy(self).inspect_err(|error| eprintln!("consent-server: {error}")).is_ok();
+        self.is_behind = !copied;
+        copied
     }
 
     /// The numbers of the acts that name a person.
@@ -794,8 +835,13 @@ impl Store {
     }
 
     /// Removes from the stop log what an erasure has blanked here. If it cannot, it is
-    /// tried again at each checkpoint and at each start. Returns whether it is done.
+    /// tried again at each checkpoint and at each start. Returns whether it is done. While the
+    /// server is closed it waits for the release: the file can have acts that nobody has here, and
+    /// with one of the database alone the next start would not see that.
     pub(crate) fn rewrite_stops(&mut self) -> bool {
+        if self.closed.is_some() {
+            return false;
+        }
         let rewrite = |store: &mut Self| -> Result<(), Error> {
             let sql = "SELECT rewrite FROM head";
             if store.db.query_row(sql, [], |row| row.get::<_, bool>(0))? {
@@ -855,8 +901,8 @@ impl Store {
             now,
         )?;
         self.db.execute("UPDATE stop SET copied = 1 WHERE NOT copied", [])?;
+        (self.closed, self.is_behind) = (None, false);
         self.rewrite_stops();
-        self.closed = None;
         Ok(())
     }
 
@@ -916,11 +962,26 @@ impl Store {
         session: &Session,
         purposes: Option<&[&str]>,
     ) -> Result<Vec<Filed>, Error> {
-        records(&self.db, self.signer.public(), session, purposes, self.is_test)
+        records(&self.db, self.signer.public(), session, purposes, self.is_test, false)
     }
 
-    /// The number of the last yes that a no for all calls of a person can reach: one of theirs, or
-    /// one of a line that is taken for them. 0 if there is none.
+    /// The same, for whoever must not lose a no: a record that was changed in the database is one,
+    /// to all recipients, because nobody can tell what it was.
+    pub(crate) fn records_in_doubt(&self, session: &Session) -> Result<Vec<Filed>, Error> {
+        records(&self.db, self.signer.public(), session, None, self.is_test, true)
+    }
+
+    /// Whether anything here is about this person. After a restore that can be without their file.
+    pub(crate) fn knows(&self, person: &str) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1)
+            OR EXISTS (SELECT 1 FROM contact WHERE person = ?1)
+            OR EXISTS (SELECT 1 FROM party WHERE person = ?1)
+            OR EXISTS (SELECT 1 FROM record WHERE person = ?1)";
+        Ok(self.db.query_row(sql, [person], |row| row.get(0))?)
+    }
+
+    /// The number of the last yes of a person, or of a line that is taken for them. 0 if there is
+    /// none.
     pub(crate) fn last_yes_of(&self, person: &str) -> Result<u64, Error> {
         let sql = "SELECT coalesce(max(seq), 0) FROM (
                 SELECT seq FROM record WHERE person = ?1
@@ -958,7 +1019,8 @@ impl Store {
         let own = CallIds::open(&self.keys, &own)?;
         let mut statement = self.db.prepare_cached(SESSIONS_BESIDE)?;
         let began = session.began;
-        let until = session.ended.unwrap_or(now).min(began.saturating_add(DAY_MS));
+        // Also after its end: a recorder that did not hear of that can go on.
+        let until = now.min(began.saturating_add(DAY_MS));
         let from = began.saturating_sub(DAY_MS);
         let mut rows = statement.query(params![from, until, session.id, began])?;
         let mut found = Vec::new();
@@ -1104,6 +1166,13 @@ const IS_ABOUT: &str = "(
             WHERE p.session = x.session AND p.place = x.party AND p.person = r.person))
 )";
 
+/// The yeses for all calls in the dispute `?1` that were given in a call that is deleted. If it
+/// was somebody else, nobody can say of these who gave them.
+pub(crate) const LOST_CALL: &str = "SELECT r.seq FROM record r
+    JOIN disputed d ON d.record = r.seq JOIN event e ON e.seq = r.seq
+    WHERE d.dispute = ?1 AND r.session IS NULL AND r.origin IS NULL
+        AND e.body ->> '$.record.answer' = 'given'";
+
 /// The code over whom a record is about, and from when on it counts for all conversations.
 fn subject(salt: &[u8], about: &About, since: Option<u64>) -> String {
     // The members have a fixed order, so it is always the same text. It ends with its last
@@ -1218,13 +1287,14 @@ fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal>
 
 /// The records about a conversation and the persons in it, for these purposes or all. Each
 /// signature is checked: one that was changed in the database is an error, and so no
-/// answer is a yes.
+/// answer is a yes. `in_doubt` it is a no instead.
 fn records(
     db: &Connection,
     key: &PublicKey,
     session: &Session,
     purposes: Option<&[&str]>,
     is_test: bool,
+    in_doubt: bool,
 ) -> Result<Vec<Filed>, Error> {
     let persons: Vec<_> = session.parties.iter().filter_map(|p| p.person.as_deref()).collect();
     let sql = format!(
@@ -1233,7 +1303,7 @@ fn records(
                 SELECT 1 FROM disputed d JOIN dispute x ON x.id = d.dispute
                 WHERE d.record = r.seq AND x.closed IS NULL
             ) OR EXISTS (SELECT 1 FROM dispute x INDEXED BY dispute_open
-                WHERE x.closed IS NULL AND {IS_ABOUT}), r.since
+                WHERE x.closed IS NULL AND {IS_ABOUT}), r.since, r.purpose, e.time
         FROM record r JOIN event e USING (seq)
         WHERE NOT r.void AND (?2 IS NULL OR r.purpose IN (SELECT value FROM json_each(?2)))
             AND ((r.session = ?1 AND r.person IS NULL)
@@ -1250,11 +1320,20 @@ fn records(
         let about = about_of(row.get(1)?, row.get(2)?, row.get(3)?)?;
         let (salt, signed): (Vec<u8>, Option<String>) = (row.get(4)?, row.get(5)?);
         let since = row.get(8)?;
-        let mut body = signed
+        let body = signed
             .and_then(|signed| key.open(RECORD, &signed))
             .and_then(|text| serde_json::from_str::<Body>(&text).ok())
-            .filter(|body| body.handle == handle && body.subject == subject(&salt, &about, since))
-            .ok_or_else(|| Error::new(format!("record {handle} was changed in the database")))?;
+            .filter(|body| body.handle == handle && body.subject == subject(&salt, &about, since));
+        let mut body = match body {
+            Some(body) => body,
+            None if in_doubt => {
+                let what = Refused { handle, purpose: row.get(9)?, recipient: None };
+                Body::no(what, AnswerWord::Withdrawn, row.get(10)?, "unknown".to_owned())
+            }
+            None => {
+                return Err(Error::new(format!("record {handle} was changed in the database")));
+            }
+        };
         // An emulation says nothing about anybody. Its no does no harm.
         if body.test && is_yes(body.answer) && !is_test {
             continue;
@@ -1266,6 +1345,7 @@ fn records(
             .map(|one| one.seq);
         let since = since.or(body.since);
         let (seq, disputed) = (row.get(0)?, row.get(7)?);
+        let seq = body.stands_at.filter(|_| !is_yes(body.answer)).unwrap_or(seq);
         found.push(Filed { seq, about, body, since, replaces, disputed });
     }
     Ok(found)
@@ -1277,7 +1357,7 @@ impl Change<'_> {
         session: &Session,
         purposes: Option<&[&str]>,
     ) -> Result<Vec<Filed>, Error> {
-        records(&self.db, self.signer.public(), session, purposes, self.is_test)
+        records(&self.db, self.signer.public(), session, purposes, self.is_test, false)
     }
 
     /// Adds an entry to the journal. `text` has no name, number, person, call or
@@ -1398,6 +1478,19 @@ impl Change<'_> {
                 since
             ],
         )?;
+        if is_yes(body.answer) {
+            let sql = "SELECT EXISTS (SELECT 1 FROM party
+                WHERE session = ?1 AND place = ?2 AND person IS NOT NULL)";
+            match (about.session(), about.party()) {
+                (None, _) => self.last_yes.for_all = seq,
+                (Some(session), Some(party))
+                    if !self.db.query_row(sql, params![session, party], |row| row.get(0))? =>
+                {
+                    self.last_yes.nobodys = seq;
+                }
+                _ => {}
+            }
+        }
         // Whoever looks at an open dispute sees it too.
         let sql = format!(
             "INSERT INTO disputed (dispute, record) SELECT x.id, r.seq FROM record r, dispute x
@@ -1434,13 +1527,28 @@ impl Change<'_> {
 
     /// Does an act in the working tables and the journal. After a restore some of what
     /// it names is not there: a yes that was lost needs no stop.
+    #[expect(clippy::too_many_lines, reason = "one arm for each act")]
     fn apply(&mut self, act: &Act) -> Result<(), Refusal> {
         match act {
-            Act::No { handle, about, purpose, recipient, answer, prompt, by, time, answer_id } => {
+            Act::No {
+                handle,
+                about,
+                purpose,
+                recipient,
+                answer,
+                prompt,
+                by,
+                time,
+                answer_id,
+                stands_at,
+            } => {
                 let (handle, purpose) = (handle.clone(), purpose.clone());
                 let what = Refused { handle, purpose, recipient: recipient.clone() };
                 let mut body = Body::no(what, *answer, *time, by.clone());
                 (body.prompt, body.answer_id) = (prompt.clone(), answer_id.clone());
+                // Done again after a restore, it is later than each yes of the copy. A number that
+                // the copy has not reached would also be later than those that are still to come.
+                body.stands_at = stands_at.filter(|number| *number <= self.head.seq);
                 self.file_no(about.clone(), body)
             }
             Act::Objection { id, time, about } => self.object(id, *time, about),
@@ -1460,8 +1568,8 @@ impl Change<'_> {
                 }
                 self.dispute(id, *time, person.as_deref(), session.as_deref(), *party, lines)
             }
-            Act::DisputeClosed { id, time, outcome, calls } => {
-                self.close_dispute(id, *time, *outcome, calls)
+            Act::DisputeClosed { id, time, outcome, calls, person } => {
+                self.close_dispute(id, *time, *outcome, calls, person.as_deref())
             }
             Act::Delete { session, blanks, gone } => {
                 self.blank_stops(blanks)?;
@@ -1524,8 +1632,10 @@ impl Change<'_> {
             }
             Act::Replayed { token } => self.replayed(token),
             Act::TakenFor { session, party, person } => {
+                // After a restore the file of this person can be missing. What they said no to is
+                // in later acts, and has to find the line.
                 let sql = "UPDATE party SET person = ?3 WHERE session = ?1 AND place = ?2
-                    AND person IS NULL AND EXISTS (SELECT 1 FROM person WHERE id = ?3)";
+                    AND person IS NULL";
                 self.db.execute(sql, params![session, party, person])?;
                 self.touch(Some(session), None)
             }
@@ -1603,13 +1713,16 @@ impl Change<'_> {
         self.touch(session, person)
     }
 
-    /// Closes a dispute that is open.
+    /// Closes a dispute that is open. `code` is that of the person whom it was about. In an older
+    /// copy the dispute can be missing, or its line, and what somebody else agreed to in this
+    /// name must not count there either.
     fn close_dispute(
         &mut self,
         id: &str,
         time: u64,
         outcome: Found,
         calls: &[String],
+        code: Option<&str>,
     ) -> Result<(), Refusal> {
         // Without a person whom it reached, it is about whomever its line is taken for.
         let sql = "SELECT person, session, coalesce(person, (SELECT p.person FROM party p
@@ -1617,8 +1730,22 @@ impl Change<'_> {
             FROM dispute x WHERE id = ?1 AND closed IS NULL";
         let found = self.db.query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
         let found: Option<(Option<String>, Option<String>, Option<String>)> = found.optional()?;
-        let Some((person, session, whom)) = found else { return Ok(()) };
+        let is_open = found.is_some();
+        let (person, session, whom) = found.unwrap_or_default();
+        let whom = match (whom, code) {
+            (None, Some(code)) => self.find_person(code)?,
+            (whom, _) => whom,
+        };
+        if !is_open && whom.is_none() {
+            return Ok(());
+        }
         self.db.execute("UPDATE dispute SET closed = ?2 WHERE id = ?1", params![id, time])?;
+        if outcome == Found::OtherPerson {
+            let sql = format!("UPDATE record SET void = 1 WHERE seq IN ({LOST_CALL})");
+            self.db.execute(&sql, [id])?;
+            // What its lines agreed to is nobody's from now on.
+            self.last_yes.nobodys = self.head.seq;
+        }
         for call in calls {
             // What somebody else agreed to in this name never counts again, and the call is no
             // longer one of this person.
@@ -1647,6 +1774,8 @@ impl Change<'_> {
         }
         self.touch(None, Some(person))?;
         self.erase_calls(person)?;
+        // What the lines of this person agreed to is nobody's from now on.
+        self.last_yes.nobodys = self.head.seq;
         for sql in [
             "DELETE FROM basis WHERE record IN (SELECT seq FROM record WHERE person = ?1)",
             "DELETE FROM disputed WHERE record IN (SELECT seq FROM record WHERE person = ?1)",
@@ -1684,11 +1813,14 @@ impl Change<'_> {
             let sql = "UPDATE session SET calls = ?2, recorder = ?3 WHERE id = ?1";
             self.db.execute(sql, params![id, codes, mark])?;
         }
-        self.end_codes()
+        self.end_day()
     }
 
-    /// Removes the codes over Call-IDs that nobody needs any more.
-    fn end_codes(&self) -> Result<(), Refusal> {
+    /// Removes what is needed for a day only: the codes over Call-IDs, and the messages that are
+    /// about no call, or about one that was deleted.
+    fn end_day(&self) -> Result<(), Refusal> {
+        let sql = "DELETE FROM asked WHERE session IS NULL AND time < ?1";
+        self.db.execute(sql, [self.now.saturating_sub(DAY_MS)])?;
         let sql = "UPDATE session SET calls = NULL, recorder = NULL
             WHERE recorder = '' AND coalesce(ended, began) < ?1";
         self.db.execute(sql, [self.now.saturating_sub(DAY_MS)])?;
@@ -2017,6 +2149,7 @@ mod tests {
                 prompt: None,
                 by: "line".to_owned(),
                 answer_id: None,
+                stands_at: None,
             },
             Act::Objection {
                 id: format!("obj-{id}"),
@@ -2085,6 +2218,7 @@ mod tests {
             prompt: None,
             by: "line".to_owned(),
             answer_id: None,
+            stands_at: None,
         };
         let acts = [no("s0003"), no("s1005"), no("s0003")];
         store.stop(1000, &acts, |_| Ok(())).expect("done");

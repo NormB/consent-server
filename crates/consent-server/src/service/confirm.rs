@@ -545,6 +545,7 @@ impl Change<'_> {
                     level: 0,
                     replaces,
                     answer_id: Some(answer_id.clone()),
+                    stands_at: None,
                     test: false,
                 },
             })?;

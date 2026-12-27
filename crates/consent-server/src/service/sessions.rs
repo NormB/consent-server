@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-use super::stops::{already_said, reached, said};
+use super::noes::{Said, reached};
 use super::{Outcome, Service, name, number, party, purpose, recipient};
 use crate::clock::from_text;
 use crate::crypto::{random_below, random_name, seal};
@@ -84,7 +84,7 @@ pub(super) enum ScopeWord {
     All,
 }
 
-/// A member that only a yes needs. What is wrong with it must not lose a no beside it.
+/// A member that no no needs. What is wrong with it must not lose one beside it.
 #[derive(Debug)]
 struct ForYes<T>(Result<T, String>);
 
@@ -105,22 +105,24 @@ impl<T> ForYes<T> {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 #[expect(clippy::struct_field_names, reason = "the names are those of the interface")]
 pub(crate) struct Answers {
     party: usize,
     /// For each purpose yes or no.
-    answers: BTreeMap<String, bool>,
-    by: By,
+    answers: BTreeMap<String, ForYes<bool>>,
+    by: Option<ForYes<By>>,
     /// When the switchboard saw it.
     at: Option<ForYes<String>>,
     /// The text that was played.
     prompt: Option<ForYes<PromptWord>>,
     recipient: Option<ForYes<String>>,
     detail: Option<ForYes<DetailWord>>,
-    scope: Option<ScopeWord>,
+    scope: Option<ForYes<ScopeWord>>,
     /// How long the yes lasts.
     days: Option<ForYes<u64>>,
+    /// Members that are not known here. They are refused, and no no beside them is lost.
+    #[serde(flatten)]
+    unknown: BTreeMap<String, Value>,
 }
 
 /// What only a yes needs, as far as it is good. A no that does not say to whom is one to all.
@@ -130,9 +132,17 @@ struct Rest<'a> {
     seen: Option<u64>,
     detail: Option<DetailWord>,
     days: Option<u64>,
+    by: Option<By>,
+    /// It is for all conversations of this person.
+    all: bool,
 }
 
 impl Answers {
+    /// Whether there is a yes, or a no, to anything.
+    fn has(&self, yes: bool) -> bool {
+        self.answers.values().any(|one| one.0.as_ref().is_ok_and(|one| *one == yes))
+    }
+
     /// The rest of the answer, and the first thing that is wrong with it.
     fn rest(&self) -> (Rest<'_>, Option<Refusal>) {
         /// What is good, or else nothing.
@@ -160,13 +170,24 @@ impl Answers {
         });
         let detail = ForYes::read(self.detail.as_ref(), "detail");
         let days = ForYes::read(self.days.as_ref(), "days");
+        let by = ForYes::read(self.by.as_ref(), "by").and_then(|by| {
+            let missing = || Refusal::new(400, "bad-request", "by: it says how they answered");
+            by.map(Some).ok_or_else(missing)
+        });
+        let scope = ForYes::read(self.scope.as_ref(), "scope");
         let rest = Rest {
             recipient: good(to, &mut wrong),
             prompt: good(prompt, &mut wrong),
             seen: good(seen, &mut wrong),
             detail: good(detail, &mut wrong).copied(),
             days: good(days, &mut wrong).copied(),
+            by: good(by, &mut wrong).copied(),
+            all: good(scope, &mut wrong) == Some(&ScopeWord::All),
         };
+        if !self.unknown.is_empty() {
+            let text = "a member has a name that is not known here";
+            wrong.get_or_insert_with(|| Refusal::new(400, "bad-request", text));
+        }
         (rest, wrong)
     }
 }
@@ -215,7 +236,7 @@ impl Change<'_> {
 }
 
 /// Why this line cannot agree to anything in this way.
-fn why_no_yes(new: &Answers, rest: &Rest<'_>, line: &Party, all: bool) -> Option<Refusal> {
+fn why_no_yes(rest: &Rest<'_>, line: &Party) -> Option<Refusal> {
     let (status, code, text) = if rest.prompt.is_none() || rest.seen.is_none() {
         (400, "bad-request", "a yes needs prompt and at".to_owned())
     } else if rest.days.is_some_and(|days| days == 0 || days > MAX_DAYS) {
@@ -223,9 +244,9 @@ fn why_no_yes(new: &Answers, rest: &Rest<'_>, line: &Party, all: bool) -> Option
     } else if line.kind != KindWord::Human {
         let text = "a program can give no consent, and who is not known to be a person neither";
         (409, "not-a-person", text.to_owned())
-    } else if new.by == By::StaffLogin && !line.link.contains(&Proof::StaffLogin) {
+    } else if rest.by == Some(By::StaffLogin) && !line.link.contains(&Proof::StaffLogin) {
         (409, "not-staff", "nobody of the staff is logged in here".to_owned())
-    } else if all && line.link.is_empty() {
+    } else if rest.all && line.link.is_empty() {
         let text = "a yes for all conversations needs a line that is surely that person's";
         (409, "not-linked", text.to_owned())
     } else {
@@ -284,9 +305,16 @@ impl Service {
         let (session, time) = (id.to_owned(), store.act_time(now));
         // One more than there can be is there all the same, and nobody knows who it is.
         let kind = if place == MAX_PARTIES { KindWord::Unknown } else { new.kind };
-        let joined = Act::Joined { session, party: place, kind, time };
-        let child = Act::Child { session: id.to_owned(), party: place };
-        let acts = if new.child { vec![joined, child] } else { vec![joined] };
+        let mut acts = vec![Act::Joined { session, party: place, kind, time }];
+        if new.child {
+            acts.push(Act::Child { session: id.to_owned(), party: place });
+        }
+        // With the name come the noes of this person, so it is in the stop log too.
+        if let Some(person) = new.taken_for.clone().filter(|_| place < MAX_PARTIES)
+            && person_key(store.db(), &store.keys, &person).is_ok()
+        {
+            acts.push(Act::TakenFor { session: id.to_owned(), party: place, person });
+        }
         let done = store.stop(now, &acts, |change| {
             if place == MAX_PARTIES { Err(too_many) } else { change.add_party(id, place, new) }
         });
@@ -296,7 +324,7 @@ impl Service {
             Err(refusal) if refusal.status < 500 => {
                 store.stop(now, &acts, |_| Ok(()))?;
                 let detail = format!(
-                    "{}. The party is in the call as number {place}, without a name and a number",
+                    "{}. The party is in the call as number {place}, without what was refused",
                     refusal.detail
                 );
                 Err(Refusal { detail, ..refusal })
@@ -310,13 +338,28 @@ impl Service {
         let mut store = self.store();
         let session = store.session(id)?;
         let known = party(&session, place)?;
-        // It is a stop, so it counts whatever becomes of the rest.
-        let is_copied = if new.child && (!known.child || store.closed.is_some()) {
-            let child = Act::Child { session: id.to_owned(), party: place };
-            store.stop(self.clock.now(), &[child], |_| Ok(()))?.1
-        } else {
-            !new.child || store.copy_stops()
-        };
+        // A child, and somebody who said no in another call, are stops. They count whatever
+        // becomes of the rest.
+        let mut acts = Vec::new();
+        if new.child && (!known.child || store.closed.is_some()) {
+            acts.push(Act::Child { session: id.to_owned(), party: place });
+        }
+        // An act names nobody who is not known.
+        let mut not_known = None;
+        if let Some(person) = new.taken_for.clone().filter(|_| known.person.is_none()) {
+            match person_key(store.db(), &store.keys, &person) {
+                Ok(_) => {
+                    acts.push(Act::TakenFor { session: id.to_owned(), party: place, person });
+                }
+                Err(error) => not_known = Some(error),
+            }
+        }
+        if !acts.is_empty() {
+            store.stop(self.clock.now(), &acts, |_| Ok(()))?;
+        }
+        if let Some(error) = not_known {
+            return Err(error);
+        }
         if new.kind.is_some() && place >= MAX_PARTIES {
             let text = "this party stands for all who came after it, and nobody knows them";
             return Err(Refusal::new(409, "too-many", text));
@@ -328,14 +371,7 @@ impl Service {
             let text = "this line was taken for another person already";
             return Err(Refusal::new(409, "known", text));
         }
-        let mut acts = Vec::new();
-        if let Some(person) = new.taken_for.as_ref().filter(|_| known.person.is_none()) {
-            // An act names nobody who is not known.
-            person_key(store.db(), &store.keys, person)?;
-            let (session, person) = (id.to_owned(), person.clone());
-            acts.push(Act::TakenFor { session, party: place, person });
-        }
-        let ((), copied) = store.stop(self.clock.now(), &acts, |change| {
+        let ((), copied) = store.stop(self.clock.now(), &[], |change| {
             if let Some(kind) = &new.kind {
                 let sql = "UPDATE party SET kind = ?3 WHERE session = ?1 AND place = ?2";
                 change.db.execute(sql, params![id, place, word(kind)])?;
@@ -350,7 +386,7 @@ impl Service {
             change.event("party", &json!({}))?;
             change.touch(Some(id), None)
         })?;
-        Ok(json!({"party": place, "second_copy": copied && is_copied}))
+        Ok(json!({"party": place, "second_copy": copied}))
     }
 
     /// The call is over. What was agreed to still counts for its recording.
@@ -377,25 +413,34 @@ impl Service {
         let mut store = self.store();
         let session_now = store.session(id)?;
         let line = party(&session_now, new.party)?;
-        let all = new.scope == Some(ScopeWord::All);
-        if refusal.is_none() && new.answers.values().any(|yes| *yes) {
-            refusal = why_no_yes(new, &rest, line, all);
+        let all = rest.all;
+        if refusal.is_none() && new.has(true) {
+            refusal = why_no_yes(&rest, line);
         }
         // A no for all conversations reaches those that a withdrawal on this line reaches.
         let reached = reached(&store, &session_now, new.party)?.map(ToOwned::to_owned);
         let of_line = || About::Participant { session: id.to_owned(), party: new.party };
 
         let now = self.clock.now();
-        let by = match new.by {
-            By::KeyPress => "key-press",
-            By::Speech => "speech",
-            By::StaffLogin => "staff-login",
+        let by = match rest.by {
+            Some(By::KeyPress) => "key-press",
+            Some(By::Speech) => "speech",
+            Some(By::StaffLogin) => "staff-login",
+            None => "unknown",
         };
         let answer_id = random_name("ans_")?;
         let (mut acts, mut yeses, mut handles) = (Vec::new(), Vec::new(), Vec::new());
         // A purpose with a yes that the text did not ask for.
         let mut not_named = None;
-        for (word, yes) in &new.answers {
+        for (word, answer) in &new.answers {
+            let yes = match ForYes::read(Some(answer), word) {
+                Ok(Some(yes)) => *yes,
+                Ok(None) => continue,
+                Err(wrong) => {
+                    refusal.get_or_insert(wrong);
+                    continue;
+                }
+            };
             let known = purpose(word).and_then(|purpose| {
                 let unknown = || {
                     let text = format!("{word}: the rules do not name this purpose");
@@ -413,20 +458,21 @@ impl Service {
             // The line agrees for itself. For a person only that person's record counts,
             // and what it is worth is judged later.
             let of_person = line.person.clone().filter(|_| all || rule.about == Whom::Person);
-            let mut abouts = vec![match of_person {
-                Some(person) if *yes || !all => {
-                    About::Person { person, session: (!all).then(|| id.to_owned()) }
-                }
+            let abouts = if yes {
+                let person =
+                    |person| About::Person { person, session: (!all).then(|| id.to_owned()) };
+                vec![of_person.map_or_else(of_line, person)]
+            } else {
                 // The line said no too, whoever turns out to be on it.
-                _ => of_line(),
-            }];
-            if let (false, true, Some(person)) = (*yes, all, &reached) {
-                abouts.push(About::Person { person: person.clone(), session: None });
-            }
+                let (person, session) =
+                    if all { (reached.clone(), None) } else { (of_person, Some(id.to_owned())) };
+                let person = person.map(|person| About::Person { person, session });
+                std::iter::once(of_line()).chain(person).collect()
+            };
             for about in abouts {
                 let handle = random_name("rec_")?;
                 handles.push(json!({"purpose": word, "handle": handle}));
-                if !*yes {
+                if !yes {
                     acts.push(Act::No {
                         handle,
                         time: store.act_time(now),
@@ -437,6 +483,7 @@ impl Service {
                         prompt: rest.prompt.cloned(),
                         by: by.to_owned(),
                         answer_id: Some(answer_id.clone()),
+                        stands_at: None,
                     });
                     continue;
                 }
@@ -481,10 +528,10 @@ impl Service {
         }
         // The same no again would change nothing. Beside a yes it does: in one answer the no wins.
         if yeses.is_empty() {
-            let said = said(&store, &session_now, reached.as_deref());
+            let said = Said::read(&store, &session_now, new.party, reached.as_deref());
             acts.retain(|act| {
                 let Act::No { handle, about, purpose, recipient, .. } = act else { return true };
-                let earlier = already_said(&said, about, purpose, recipient.as_deref());
+                let earlier = said.find(about, purpose, recipient.as_deref());
                 let Some(earlier) = earlier else { return true };
                 for one in handles.iter_mut().filter(|one| one["handle"] == handle.as_str()) {
                     one["handle"] = earlier.body.handle.as_str().into();
@@ -528,6 +575,7 @@ impl Service {
                         level: 0,
                         replaces,
                         answer_id: Some(answer_id.clone()),
+                        stands_at: None,
                         test: false,
                     },
                 })?;
@@ -535,7 +583,7 @@ impl Service {
             Ok(reference)
         })?;
         if let Some(mut refusal) = refusal {
-            if new.answers.values().any(|yes| !yes) {
+            if new.has(false) {
                 refusal
                     .detail
                     .push_str(". Each no to a purpose that the rules name counts all the same");
@@ -546,7 +594,7 @@ impl Service {
         if let Some(reference) = reference {
             answer["reference"] = Value::String(reference);
         }
-        if all && new.answers.values().any(|yes| !yes) {
+        if all && new.has(false) {
             let word = if reached.is_some() { "person" } else { "conversation" };
             answer["reached"] = word.into();
         }
