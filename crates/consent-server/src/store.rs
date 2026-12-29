@@ -604,12 +604,14 @@ fn unlisted(keys: &StoreKeys, lines: &[Line]) -> Vec<u64> {
     if blank.is_empty() {
         return blank;
     }
+    let mut listed = HashSet::new();
     for line in lines {
         // One that cannot be read says nothing.
         if let Ok(Some(act)) = read_act(keys, line) {
-            blank.retain(|number| !act.blanks().contains(number));
+            listed.extend(act.blanks().iter().copied());
         }
     }
+    blank.retain(|number| !listed.contains(number));
     blank
 }
 
