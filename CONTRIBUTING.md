@@ -41,8 +41,14 @@ all of them.
 4. If somebody who uses the project would notice the change, add an
    [entry](#changelog-entries) under `[Unreleased]` in
    [CHANGELOG.md](CHANGELOG.md).
-5. Commit with a signature and a sign-off (below), and open a pull request
-   against `main`.
+5. Commit with a signature and a sign-off (below).
+6. Run `scripts/before-pr.sh`. It runs the checks of a pull request on your machine, as far
+   as the change can break them, and says what failed. For a change to the source of a
+   crate it also changes your lines one place at a time, and fails when no test notices
+   (`scripts/mutants.sh`). That needs `cargo-mutants`; on aarch64,
+   `cargo install --locked cargo-mutants@27.1.0` builds it.
+7. Open a pull request against `main`. With `--push` the script pushes the branch before
+   that, and leaves a record on the commit.
 
 A pull request is merged as one commit, whose message is the title and text of
 the pull request. Say there what changed and why.
@@ -51,20 +57,25 @@ the pull request. Say there what changed and why.
 
 | When | What |
 |---|---|
+| Before a pull request | `scripts/before-pr.sh`, on the machine of the author: the same, and whether a test notices a fault in the changed lines |
 | Each change of a pull request | What the change can break. The gate with rtpengine and the commands of the docs run if their files changed |
 | After the merge | Nothing a second time, if the checks passed on the very same tree. Otherwise `repository` and `rust` |
 | Every night on `main` | All of it, and 500 random restores of a backup |
 | A release | A build of the crate. It needs a tree whose checks passed and green nightly runs |
 
-`scripts/proven_tree.py` says when a tree counts as checked. What it cannot read counts as
+A step that is new in a workflow has to be in `scripts/before-pr.sh` too, or
+`scripts/test_before_pr.py` fails. `scripts/proven_tree.py` says when a tree counts as checked. What it cannot read counts as
 not checked. A nightly workflow also runs by hand: `gh workflow run ci.yml --ref main`.
 
 What the reviewer looks for:
 
 - Each change of behavior has a test that fails without it.
+- A function that is there already is used, not written again. `scripts/check_duplicates.py`
+  finds copies; those that stay are in `scripts/duplicates.txt`.
 - Each rule in [docs/spec.md](docs/spec.md) that is marked as built names its test.
 - What is unknown, missing or unclear ends in a no.
 - `unsafe` code is refused, and clippy's pedantic lints pass.
+- `crates/consent` only computes. Its `clippy.toml` refuses files, network, clock and programs there.
 - Comments and documentation say what the code does now, in plain words.
 - A claim about a standard names the document and the section.
 

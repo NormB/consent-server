@@ -47,7 +47,10 @@ check "tests of the release script" python3 -I scripts/test_release.py --quiet
 check "tests of the proof after a merge and the gate of a release" python3 -I scripts/test_proven_tree.py --quiet
 check "tests of the changelog check" python3 -I scripts/test_changelog.py --quiet
 check "tests of the report of a red night" python3 -I scripts/test_night_issue.py --quiet
+check "steps of the workflows and scripts/before-pr.sh" python3 -I scripts/test_before_pr.py --quiet
 check "form of the changelog" python3 -I scripts/check_changelog.py
+check "tests of the search for duplicates" python3 -I scripts/test_duplicates.py --quiet
+check "functions that are there twice" python3 -I scripts/check_duplicates.py
 check "tests of the list of standards" python3 -I scripts/test_standards.py --quiet
 check "the list of standards and README.md" python3 -I scripts/standards.py check
 check "tests of the check of the specification" python3 -I scripts/test_spec.py --quiet

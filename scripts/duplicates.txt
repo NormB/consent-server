@@ -1,0 +1,4 @@
+crates/consent-client/src/arguments.rs is_no_name = crates/consent-server/src/arguments.rs is_no_name
+crates/consent-client/src/arguments.rs read = crates/consent-server/src/arguments.rs read
+crates/consent-client/src/arguments.rs short = crates/consent-server/src/arguments.rs short
+crates/consent-server/src/model.rs person = crates/consent-server/src/model.rs session
