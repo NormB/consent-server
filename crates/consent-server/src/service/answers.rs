@@ -305,7 +305,7 @@ impl Service {
         let settings = self.settings();
         let rules = &settings.rules;
         let sql = "SELECT session, purpose, recipient, detail, ended FROM decision WHERE id = ?1";
-        let found = store.db().query_row(sql, [id], |row| {
+        let found = store.db().prepare_cached(sql)?.query_row([id], |row| {
             let ended: Option<u64> = row.get(4)?;
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, ended.is_some()))
         });
@@ -326,7 +326,8 @@ impl Service {
                 let sql = "SELECT count(*) FROM basis WHERE decision = ?1
                     AND record IN (SELECT value FROM json_each(?2))";
                 let values = params![id, json!(wanted).to_string()];
-                let known: u64 = store.db().query_row(sql, values, |row| row.get(0))?;
+                let known: u64 =
+                    store.db().prepare_cached(sql)?.query_row(values, |row| row.get(0))?;
                 if known != wanted.len() as u64 {
                     store.change(self.clock.now(), |change| {
                         change.rests_on(id, &given)?;

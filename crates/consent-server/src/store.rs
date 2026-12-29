@@ -41,6 +41,9 @@ pub(crate) use names::{NAME_REMOVED, Taken, lines_of, noes_of_line};
 
 /// Marks a file as one of this program: "cons".
 const APPLICATION_ID: i32 = 0x636f_6e73;
+/// How many statements stay compiled. It is more than there are calls of `prepare_cached`, so
+/// none takes the place of another one.
+const COMPILED: usize = 32;
 /// The format of the tables. A program refuses every other one.
 const FORMAT: i32 = 4;
 
@@ -358,6 +361,7 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
     // What is erased is overwritten.
     db.pragma_update(None, "secure_delete", true)?;
     db.pragma_update(None, "trusted_schema", false)?;
+    db.set_prepared_statement_cache_capacity(COMPILED);
     Ok(db)
 }
 
@@ -1483,7 +1487,7 @@ impl Store {
             let sql = "UPDATE head SET epoch = ?1, seq = ?2, chain = ?3, time = ?4, stops = ?5,
                 stop_mac = ?6";
             let Head { epoch, seq, chain, time, stops, stop_mac } = &head;
-            db.execute(sql, params![epoch, seq, chain, time, stops, stop_mac])?;
+            db.prepare_cached(sql)?.execute(params![epoch, seq, chain, time, stops, stop_mac])?;
         }
         // If only this fails, the stop still holds, and the answer says so.
         let copied = has_all && {
@@ -2287,7 +2291,10 @@ fn keep_good(db: &Connection, proofs: &mut Vec<Proof>, is_test: bool) -> Result<
     proofs.retain(|proof| {
         let Proof::SignedNumber { token, test, .. } = proof else { return true };
         let sql = "SELECT replayed FROM token WHERE value = ?1";
-        let replayed = db.query_row(sql, [token], |row| row.get::<_, bool>(0)).optional();
+        let replayed = db
+            .prepare_cached(sql)
+            .and_then(|mut statement| statement.query_row([token], |row| row.get::<_, bool>(0)))
+            .optional();
         match replayed {
             Ok(replayed) => !replayed.unwrap_or(false) && (is_test || !test),
             Err(error) => {
@@ -2301,7 +2308,7 @@ fn keep_good(db: &Connection, proofs: &mut Vec<Proof>, is_test: bool) -> Result<
 
 fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal> {
     let sql = "SELECT began, ended, deleted, aged, removed, doubt FROM session WHERE id = ?1";
-    let found = db.query_row(sql, [id], |row| {
+    let found = db.prepare_cached(sql)?.query_row([id], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
     });
     let Some((began, ended, deleted, aged, removed, doubt)) = found.optional()? else {
