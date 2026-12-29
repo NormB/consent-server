@@ -60,21 +60,28 @@ pub fn receipt(input: &str, sign: bool, place: usize) {
         let empty = signer.sign(KIND, "").expect("a signature");
         (signer, empty.split('.').next().unwrap_or_default().to_owned())
     });
-    let key = signer.public();
+    let open = |kind: &str, signed: &str| {
+        let opened = signer.public().open(kind, signed);
+        // What is remembered of an earlier text changes nothing.
+        for _ in 0..2 {
+            assert_eq!(signer.open(kind, signed), opened, "it is remembered");
+        }
+        opened
+    };
     if !sign {
         // The header of this key in front, so that what comes after it is read.
-        assert_eq!(key.open(KIND, &format!("{header}.{input}")), None, "nobody signed this");
-        assert_eq!(key.open(KIND, input), None, "nobody signed this");
+        assert_eq!(open(KIND, &format!("{header}.{input}")), None, "nobody signed this");
+        assert_eq!(open(KIND, input), None, "nobody signed this");
         return;
     }
     let signed = signer.sign(KIND, input).expect("a signature");
-    assert_eq!(key.open(KIND, &signed).as_deref(), Some(input), "its own text");
-    assert_eq!(key.open("consent-checkpoint", &signed), None, "it is of another kind");
+    assert_eq!(open(KIND, &signed).as_deref(), Some(input), "its own text");
+    assert_eq!(open("consent-checkpoint", &signed), None, "it is of another kind");
     let mut changed = signed.into_bytes();
     let place = place % changed.len();
     changed[place] = if changed[place] == b'A' { b'B' } else { b'A' };
     let changed = String::from_utf8(changed).expect("letters");
-    assert_eq!(key.open(KIND, &changed), None, "it was changed at {place}");
+    assert_eq!(open(KIND, &changed), None, "it was changed at {place}");
 }
 
 /// Reads the text with which a contact answers a question.

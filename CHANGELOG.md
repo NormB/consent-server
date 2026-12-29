@@ -8,6 +8,13 @@ where to read more.
 
 ## [Unreleased]
 
+### Changed
+
+- **`consent-server`: an answer checks the signature of each record once, not each time.**
+  - Was: Each question checked every record of everybody in the call again, for a member of staff also those of earlier calls.
+  - Effect: A renewed yes takes less than a third of the time. A record that was changed in the database is still an error.
+  - Limit: The first question after a start checks all of them.
+
 ### Added
 
 - **Website: a page lists the standards and drafts, each with its status.**
