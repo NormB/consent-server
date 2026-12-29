@@ -42,7 +42,7 @@ earlier begin then. Back up the data and the stop log before.
 | [`consent`](https://github.com/NormB/consent-server/blob/main/crates/consent/README.md) | The model and the decision, without network, files or clock |
 
 Each rule of the [specification](@/docs/spec.md) that is built names its test. The tests of the gate run
-with a real rtpengine, 12.5.1 of Debian 13. The calls are made by the tests.
+with a real rtpengine, built from its branch `master`. The calls are made by the tests.
 
 ## Signed numbers
 

@@ -372,7 +372,7 @@ is kept elsewhere, for example with scitt-server.
 
 **A server that nobody asks stops nothing.** So version 0.1 has one point of control: a
 *gate* for the media relay [rtpengine](https://github.com/sipwise/rtpengine). Its tests run with a
-real rtpengine, 12.5.1 of Debian 13, and with calls that the tests make. Nobody has used it in
+real rtpengine, built from its branch `master`, and with calls that the tests make. Nobody has used it in
 production.
 
 ```text
