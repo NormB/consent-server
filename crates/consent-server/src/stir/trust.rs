@@ -18,7 +18,7 @@ use x509_parser::prelude::FromDer as _;
 use x509_parser::revocation_list::CertificateRevocationList;
 use x509_parser::x509::X509Name;
 
-use super::certificate::{comparable, is_signed, path, read};
+use super::certificate::{Root, comparable, is_signed, path, read};
 use super::der::{SEQUENCE, item};
 use super::of_file;
 use crate::crypto::from_base64url;
@@ -58,7 +58,7 @@ struct List {
 /// Lists whose signatures were good.
 #[derive(Debug)]
 pub(crate) struct Trust {
-    authorities: Vec<Vec<u8>>,
+    authorities: Vec<Root>,
     /// Issuer and serial number.
     revoked: BTreeSet<(String, Vec<u8>)>,
     until: u64,
@@ -69,11 +69,12 @@ pub(crate) struct Trust {
 impl Trust {
     #[cfg(any(test, fuzzing))]
     pub(super) fn for_test(authorities: Vec<Vec<u8>>) -> Self {
+        let authorities = authorities.into_iter().map(Root::new).collect();
         let (revoked, administrator) = (BTreeSet::new(), Vec::new());
         Self { authorities, revoked, until: u64::MAX, sequence: 1, administrator }
     }
 
-    pub(super) fn authorities(&self) -> &[Vec<u8>] {
+    pub(super) fn authorities(&self) -> &[Root] {
         &self.authorities
     }
 
@@ -103,7 +104,7 @@ pub(super) fn certificates(pem: &str) -> Option<Vec<Vec<u8>>> {
 /// The key of whoever signed a list, if the administrator vouches for it.
 fn signer<'a>(
     chain: &'a [Vec<u8>],
-    administrator: &'a [Vec<u8>],
+    administrator: &'a [Root],
 ) -> Result<X509Certificate<'a>, String> {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
     let path = path(chain, administrator, now.as_secs())
@@ -133,17 +134,19 @@ pub(super) fn load(directory: &Path, is_test: bool) -> Result<Trust, Error> {
         }));
     }
 
+    let roots: Vec<_> = administrator.iter().cloned().map(Root::new).collect();
     let chain_of_list = chain(LIST_SIGNER)?;
-    let list_signer = signer(&chain_of_list, &administrator).map_err(wrong(LIST))?;
+    let list_signer = signer(&chain_of_list, &roots).map_err(wrong(LIST))?;
     let list = read_list(&text(LIST)?, &list_signer).map_err(wrong(LIST))?;
     let mut authorities = Vec::new();
     for pem in &list.authorities {
         let one = certificates(pem);
-        authorities.extend(one.ok_or_else(|| wrong(LIST)("an authority is no PEM".to_owned()))?);
+        let one = one.ok_or_else(|| wrong(LIST)("an authority is no PEM".to_owned()))?;
+        authorities.extend(one.into_iter().map(Root::new));
     }
 
     let chain_of_revoked = chain(REVOKED_SIGNER)?;
-    let revoked_signer = signer(&chain_of_revoked, &administrator).map_err(wrong(REVOKED))?;
+    let revoked_signer = signer(&chain_of_revoked, &roots).map_err(wrong(REVOKED))?;
     let (revoked, next) = read_revoked(&text(REVOKED)?, &revoked_signer).map_err(wrong(REVOKED))?;
     Ok(Trust {
         authorities,

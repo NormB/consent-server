@@ -100,19 +100,32 @@ fn is_authority(certificate: &X509Certificate<'_>) -> bool {
             .is_ok_and(|usage| usage.is_none_or(|usage| usage.value.key_cert_sign()))
 }
 
+/// A certificate that others can rest on.
+#[derive(Debug)]
+pub(super) struct Root {
+    /// Its name in the form of [`comparable`], so that only those with the name that is looked
+    /// for are read again. `None` if it cannot be read.
+    name: Option<String>,
+    der: Vec<u8>,
+}
+
+impl Root {
+    pub(super) fn new(der: Vec<u8>) -> Self {
+        Self { name: read(&der).map(|one| comparable(one.subject())), der }
+    }
+}
+
 /// The certificates from `chain[0]` up to one of `roots`. `Err` says whether one of them
 /// cannot be used, or whether nobody vouches for them.
 pub(super) fn path<'a>(
     chain: &'a [Vec<u8>],
-    roots: &'a [Vec<u8>],
+    roots: &'a [Root],
     now: u64,
 ) -> Result<Vec<X509Certificate<'a>>, Reason> {
-    let all = |list: &'a [Vec<u8>]| -> Vec<_> { list.iter().filter_map(|one| read(one)).collect() };
-    let mut others = all(chain);
+    let mut others: Vec<_> = chain.iter().filter_map(|one| read(one)).collect();
     if others.len() != chain.len() || others.is_empty() {
         return Err(Reason::BadCertificate);
     }
-    let roots = all(roots);
     let mut path = vec![others.remove(0)];
     while path.len() <= MAX_PATH {
         let Some(last) = path.last() else { break };
@@ -120,11 +133,12 @@ pub(super) fn path<'a>(
             return Err(Reason::BadCertificate);
         }
         let vouches = |one: &&X509Certificate<'_>| is_authority(one) && is_signed_by(last, one);
-        if let Some(root) = roots.iter().find(vouches) {
-            if !is_usable(root, now) {
+        let issuer = Some(comparable(last.issuer()));
+        let mut named = roots.iter().filter(|one| one.name == issuer);
+        if let Some(root) = named.find_map(|one| read(&one.der).filter(|one| vouches(&one))) {
+            if !is_usable(&root, now) {
                 return Err(Reason::BadCertificate);
             }
-            let root = root.clone();
             path.push(root);
             return Ok(path);
         }

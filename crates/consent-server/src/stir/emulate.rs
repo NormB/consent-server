@@ -384,6 +384,26 @@ mod tests {
     use super::super::trust::Trust;
     use super::*;
 
+    /// An authority that renews its key is on the list twice for a while.
+    #[test]
+    fn of_authorities_with_one_name_the_one_that_signed_is_found() {
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let now = u64::try_from(now).expect("a time");
+        let authority =
+            |name: &str| Party::new(name, &Role::Authority(1), 2, None).expect("an authority");
+        let (root, renewed, other) =
+            (authority("authority"), authority("authority"), authority("other"));
+        let own = Party::new("provider", &Role::Provider(None), 2, Some(&root)).expect("made");
+        let check = |roots: &[&[u8]]| {
+            let trust = Trust::for_test(roots.iter().map(|der| der.to_vec()).collect());
+            let chain = [own.der.clone()];
+            certificate::check_path(&chain, &trust, now, "12025550100").map(|_| ())
+        };
+        assert_eq!(check(&[b"none", &other.der, &renewed.der, &root.der]), Ok(()));
+        let missing = check(&[b"none", &other.der, &renewed.der]);
+        assert_eq!(missing, Err(Reason::UnknownAuthority));
+    }
+
     /// A company whose certificate may sign some claims only must not sign as if it could
     /// sign all.
     #[test]
