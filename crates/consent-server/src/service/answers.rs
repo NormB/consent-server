@@ -49,10 +49,10 @@ struct About<'a> {
 
 /// The answer of the library to a question at the time `now`. With `then` the
 /// conversation is as it was then, and times are counted in milliseconds.
-fn judge(
+fn judge<'a>(
     rules: &RulesFile,
     session: &Session,
-    records: &[Filed],
+    records: impl Iterator<Item = &'a Filed>,
     about: &About<'_>,
     now: u64,
     then: bool,
@@ -67,7 +67,6 @@ fn judge(
     // A recording takes what comes. Every other use is one of what is there already.
     question.is_from_now_on = about.purpose == RECORD;
     let records = records
-        .iter()
         .map(|one| {
             let (body, number) = (&one.body, one.seq);
             let mut record =
@@ -246,7 +245,7 @@ impl Service {
             return Ok(Err(with_basis(plain_no(store, rules, "deleted", text), true)));
         }
         let records = store.records(&session, Some(&rules.with_sources(about.purpose)))?;
-        Ok(match judge(rules, &session, &records, about, now, false)? {
+        Ok(match judge(rules, &session, records.iter(), about, now, false)? {
             Decision::Yes(yes) => Ok((yes, records)),
             Decision::No(reasons) => {
                 let has_objection = store.has_objection(&session.id)?;
@@ -431,20 +430,21 @@ impl Service {
             // While the clocks differ on whether a yes was said already, it has to be a yes with it
             // and without: it can be for less than the one whose place it takes.
             let is_between = |one: &Filed| one.takes_from() <= time && time < one.counts_from();
-            let all = |from: fn(&Filed) -> u64| -> Vec<Filed> {
-                records.iter().filter(|one| from(one) <= time).cloned().collect()
-            };
+            let all = |from: fn(&Filed) -> u64| records.iter().filter(move |one| from(one) <= time);
             let more = records.iter().any(is_between).then(|| {
-                let mut with = all(Filed::takes_from);
+                let mut with: Vec<_> = all(Filed::takes_from).cloned().collect();
                 for one in &mut with {
                     one.body.time = one.body.time.min(time);
                 }
                 with
             });
             let mut is_agreed = true;
-            for counted in std::iter::once(all(Filed::counts_from)).chain(more) {
-                for session in std::iter::once(&session).chain(&earlier) {
-                    let answer = judge(&settings.rules, session, &counted, &about, time, true)?;
+            for session in std::iter::once(&session).chain(&earlier) {
+                let counted = all(Filed::counts_from);
+                let answer = judge(&settings.rules, session, counted, &about, time, true)?;
+                is_agreed &= answer.is_yes();
+                if let Some(with) = &more {
+                    let answer = judge(&settings.rules, session, with.iter(), &about, time, true)?;
                     is_agreed &= answer.is_yes();
                 }
             }
