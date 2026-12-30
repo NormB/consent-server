@@ -3948,4 +3948,22 @@ mod tests {
         drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
     }
+
+    /// An act that nobody can read says of no blank line that it blanked it, and hides none.
+    #[test]
+    fn a_blank_act_is_told_also_beside_one_that_cannot_be_read() {
+        let keys = StoreKeys::new(&[7; 32]);
+        let line = |number, act| Line { number, act, hash: [0; 48], mac: [0; 48] };
+        let sealed = |text: &[u8]| Some(seal(&keys.fields, "stop", text).expect("sealed"));
+        let aged = serde_json::to_vec(&Act::Aged { blanks: vec![3] }).expect("a text");
+        // One that is no act, and one that this key did not seal.
+        for unread in [sealed(b"no act"), Some(vec![0; 60])] {
+            let mut lines = vec![line(1, None), line(2, unread), line(3, None)];
+            assert_eq!(unlisted(&keys, &lines), [1, 3]);
+            assert!(!blanks_are_listed(&keys, &lines));
+            lines.push(line(4, sealed(&aged)));
+            assert_eq!(unlisted(&keys, &lines), [1]);
+            assert!(!blanks_are_listed(&keys, &lines));
+        }
+    }
 }
