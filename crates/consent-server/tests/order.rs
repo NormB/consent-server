@@ -443,6 +443,26 @@ fn a_yes_for_less_ends_the_one_for_more_in_the_intervals_at_once() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Both have the same time, so the one for more never stood alone, although the other came later.
+#[test]
+fn a_yes_for_less_of_the_same_moment_leaves_no_interval_for_more() {
+    let server = Server::start("less-same-moment");
+    server.john_is_known();
+    let call = johns(&server);
+    server.advance(MINUTE);
+    let at = common::text(server.now() + 5 * u64::try_from(SECOND).expect("a number"));
+    say(&server, &call, &json!({"days": 60, "at": at})).expect("filed");
+    server.advance(10 * SECOND);
+    say(&server, &call, &json!({"detail": "summary", "at": at})).expect("filed");
+    let count = |detail: &str| {
+        let path = format!("/v1/sessions/{call}/agreed");
+        let body = json!({"purpose": "record", "detail": detail});
+        let agreed = server.post("recorder", &path, &body).expect("told");
+        agreed["intervals"].as_array().expect("a list").len()
+    };
+    assert_eq!((count("full"), count("summary")), (0, 1), "everything, and a summary");
+}
+
 #[test]
 fn a_yes_for_less_that_is_refused_changes_nothing() {
     let server = server("refused-less");

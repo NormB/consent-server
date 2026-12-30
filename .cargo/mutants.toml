@@ -4,4 +4,7 @@ test_tool = "nextest"
 exclude_re = [
     # It is itself the check that the fuzzer runs, and returns nothing.
     'fuzzing\.rs:.*replace receipt with \(\)',
+    # Whether a yes is between its two times. If none is, the second judgement has the same records
+    # as the first one, so one more of it changes nothing.
+    'answers\.rs:.*replace (&& with \|\||< with <=) in Service::agreed$',
 ]
