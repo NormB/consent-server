@@ -79,7 +79,7 @@ consent-client gate --url https://consent.example:8445 --token-file recorder.tok
 - Whoever reaches the control port of rtpengine can start a recording without the gate. The
   protocol has no protection, so keep it on a loopback address.
 
-The tests run with rtpengine 12.5.1 of Debian 13, without its kernel module.
+The tests run with rtpengine as it is on its branch `master` that day, without its kernel module.
 
 ## The library
 

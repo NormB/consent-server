@@ -1,7 +1,8 @@
 name: Recorder
 
-# Runs the tests of the gate against a real rtpengine, in a container. For a
-# change that can matter to them, and every night on main.
+# Runs the tests of the gate against a real rtpengine, built from its branch
+# master, in a container. For a change that can matter to them, and every night
+# on main.
 on:
   pull_request:
     paths: ['crates/consent-client/**', 'crates/consent-server/src/**', 'Cargo.*', 'scripts/check-rtpengine.sh', '.github/workflows/recorder.yml']
@@ -23,7 +24,7 @@ jobs:
   rtpengine:
     name: gate with rtpengine
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
