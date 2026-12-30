@@ -23,12 +23,13 @@ ELSEWHERE = ("github.event_name == 'push'", "github.event_name == 'schedule'", "
 # (workflow, step): (digest, the part of before-pr.sh, or a reason with a colon)
 STEPS = {
     ("ci.yml", "repository / actions/checkout"): ("ee0bc035", SETUP),
-    ("ci.yml", "repository / Install the pinned tools"): ("24a058dc", SETUP),
-    ("ci.yml", "repository / Text, secrets, spelling, links, scripts and workflows"): ("159fc061", "repository"),
-    # The sign-off is checked by the commit hook. Only GitHub sees the title and the text
-    # of the pull request, which it scans too.
+    ("ci.yml", "repository / Install the pinned tools"): ("21a93177", SETUP),
+    ("ci.yml", "repository / Text, secrets, spelling, links, scripts and workflows"): ("a4392857", "repository"),
+    # Only GitHub knows who signed a commit, and the title and the text of the pull request.
+    # So this step runs for a pull request that has the record too.
     ("ci.yml", "repository / Commit messages and sign-offs"): ("5df55804", "commit messages"),
-    ("ci.yml", "repository / Does the change concern the Rust code?"): ("76c1a7ec", "no check: the script runs the Rust checks for each change"),
+    ("ci.yml", "repository / Does the change concern the Rust code?"): ("fd2cb3d1", "no check: the script runs the Rust checks for each change"),
+    ("ci.yml", "repository / The record of the owner's own checks"): ("0cb8cb65", "only GitHub: it looks for what the script leaves there"),
     ("ci.yml", "rust / actions/checkout"): ("aaccb973", SETUP),
     ("ci.yml", "rust / Install the toolchain and the pinned tools"): ("d8ce717e", SETUP),
     ("ci.yml", "rust / Swatinem/rust-cache"): ("4e70f523", SETUP),

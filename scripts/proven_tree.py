@@ -4,10 +4,15 @@
 pull request that it merged. Then they do not run a second time.
 
     proven_tree.py REPO SHA --before SHA [--github-output FILE]
+    proven_tree.py REPO SHA --head [--github-output FILE]
 
 writes `proven`, "PR #N, head SHA" or empty, and says why. It exits 0 also if
 nothing is proven: then everything runs. scripts/release_gate.py asks by the
 same rule before a release.
+
+With --head it asks about the last commit of a pull request: whether the owner of
+the repository ran the checks before the push (scripts/before-pr.sh). The record is
+the commit status RECORD, and only one that the owner's account made counts.
 
 A commit of main is proven if GitHub says all of this (`judge`):
 
@@ -20,6 +25,9 @@ A commit of main is proven if GitHub says all of this (`judge`):
 4. The newest run of each check that the rules of main require is a success on
    the head, by the app that the rules name.
 5. The newest run of every other check on the head has ended, and not red.
+
+The record of the owner on the head stands for points 4 and 5. Without the record
+RECORD_X86_64 beside it the checks ran on one processor only, and the proof is `partial`.
 
 Everything else proves nothing: another tree, a direct push, a check that is
 missing, skipped, red or still running, an answer that cannot be read.
@@ -37,6 +45,8 @@ ENDED_WELL = ("success", "skipped", "neutral")
 # GitHub may name the pull request of a new commit some seconds late.
 LOOKS = 6
 PAUSE_S = 10
+RECORD = "before-pr"
+RECORD_X86_64 = "before-pr-x86_64"
 
 QUERY = """
 query($owner: String!, $name: String!, $sha: GitObjectID!) {
@@ -63,10 +73,12 @@ class Unreadable(Exception):
 
 
 class Proof(NamedTuple):
-    """`by` names what proved it, and is empty if nothing did."""
+    """`by` names what proved it, and is empty if nothing did. `partial` is true if
+    the owner ran the checks, and not on x86_64, which the programs are used on too."""
 
     by: str
     why: str
+    partial: bool = False
 
 
 def nothing(why):
@@ -144,6 +156,15 @@ def checks_problem(required, check_runs):
     return None
 
 
+def is_recorded(statuses, owner, name=RECORD):
+    """Whether the newest record of that name on a commit is a success that the owner
+    made. GitHub gives the newest first."""
+    for status in statuses:
+        if status["context"] == name and (status.get("creator") or {}).get("login") == owner:
+            return status["state"] == "success"
+    return False
+
+
 def judge(github, commit, before):
     if not commit or not commit.get("oid"):
         return nothing("GitHub does not know the commit")
@@ -155,6 +176,10 @@ def judge(github, commit, before):
     held = github.compare(commit["parents"]["nodes"][0]["oid"], head)
     if held["behind_by"] != 0 or held["status"] not in ("ahead", "identical"):
         return nothing(f"{by}, did not hold the commit of main before it, so its checks ran on another tree")
+    statuses = github.statuses(head)
+    if is_recorded(statuses, github.owner):
+        is_partial = not is_recorded(statuses, github.owner, RECORD_X86_64)
+        return Proof(by, "its owner ran the checks before the push", is_partial)
     if problem := checks_problem(github.required(), github.check_runs(head)):
         return nothing(f"{by}: {problem}")
     return Proof(by, "every check passed there")
@@ -165,6 +190,7 @@ class GitHub:
 
     def __init__(self, repo, run=subprocess.run, sleep=time.sleep):
         self.repo, self.run, self.sleep = repo, run, sleep
+        self.owner = repo.partition("/")[0]
 
     def gh(self, *args):
         try:
@@ -179,8 +205,8 @@ class GitHub:
             raise Unreadable("the answer is no JSON") from error
 
     def commit(self, sha):
-        owner, _, name = self.repo.partition("/")
-        answer = self.gh("graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-f", f"sha={sha}")
+        name = self.repo.partition("/")[2]
+        answer = self.gh("graphql", "-f", f"query={QUERY}", "-f", f"owner={self.owner}", "-f", f"name={name}", "-f", f"sha={sha}")
         if answer.get("errors"):
             raise Unreadable(str(answer["errors"][0].get("message")))
         return answer["data"]["repository"]["object"]
@@ -209,6 +235,9 @@ class GitHub:
                 raise Unreadable(f"GitHub gave {len(found)} of {answer['total_count']} checks")
             page += 1
 
+    def statuses(self, sha):
+        return self.gh(f"repos/{self.repo}/commits/{sha}/statuses?per_page=100")
+
     def nights(self, workflow):
         """The newest runs of a workflow on main that no change started."""
         path = f"repos/{self.repo}/actions/workflows/{workflow}/runs?branch=main&per_page=100"
@@ -231,14 +260,33 @@ def prove(github, sha, before=None):
         return nothing(f"an answer of GitHub has another form: {type(error).__name__} {error}")
 
 
+def prove_head(github, sha):
+    """The proof of the last commit of a pull request. The record is made just after
+    the push, so it is waited for."""
+    try:
+        for look in range(LOOKS):
+            if is_recorded(github.statuses(sha), github.owner):
+                return Proof(f"{RECORD}, head {sha}", "its owner ran the checks before the push")
+            if look + 1 < LOOKS:
+                github.sleep(PAUSE_S)
+        return nothing(f"the owner left no record {RECORD!r} on {sha}")
+    except Unreadable as error:
+        return nothing(f"GitHub could not be read: {error}")
+    except (KeyError, TypeError, AttributeError) as error:
+        return nothing(f"an answer of GitHub has another form: {type(error).__name__} {error}")
+
+
 def main(arguments, github=GitHub, out=sys.stdout):
     parser = argparse.ArgumentParser(prog="proven_tree.py")
     parser.add_argument("repo")
     parser.add_argument("sha")
-    parser.add_argument("--before", required=True)
+    asked = parser.add_mutually_exclusive_group(required=True)
+    asked.add_argument("--before")
+    asked.add_argument("--head", action="store_true")
     parser.add_argument("--github-output")
     options = parser.parse_args(arguments)
-    proof = prove(github(options.repo), options.sha, options.before)
+    there = github(options.repo)
+    proof = prove_head(there, options.sha) if options.head else prove(there, options.sha, options.before)
     if options.github_output:
         with open(options.github_output, "a", encoding="utf-8") as file:
             file.write(f"proven={proof.by}\n")

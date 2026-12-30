@@ -5,9 +5,10 @@ name: CI
 # cannot affect it. Each runs a script that anyone can run by hand
 # (CONTRIBUTING.md).
 #
-# After a merge, `proof` asks GitHub whether they have passed on this tree
-# already, in the pull request. Then they do not run again. Every night, and by
-# hand, both run on main whatever changed, and `restores` runs too.
+# What has passed already does not run again. `proof` looks for the record that
+# scripts/before-pr.sh leaves on a commit of the owner, and after a merge asks
+# whether the pull request passed on this tree. Every night, and by hand, both
+# run on main whatever changed, and `restores` runs too.
 on:
   pull_request:
   push:
@@ -31,13 +32,14 @@ env:
 jobs:
   proof:
     name: proof
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.user.login == github.repository_owner)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       checks: read
       pull-requests: read
+      statuses: read
     outputs:
       proven: ${{ steps.proof.outputs.proven }}
     steps:
@@ -49,13 +51,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
-        run: python3 -I scripts/proven_tree.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" --before "$BEFORE" --github-output "$GITHUB_OUTPUT"
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -n "$HEAD" ]; then
+            python3 -I scripts/proven_tree.py "$GITHUB_REPOSITORY" "$HEAD" --head --github-output "$GITHUB_OUTPUT"
+          else
+            python3 -I scripts/proven_tree.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" --before "$BEFORE" --github-output "$GITHUB_OUTPUT"
+          fi
 
-  # Without a proof, for whatever reason, everything runs.
+  # Without a proof, for whatever reason, everything runs. A pull request always comes
+  # here: only GitHub knows its title, its text and who signed its commits.
   repository:
     name: repository
     needs: proof
-    if: ${{ !cancelled() && needs.proof.outputs.proven == '' }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.proof.outputs.proven == '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -67,10 +76,12 @@ jobs:
           # The commits of the pull request, and what main had before.
           fetch-depth: 0
       - name: Install the pinned tools
+        if: needs.proof.outputs.proven == ''
         run: |
           scripts/tools.sh "$RUNNER_TEMP/tools" actionlint gitleaks lychee typos zizmor
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - name: Text, secrets, spelling, links, scripts and workflows
+        if: needs.proof.outputs.proven == ''
         run: scripts/check-repo.sh
       - name: Commit messages and sign-offs
         if: github.event_name == 'pull_request'
@@ -97,6 +108,7 @@ jobs:
           python3 -I scripts/check_dco.py api "$GITHUB_REPOSITORY_OWNER" "$RUNNER_TEMP/commits.json"
       - name: Does the change concern the Rust code?
         id: changes
+        if: needs.proof.outputs.proven == ''
         env:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -113,6 +125,13 @@ jobs:
             echo "rust=false" >> "$GITHUB_OUTPUT"
             echo "No changed file concerns the Rust code."
           fi
+      - name: The record of the owner's own checks
+        # The other workflows leave a pull request of the owner to scripts/before-pr.sh.
+        # Without its record nothing would have run them.
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.login == github.repository_owner && needs.proof.outputs.proven == ''
+        run: |
+          echo "::error::No record of scripts/before-pr.sh on this commit. Push it with scripts/before-pr.sh --push, then run this job again."
+          exit 1
 
   rust:
     name: rust

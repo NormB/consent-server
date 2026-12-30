@@ -68,10 +68,17 @@ def night(conclusion="success", day=10, number=1, tree=TREE):
     }
 
 
+def record(state="success", login="o", context=proven_tree.RECORD):
+    return {"context": context, "state": state, "creator": {"login": login}}
+
+
 class FakeGitHub:
     """The answers of GitHub. An exception among them is raised."""
 
-    def __init__(self, commits=None, head=None, main=(), compare=None, required=None, nights=None):
+    owner = "o"
+
+    def __init__(self, commits=None, head=None, main=(), compare=None, required=None, nights=None, statuses=((),)):
+        self.records = list(statuses)
         self.commits = list(commits or [commit()])
         self.runs = {HEAD: green() if head is None else head, MERGE: main}
         self.compared = compare or {"status": "ahead", "behind_by": 0}
@@ -101,6 +108,10 @@ class FakeGitHub:
         if runs and isinstance(runs[0], list):
             runs = runs.pop(0) if len(runs) > 1 else runs[0]
         return self.give(runs)
+
+    def statuses(self, sha):
+        assert sha == HEAD, sha
+        return self.give(self.records.pop(0) if len(self.records) > 1 else self.records[0])
 
     def nights(self, workflow):
         return self.give(self.night_runs.get(workflow, [night()]))
@@ -159,6 +170,40 @@ class Rule(unittest.TestCase):
         self.refused("'rust' is failure", head=green(check("rust", "failure", number=2)))
         again = green(check("rust", "failure", number=0))
         self.assertEqual(proven_tree.prove(FakeGitHub(head=again), MERGE, BEFORE).by, BY)
+
+    def test_the_record_of_the_owner_stands_for_the_checks(self):
+        proof = proven_tree.prove(FakeGitHub(head=[], statuses=[[record()]]), MERGE, BEFORE)
+        self.assertEqual((proof.by, proof.partial), (BY, True))
+        both = [record(), record(context=proven_tree.RECORD_X86_64)]
+        proof = proven_tree.prove(FakeGitHub(head=[], statuses=[both]), MERGE, BEFORE)
+        self.assertEqual((proof.by, proof.partial), (BY, False))
+        self.refused("the tree is not that", commits=[commit(tree={"oid": OTHER})], statuses=[[record()]])
+        self.refused("ran on another tree", compare={"status": "diverged", "behind_by": 1}, statuses=[[record()]])
+
+    def test_another_record_does_not(self):
+        for statuses in [
+            [],
+            [record(login="somebody")],
+            [record(context="other")],
+            [record(context=proven_tree.RECORD_X86_64)],
+            [record("pending")],
+            [record("failure"), record()],
+            [{**record(), "creator": None}],
+        ]:
+            with self.subTest(statuses=statuses):
+                self.refused("'repository' has 0 results", head=[], statuses=[statuses])
+                self.assertEqual(proven_tree.prove_head(FakeGitHub(statuses=[statuses]), HEAD).by, "")
+        self.refused("HTTP 502", statuses=[proven_tree.Unreadable("HTTP 502")])
+
+    def test_a_head_waits_for_its_record(self):
+        github = FakeGitHub(statuses=[[], [], [record()]])
+        self.assertEqual(proven_tree.prove_head(github, HEAD).by, f"before-pr, head {HEAD}")
+        self.assertEqual(len(github.slept), 2)
+        github = FakeGitHub()
+        self.assertIn("left no record", proven_tree.prove_head(github, HEAD).why)
+        self.assertEqual(len(github.slept), proven_tree.LOOKS - 1, "then it gives up")
+        for answer in [proven_tree.Unreadable("HTTP 502"), [{}]]:
+            self.assertEqual(proven_tree.prove_head(FakeGitHub(statuses=[answer]), HEAD).by, "")
 
     def test_an_answer_that_cannot_be_read_proves_nothing(self):
         gone = proven_tree.Unreadable("HTTP 502")
@@ -243,6 +288,20 @@ class Gate(unittest.TestCase):
             done, said = self.gate(github)
             self.assertEqual((done, github.slept), (1, []), said)
             self.assertIn(f"'rust' is {conclusion}", said)
+
+    def test_a_tree_that_the_owner_checked_needs_x86_64_too_or_a_run_on_github(self):
+        skipped = [check("repository", "skipped"), check("rust", "skipped")]
+        for state, expected in [("success", 0), ("failure", 1)]:
+            both = [record(), record(state, context=proven_tree.RECORD_X86_64)]
+            done, said = self.gate(FakeGitHub(statuses=[both], main=skipped))
+            self.assertEqual(done, expected, said)
+        done, said = self.gate(FakeGitHub(statuses=[[record()]], main=skipped))
+        self.assertEqual(done, 1, said)
+        self.assertIn("was not checked on x86_64", said)
+        self.assertIn("gh workflow run ci.yml --ref main", said)
+        by_hand = [check("repository", number=2), check("rust", number=2)]
+        done, said = self.gate(FakeGitHub(statuses=[[record()]], main=skipped + by_hand))
+        self.assertEqual(done, 0, said)
 
     def test_it_waits_for_a_check_that_runs_and_not_for_ever(self):
         running, ended = [check("repository"), check("rust", None)], [check("repository"), check("rust")]
