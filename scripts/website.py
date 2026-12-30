@@ -46,6 +46,18 @@ PAGES = {
     "CHANGELOG.md": ("docs/changelog", "Changelog", "What changed, for each version of each crate.", "project", 55),
 }
 
+# What stands above the text of a formal document: for whom it is, and where the others go on.
+FOR_WHOM = {
+    "docs/spec.md": "**This page is for people who write or check a program that works with the server.** It has every rule in exact "
+        "words, and no examples. To use the server, begin with [get started](@/docs/getting-started.md). For a program of your own, "
+        "[all requests](@/docs/requests.md) is easier to read.",
+    "docs/design.md": "**This page is for people who want to know why the server works as it does,** or who want to judge or change it. "
+        "You do not need it to run the server. [How it works](@/docs/how-it-works.md) says the same in short.",
+    "CHANGELOG.md": "**Read this before an update.** Look at your version and at all that came after it. `Do` is what you have to do, "
+        "`Effect` is what is different, `Was` is how it was before, and `Limit` is what it does not do. "
+        "[Update to 0.4](@/docs/update.md) has the steps.",
+}
+
 # The page that is made from data.
 STANDARDS = "website/data/standards.toml"
 PAGES_OF_DATA = {
@@ -101,7 +113,7 @@ def page(source, text):
     # Code blocks hold no links; the odd parts of the split are the blocks.
     parts = re.split(r"(^```.*?^```$)", body, flags=re.M | re.S)
     parts[::2] = [LINK.sub(lambda m: m[1] + page_link(m[2], directory), part) for part in parts[::2]]
-    return f"{front_matter(source, PAGES[source])}\n{''.join(parts)}"
+    return f"{front_matter(source, PAGES[source])}\n\n{FOR_WHOM[source]}\n{''.join(parts)}"
 
 
 def front_matter(source, page_of):

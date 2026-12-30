@@ -28,6 +28,17 @@ This page is not legal advice.
   text is fair, or if somebody was pressed to agree.
 - **Your data.** The checks are as good as the contacts in your files.
 
+## Three questions for somebody who knows the law
+
+Ask them before the first real call. The answers are settings here:
+
+1. **Do all have to agree, or is one enough,** also if the others are in another country or state? That is `parties`.
+2. **What has to be said before the recording, and in which language?** That is your
+   [text](@/docs/asking.md#1-write-the-text).
+3. **What has to happen with the part that was recorded before somebody said no, and how long may you keep the
+   rest?** The first is a rule for your [recorder](@/docs/recorder.md#keep). The second is about your
+   recordings, which this server does not have.
+
 ## A level is a technical statement
 
 It says how it was checked who answered. We know of no law that uses these levels. The first

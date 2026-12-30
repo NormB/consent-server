@@ -144,9 +144,10 @@ source: read what is new, then change the entry, and `checked` if all entries we
 
 The site has no inline script or style, and loads nothing from another site.
 
-The pages say what is true today. The commands in the READMEs of the server and of the
-client are run by `scripts/try_it.py` with the programs built from the tree, and what
-they print is compared; the workflow "Commands of the docs" does it for each change of the crates.
+The pages say what is true today. `scripts/try_it.py` runs the commands in the READMEs of the server and of
+the client, and in the pages of the site that are named in `scripts/check-docs.sh`, with the
+programs built from the tree. What they print is compared with the page. The script says how a page marks a
+command that fails on purpose, keeps running or cannot run.
 
 ## Signing off commits
 

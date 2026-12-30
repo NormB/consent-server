@@ -1,7 +1,7 @@
 +++
 title = "John and Jane"
 description = "“I am John”, says Jane. What she reaches at each level, and what she does not."
-weight = 2
+weight = 5
 
 [extra]
 group = "start"
@@ -57,3 +57,7 @@ authority, and not yet on a carrier's line.
 
 It gets Jane nothing. No level looks at a voice, and no voiceprint is stored. The
 [design](@/docs/design.md#voices) has the reasons and their sources.
+
+## Next
+
+[A person confirms by their own telephone](@/docs/confirm.md) has the commands for level 2.

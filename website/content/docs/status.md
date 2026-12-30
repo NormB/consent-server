@@ -19,7 +19,8 @@ nobody outside the project has used it, and no independent audit has been made.
 | consent | [0.4.0](https://crates.io/crates/consent/0.4.0) |
 
 ```bash
-cargo install --locked consent-server consent-client
+cargo install --locked consent-server
+cargo install --locked consent-client
 ```
 
 It needs Linux or another Unix, Rust 1.89 or later and a C compiler. Every file was built and published

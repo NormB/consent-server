@@ -31,22 +31,21 @@
    Both scroll sideways when wider than the page (style.scss), and a region
    that scrolls must take focus so a keyboard can scroll it (WCAG 2.1.1, axe
    rule scrollable-region-focusable). Every template that prints markdown
-   goes through this one rule. #}
+   goes through this one rule.
+   A code block gets a frame. A command has the label "Run", and what it prints
+   "Output": that is a `text` block right after another one, as in
+   scripts/try_it.py. js/copy.js puts its button into the bar of the others. #}
 {% component prose(html) %}
-{{ html | replace(from="<pre>", to='<pre tabindex="0">') | replace(from="<table>", to='<table tabindex="0">') | safe }}
+{{ html
+  | replace(from="</code></pre>", to="</code></pre></div>")
+  | replace(from='</div>
+<pre><code data-lang="text">', to='</div>
+<div class="code code-output"><div class="code-bar"><span>Output</span></div><pre tabindex="0"><code>')
+  | replace(from='<pre><code data-lang="sh">', to='<div class="code code-run"><div class="code-bar"><span>Run</span></div><pre tabindex="0"><code>')
+  | replace(from='<pre><code data-lang="bash">', to='<div class="code code-run"><div class="code-bar"><span>Run</span></div><pre tabindex="0"><code>')
+  | replace(from='<pre><code data-lang="toml">', to='<div class="code"><div class="code-bar"><span>Example</span></div><pre tabindex="0"><code>')
+  | replace(from='<pre><code data-lang="json">', to='<div class="code"><div class="code-bar"><span>Example</span></div><pre tabindex="0"><code>')
+  | replace(from="<pre>", to='<div class="code"><pre tabindex="0">')
+  | replace(from="<table>", to='<table tabindex="0">')
+  | safe }}
 {% endcomponent prose %}
-
-{# The home page's feature icons: 24-unit line drawings in the text color,
-   decorative (the card's heading says what each means). #}
-{% component icon(name) %}
-<svg class="icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-{%- if name == "people" %}<circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5.2a3 3 0 0 1 0 5.6M18 20a6 6 0 0 0-2.5-4.9"/>
-{%- elif name == "no" %}<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>
-{%- elif name == "clock" %}<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
-{%- elif name == "stop" %}<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/>
-{%- elif name == "voice" %}<path d="M5 10v4M9 7v10M13 4v16M17 8v8M21 11v2"/>
-{%- elif name == "list" %}<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>
-{%- else %}{{ throw(message="no icon named " ~ name) }}
-{%- endif %}
-</svg>
-{% endcomponent icon %}

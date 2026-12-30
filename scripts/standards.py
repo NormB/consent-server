@@ -30,7 +30,8 @@ END = "<!-- End of the table. -->"
 MONTHS = "January February March April May June July August September October November December".split()
 
 INTRO = """\
-These documents are resources: what this project uses, and what it only reads.
+These documents are resources: what this project uses, and what it only reads. You need none of
+them to run the server.
 
 - **A draft is work in progress, and no standard.** It can change or disappear at any time.
 - **An expired draft has no standing at all.** It is listed because it shows what was tried.

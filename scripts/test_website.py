@@ -5,6 +5,7 @@ a built site finds each thing it is there to find."""
 
 import datetime
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -34,7 +35,34 @@ class Pages(unittest.TestCase):
     def test_page_drops_the_title_and_leaves_code_alone(self):
         text = "# Title\n\nSee [d](design.md) and [r][r].\n\n```text\n[d](design.md)\n```\n\n[r]: spec.md\n"
         body = website.page("docs/design.md", text).partition("\n+++\n")[2]
-        self.assertEqual(body, "\nSee [d](@/docs/design.md) and [r][r].\n\n```text\n[d](design.md)\n```\n\n[r]: @/docs/spec.md\n")
+        self.assertEqual(body, f"\n{website.FOR_WHOM['docs/design.md']}\n\nSee [d](@/docs/design.md) and [r][r].\n\n```text\n[d](design.md)\n```\n\n[r]: @/docs/spec.md\n")
+
+
+class Reference(unittest.TestCase):
+    """The pages for looking things up have all that the server has, and nothing else."""
+
+    root = pathlib.Path(website.__file__).resolve().parent.parent
+
+    def read(self, name):
+        return (self.root / name).read_text(encoding="utf-8")
+
+    def test_every_code_is_explained(self):
+        source = self.root / "crates/consent-server/src"
+        # The witness is there in tests only.
+        files = [path for path in source.rglob("*.rs") if path.name != "witness.rs"]
+        codes = {code for path in files for code in re.findall(r'\(\s*[45]\d\d,\s*"([a-z-]+)"', path.read_text(encoding="utf-8"))}
+        self.assertGreater(len(codes), 50)
+        self.assertEqual(set(re.findall(r'<code id="([a-z-]+)">', self.read("website/content/docs/codes.md"))), codes)
+
+    def test_every_request_is_listed(self):
+        found = re.findall(r'^ +\[("[^\]]*)\] if (get|post|self\.method == Method::(?:PUT|DELETE)) =>', self.read("crates/consent-server/src/http.rs"), re.M)
+        self.assertGreater(len(found), 30)
+        requests = {
+            (method.rpartition(":")[2].upper(), "/" + "/".join(part[1:-1] if part.startswith('"') else "*" for part in path.split(", ")))
+            for path, method in found
+        }
+        listed = re.findall(r"^\| \[`([A-Z]+) ([^`?]+)[^`]*`\]", self.read("website/content/docs/requests.md"), re.M)
+        self.assertEqual({(method, re.sub(r"/(?:ID|LINE)(?=/|$)", "/*", path)) for method, path in listed}, requests)
 
 
 class Tree(unittest.TestCase):

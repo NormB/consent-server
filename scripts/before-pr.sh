@@ -67,8 +67,7 @@ part() { # name, then the command; all parts run, so that one round shows all
 }
 touches() { grep -qE "$1" <<<"$changed"; }
 commands_of_the_docs() {
-  cargo build --workspace --locked &&
-    python3 -I scripts/try_it.py target/debug crates/consent-server/README.md crates/consent-client/README.md
+  cargo build --workspace --locked && scripts/check-docs.sh
 }
 on_x86_64() {
   local place
