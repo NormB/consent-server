@@ -7,7 +7,8 @@ nightly check of it is red.
 
 The checks passed if a pull request proves the tree (scripts/proven_tree.py),
 or if the required checks passed on the commit itself, as after a run of CI by
-hand. While one of them still runs, it waits.
+hand. While one of them still runs, it waits. A pull request that the owner checked
+himself is enough if that was on x86_64 too. Otherwise it needs a run on GitHub.
 
 The nightly checks are too slow to run for each change, or find what changed
 elsewhere: the workflows in NIGHTS. The newest run of each on main has to be a
@@ -35,7 +36,7 @@ POLL_S = 60
 def checks(github, sha):
     """("pass", "wait" or "fail", why) for the tree of a commit."""
     proof = proven_tree.prove(github, sha)
-    if proof.by:
+    if proof.by and not proof.partial:
         return "pass", f"proven by {proof.by}"
     try:
         runs = proven_tree.newest(github.check_runs(sha))
@@ -45,7 +46,8 @@ def checks(github, sha):
         return "wait", f"the checks could not be read: {error}"
     if not problem:
         return "pass", "the required checks passed on the commit"
-    why = f"{problem}; and no pull request proves it: {proof.why}"
+    unproven = f"{proof.by} was not checked on x86_64" if proof.partial else f"no pull request proves it: {proof.why}"
+    why = f"{problem}; and {unproven}"
     named = {name for name, _ in required}
     ours = [run for (_, name), run in runs.items() if name in named]
     has_ended = len(ours) >= len(named) and all(run.get("status") == "completed" for run in ours)

@@ -30,6 +30,7 @@ jobs:
       actions: read
       checks: read
       pull-requests: read
+      statuses: read
     outputs:
       crate: ${{ steps.check.outputs.crate }}
       version: ${{ steps.check.outputs.version }}

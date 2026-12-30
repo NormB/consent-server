@@ -47,8 +47,8 @@ all of them.
    crate it also changes your lines one place at a time, and fails when no test notices
    (`scripts/mutants.sh`). That needs `cargo-mutants`; on aarch64,
    `cargo install --locked cargo-mutants@27.1.0` builds it.
-7. Open a pull request against `main`. With `--push` the script pushes the branch before
-   that, and leaves a record on the commit.
+7. Open a pull request against `main`. The owner pushes with `scripts/before-pr.sh --push`
+   before that. It leaves a record on the commit, and GitHub does not run the same again.
 
 A pull request is merged as one commit, whose message is the title and text of
 the pull request. Say there what changed and why.
@@ -58,10 +58,10 @@ the pull request. Say there what changed and why.
 | When | What |
 |---|---|
 | Before a pull request | `scripts/before-pr.sh`, on the machine of the author: the same, and whether a test notices a fault in the changed lines |
-| Each change of a pull request | What the change can break. The gate with rtpengine and the commands of the docs run if their files changed |
+| Each change of a pull request | What the change can break. The gate with rtpengine and the commands of the docs run if their files changed. For the owner's: the sign-offs, the text and the record of `scripts/before-pr.sh --push`, without which it fails |
 | After the merge | Nothing a second time, if the checks passed on the very same tree. Otherwise `repository` and `rust` |
 | Every night on `main` | All of it, and 500 random restores of a backup |
-| A release | A build of the crate. It needs a tree whose checks passed and green nightly runs |
+| A release | A build of the crate. It needs a tree whose checks passed on x86_64, on the owner's machine or on GitHub, and green nightly runs |
 
 A step that is new in a workflow has to be in `scripts/before-pr.sh` too, or
 `scripts/test_before_pr.py` fails. `scripts/proven_tree.py` says when a tree counts as checked. What it cannot read counts as
@@ -92,8 +92,9 @@ scripts/fuzz.sh list
 scripts/fuzz.sh run identity 60   # one target, for a minute
 ```
 
-CI runs all of them for five minutes when a pull request changes what they read, and for
-an hour each night. No target reads the requests over HTTPS, the files of rules and
+CI runs all of them for five minutes when a pull request of somebody else than the owner
+changes what they read, and for an hour each night. For the owner's, `scripts/before-pr.sh`
+runs each for half a minute. No target reads the requests over HTTPS, the files of rules and
 tokens, the database, or the answers that `consent-client` gets from the server.
 
 An input that crashes a target may show a fault that an attacker can use. Report it as
@@ -211,7 +212,8 @@ they are released: Dependabot proposes them once a week, and CI has to pass.
 
 Actions in workflows are pinned by commit. The tools in `scripts/tools.sh` are
 pinned by SHA-256 and updated by hand. OSV-Scanner looks for known vulnerabilities in
-the lock file, and CodeQL reads the code, on each pull request and every night.
+the lock file, and CodeQL reads the code, every night and on the pull requests of others.
+Before a pull request of the owner, `scripts/before-pr.sh` runs OSV-Scanner.
 
 ## License of contributions
 

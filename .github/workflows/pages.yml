@@ -19,6 +19,8 @@ concurrency:
 jobs:
   build:
     name: website
+    # The owner runs this before a pull request (scripts/before-pr.sh).
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != github.repository_owner
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

@@ -39,7 +39,10 @@ whoever wrote it:
   requires the checks `repository` and `rust` to pass on a branch that is up to
   date. The second one is skipped for a change that cannot affect the Rust code.
   The first commit was made before these rules could hold.
-- **CI.** Every pull request and every push to `main` runs
-  `.github/workflows/ci.yml`: the scan of every tracked file, the links and the
-  spelling, format, clippy, the tests, the oldest supported Rust and the check of
-  the licenses. CodeQL reads the code.
+- **CI.** The scan of every tracked file, the links and the spelling, format,
+  clippy, the tests, the oldest supported Rust and the check of the licenses. For a
+  change of the maintainer they run on the maintainer's machine before the pull
+  request (`scripts/before-pr.sh`), and GitHub reads the record of it. For every
+  other change, and every night on `main`, GitHub runs them. CodeQL reads the code
+  every night. A release needs the Rust checks to have passed on x86_64, there or on
+  GitHub.

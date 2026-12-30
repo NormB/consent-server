@@ -2,14 +2,16 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: The consent-server contributors
 # Runs here what GitHub runs for a pull request, with the same versions of the tools,
-# so that a push only confirms it. It checks the commit that is checked out
+# so that GitHub does not have to. It checks the commit that is checked out
 # against origin/main, and takes the parts that the change can break.
 #
 #   scripts/before-pr.sh           exits 0 when all passed, or 1 with what failed
 #   scripts/before-pr.sh --push    then pushes the branch to origin, and leaves the
 #                                  record "before-pr" on the commit
 #
-# GitHub runs its checks all the same. The record is there to compare the two.
+# On a pull request of the owner GitHub reads that record (scripts/proven_tree.py) and
+# checks only the sign-offs and the text of the pull request. Without the record that
+# pull request fails. For everybody else GitHub runs all of it, with or without one.
 # scripts/test_before_pr.py fails when a workflow gets a step that is not here.
 #
 # The Rust checks run on a second machine too, one with x86_64, if you name it once:
@@ -17,8 +19,8 @@
 #   git config before-pr.x86-64 USER@HOST
 #
 # It needs git, rustup and a C compiler with cmake, and ssh has to reach it without a
-# question. The record is then "before-pr-x86_64". The work stays there in
-# ~/before-pr/, for the next time.
+# question. The record is then "before-pr-x86_64", and a release needs no run of CI on
+# GitHub. The work stays there in ~/before-pr/, for the next time.
 #
 # Not here: CodeQL, and links to other sites. GitHub does them on main.
 #
@@ -110,7 +112,7 @@ x86_64="$(git config before-pr.x86-64 || true)"
 if [ -n "$x86_64" ]; then
   part "rust on x86_64" on_x86_64
 else
-  echo "before-pr: no machine with x86_64 is named: only GitHub checks that"
+  echo "before-pr: no machine with x86_64 is named: GitHub checks that at night, and before a release"
 fi
 part "repository" scripts/check-repo.sh
 part "commit messages" python3 -I scripts/scan_forbidden.py commits origin/main..HEAD
@@ -143,6 +145,7 @@ if [ "$push" = yes ]; then
   record() { # name, where
     gh api --silent "repos/{owner}/{repo}/statuses/$commit" -f state=success -f context="$1" -f description="Passed on $2"
   }
+  # This one first: GitHub waits for the other.
   [ -z "$x86_64" ] || record before-pr-x86_64 "Linux x86_64"
   record before-pr "$(uname -sm)"
   echo "before-pr: pushed $branch and left the record"
