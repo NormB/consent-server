@@ -54,18 +54,9 @@ fn log(text: &str) {
     eprintln!("consent-client: gate: {text}");
 }
 
-/// Set when the process is told to end.
-fn told_to_end() -> Result<Arc<AtomicBool>, String> {
-    let flag = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM] {
-        signal_hook::flag::register(signal, Arc::clone(&flag)).map_err(|e| e.to_string())?;
-    }
-    Ok(flag)
-}
-
 /// Runs until the process is told to end.
 pub(crate) fn run(client: Client, options: Options) -> Result<(), String> {
-    let end = told_to_end()?;
+    let end = crate::told_to_end(&[SIGINT, SIGTERM])?;
     if std::env::var_os(WORKER).is_some() {
         return worker::run(client, options, &end);
     }

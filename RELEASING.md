@@ -11,7 +11,8 @@ example `consent-v0.1.0`. A signed tag on a commit of `main` starts
 
 1. checks that the tag, the version in the manifest and the section in
    [CHANGELOG.md](CHANGELOG.md) agree, that every check has passed on this very tree, and
-   that the last nightly run of each check on `main` is green (`scripts/release_gate.py`)
+   that the last nightly run of each check on `main` was on this tree too and is green
+   (`scripts/release_gate.py`)
 2. builds the crate file and `SHA256SUMS`
 3. attests with [Sigstore](https://www.sigstore.dev/) which commit and workflow
    both came from
@@ -89,9 +90,13 @@ the crate publishes the first version by hand:
 1. In a pull request: set the version in the crate's `Cargo.toml` and in those that
    depend on it, update `Cargo.lock`, and move the entries of `[Unreleased]` in CHANGELOG.md that
    concern the crate under a heading of the form
-   `## [consent 0.1.0] - 2027-01-31`. No text stands before the first entry: what
+   `## [consent 0.1.0] - 2027-01-31`. Only the sentence about security fixes
+   (CONTRIBUTING.md, "Changelog entries") can stand before the first entry: what
    users must know first is the first entry. Read it once more as a user would.
-2. Merge it when CI passes. If several crates are released, `consent` goes first.
+2. Merge it when CI passes. Then start each nightly check by hand, because the last ones ran on
+   what was there before: `gh workflow run ci.yml --ref main`, and the same for each other file in
+   `NIGHTS` of `scripts/release_gate.py`. Merge nothing else until the tags are pushed. If several
+   crates are released, `consent` goes first.
 3. Tag that commit and push the tag:
 
    ```sh
@@ -101,8 +106,8 @@ the crate publishes the first version by hand:
    ```
 
 4. Watch the workflow to the end. Nothing asks before the upload. If it stops because a
-   nightly check is red or missing, it names the command that runs this one on `main`.
-   When that is green, run the failed job again. Nothing is on crates.io before.
+   nightly check is red, missing or was on another tree, it names the command that runs this
+   one on `main`. When that is green, run the failed job again. Nothing is on crates.io before.
 
 5. In a pull request, change the state and the version of the crate in
    `website/data/crates.toml`. `scripts/website.py build` then names each place on

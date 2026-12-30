@@ -113,9 +113,11 @@ An entry is an outline for somebody who decides whether to take a new version:
   - Docs: [The file of rules](crates/consent-server/README.md#the-file-of-rules)
 ```
 
+- An entry says what the program does now. A release with security fixes has the sentence
+  "This release contains security fixes. Install it." before its first heading, and nothing more about them.
 - The lead is one bold sentence of at most 15 words, and names the crate.
-- The labels are `Was`, `Effect`, `Do`, `Limit` and `Docs`, each at most once,
-  with at most 25 words. `Effect` or `Was` is always there.
+- The labels are `Effect`, `Do`, `Limit` and `Docs`, each at most once,
+  with at most 25 words. `Effect` is always there.
 - The headings are `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed` and
   `Security`.
 

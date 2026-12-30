@@ -99,6 +99,45 @@ fn a_correct_a_from_johns_number_reaches_level_1() {
     assert_eq!(answer["basis"][0]["method"], "signed-number");
 }
 
+/// Its first use can be in the part that the copy lacks.
+#[test]
+fn a_token_from_before_a_release_shows_nothing() {
+    let mut server = server("stir-closed");
+    let log = server.files.place.join("stop-log").join("stops.log");
+    let other = server.call(None, JANES_NUMBER);
+    let closed = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.stop();
+    let older = server.files.back_up();
+    server.restart(|_| ());
+    let stop = json!({"session": other, "party": 0});
+    server.post("website", "/v1/withdrawals", &stop).expect("done");
+    let good = std::fs::read(&log).expect("the stop log");
+    let (seen, unseen) = (good_token(), good_token());
+    server.restart(|files| {
+        files.restore(&older);
+        std::fs::write(&log, "1 - x y\n").expect("written");
+    });
+    let told = pass_on(&server, &closed, JOHNS_NUMBER, std::slice::from_ref(&seen));
+    assert_eq!((&told["passed"], &told["level"]), (&json!(true), &json!(0)), "{told}");
+
+    std::fs::write(&log, good).expect("written");
+    let release = json!({"by": "A. Clerk", "reason": "looked at it"});
+    server.post("staff", "/v1/release", &release).expect("released");
+    let (told, _) = call(&server, JOHNS_NUMBER, &[seen]);
+    assert_eq!(told["reason"], "replayed");
+    let (told, answer) = call(&server, JOHNS_NUMBER, &[unseen]);
+    assert_eq!((&told["passed"], &told["level"]), (&json!(true), &json!(0)), "{told}");
+    assert_eq!(why(&answer), ["level-too-low"]);
+    // A token has the time in seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let (told, answer) = call(&server, JOHNS_NUMBER, &[good_token()]);
+    assert_eq!((&told["level"], &answer["allow"]), (&json!(1), &json!(true)), "{told}");
+}
+
+fn good_token() -> String {
+    good(JOHNS_NUMBER)
+}
+
 #[test]
 fn a_correct_b_gives_level_0() {
     let server = server("stir-b");

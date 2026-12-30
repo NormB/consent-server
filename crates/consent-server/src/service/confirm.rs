@@ -7,14 +7,15 @@ use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::sessions::{ScopeWord, replaced};
-use super::{Outcome, Service, ago_s, number, party, purpose, recipient, too_old};
+use super::noes::NewYes;
+use super::sessions::{Given, ScopeWord, replaced};
+use super::{Outcome, Service, ago_s, has_left, number, party, purpose, recipient, too_old};
 use crate::crypto::{StoreKeys, base64url, is_equal, random, random_below, random_name, unseal};
 use crate::error::Refusal;
 use crate::messages::Message;
 use crate::model::{
-    About, Act, AnswerWord, Body, ChannelWord, ContactKind, DAY_MS, DetailWord, KindWord, MAX_DAYS,
-    PromptWord, Proof, Refused, Times, from_word, word,
+    About, Act, AnswerWord, Body, ChannelWord, ContactKind, DAY_MS, DetailWord, Heard, Hearings,
+    KindWord, MAX_DAYS, NO_MS, PromptWord, Proof, Refused, Times, from_word, word,
 };
 use crate::rules_file::RulesFile;
 use crate::store::{Change, Filing, Store, person_key};
@@ -22,6 +23,18 @@ use crate::store::{Change, Filing, Store, person_key};
 /// How long a code and its word are good, in milliseconds, and for how many tries.
 const LIFE_MS: u64 = 10 * 60 * 1000;
 const TRIES: u32 = 5;
+/// The answer to a NO in the day after a restore.
+const LOST: &str = "after a restore nobody can tell what was asked. All that is in this person's \
+                    name counts for nothing until staff have closed the dispute";
+/// When a code was asked for is known by our own clock, and not by the one of the switchboard. So it
+/// is compared with each no as if that was said in another call.
+const NO_CALL: &str = "";
+/// The answer to a code that came after a no.
+const OVERTAKEN: &str =
+    "something was taken back after this was asked, or can have been. Ask again";
+/// The questions `a` since the time `?2` to each person who has the contact `?1`, or had it then.
+const TO_THEM: &str = "a.time > ?2 AND a.person IN (SELECT person FROM contact
+    WHERE search = ?1 AND (ended IS NULL OR ended >= ?2))";
 /// How many messages a person gets in an hour.
 const MESSAGES_PER_HOUR: u64 = 3;
 const HOUR_MS: u64 = 60 * 60 * 1000;
@@ -31,8 +44,6 @@ const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 /// been confirmed.
 const UNCHANGED_MS: u64 = 7 * DAY_MS;
 const CONFIRMED_MS: u64 = 365 * DAY_MS;
-/// How long after a message its NO still says "that was not me".
-const NO_MS: u64 = DAY_MS;
 
 /// The most uses in one message.
 const MAX_ITEMS: usize = 8;
@@ -107,6 +118,7 @@ fn choose(
     let sql = "SELECT id, kind, value, search, since, confirmed FROM contact c
         WHERE person = ?1 AND ended IS NULL AND NOT stopped AND value IS NOT NULL
             AND since <= ?2 AND confirmed >= ?3
+            AND NOT unsure
             AND NOT EXISTS (SELECT 1 FROM contact o
                 WHERE o.search = c.search AND o.person != c.person AND o.ended IS NULL)
         ORDER BY kind = 'app' DESC, confirmed DESC";
@@ -223,9 +235,15 @@ pub(crate) fn fuzz(text: &str) -> Option<String> {
     }
 }
 
+/// The call, the line and the person of a question, what it was for, and a dispute that is open
+/// because of it.
+type Question = (Option<String>, usize, String, String, Option<String>);
+
 /// A question to a contact.
 struct Asked {
     id: String,
+    /// When it was sent.
+    time: u64,
     session: Option<String>,
     party: usize,
     person: String,
@@ -279,6 +297,10 @@ impl Service {
         let line = party(&session, new.party)?;
         if line.kind != KindWord::Human {
             return Err(Refusal::new(409, "not-a-person", "a program can give no consent"));
+        }
+        // Who it was can still be asked: then what they say on another line counts for this one.
+        if line.left.is_some() && !new.link {
+            return Err(has_left());
         }
         let Some(person) = line.person.clone() else {
             return Err(Refusal::new(409, "no-person", "nobody said who is on this line"));
@@ -376,37 +398,64 @@ impl Service {
         match read(&reply.text) {
             Said::Stop => {
                 // One that was stopped already needs no second act.
-                let sql = "SELECT id FROM contact WHERE search = ?1 AND ended IS NULL
+                let sql = "SELECT id, person FROM contact WHERE search = ?1 AND ended IS NULL
                     AND NOT stopped";
                 let mut statement = store.db().prepare(sql)?;
-                let ids = statement.query_map([&from], |row| row.get::<_, String>(0))?;
-                let ids = ids.collect::<Result<Vec<_>, _>>()?;
+                let ids = statement.query_map([&from], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let ids: Vec<(String, String)> = ids.collect::<Result<_, _>>()?;
                 drop(statement);
-                let acts: Vec<_> = ids.into_iter().map(|id| Act::ContactStopped { id }).collect();
+                let mut acts: Vec<_> = ids
+                    .into_iter()
+                    .map(|(id, person)| Act::ContactStopped { id, person: Some(person) })
+                    .collect();
+                acts.extend(from_number(&store, &from, now, false)?);
                 if !acts.is_empty() {
                     store.stop(now, &acts, |_| Ok(()))?;
                 }
-                Ok(json!({"result": "stopped"}))
+                // Whoever sent it has to know that it holds for nobody.
+                let is_done = store.closed.is_some() || store.has_number(&from)?;
+                let other = if acts.is_empty() { "not-on-file" } else { "kept" };
+                Ok(json!({"result": if is_done { "stopped" } else { other }}))
             }
             Said::No => {
-                let sql = "SELECT a.session, a.party, a.person, a.items FROM asked a
-                    JOIN contact c ON c.id = a.contact
-                    WHERE c.search = ?1 AND a.channel = ?2 AND a.time > ?3 AND a.state != 'no'
-                    ORDER BY a.time";
-                let mut statement = store.db().prepare(sql)?;
+                // Whoever says it says it to each question of the last day, on whatever way that
+                // went out and this came in, and as each person who has this contact.
+                let sql = format!(
+                    "SELECT a.session, a.party, a.person, a.items, CASE WHEN a.state = 'no' THEN (
+                        SELECT x.id FROM dispute x WHERE x.closed IS NULL AND x.person = a.person
+                            AND x.session IS a.session AND (x.session IS NULL OR x.party = a.party)
+                        ) END
+                    FROM asked a WHERE {TO_THEM} ORDER BY a.time"
+                );
+                let mut statement = store.db().prepare(&sql)?;
                 let since = store.act_time(now).saturating_sub(NO_MS);
-                let rows = statement
-                    .query_map(params![from, word(&reply.channel), since], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                    })?;
-                let asked: Vec<(Option<String>, usize, String, String)> =
-                    rows.collect::<Result<_, _>>()?;
+                let rows = statement.query_map(params![from, since], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                })?;
+                let asked: Vec<Question> = rows.collect::<Result<_, _>>()?;
                 drop(statement);
-                if asked.is_empty() {
-                    return Ok(json!({"result": "nothing-asked"}));
+                let theirs = whoever_was_asked(&store, &from, since)?;
+                let is_closed = store.closed.is_some();
+                let kept = from_number(&store, &from, now, true)?;
+                if asked.is_empty() && theirs.is_empty() && !is_closed {
+                    let result = if kept.is_some() { "kept" } else { "nothing-asked" };
+                    let acts: Vec<_> = kept.into_iter().collect();
+                    store.stop(now, &acts, |_| Ok(()))?;
+                    return Ok(json!({"result": result}));
                 }
-                let mut acts = Vec::new();
-                for (session, party, person, items) in asked {
+                let mut answer = json!({"result": "disputed"});
+                if !theirs.is_empty() || is_closed {
+                    answer["reached"] = "person".into();
+                    answer["detail"] = LOST.into();
+                }
+                let (mut acts, mut disputes) = about_all(&store, theirs, store.act_time(now))?;
+                acts.extend(kept);
+                for (session, party, person, items, open) in asked {
+                    // It was said before, and nobody has looked yet.
+                    if let Some(id) = open.filter(|_| store.closed.is_none()) {
+                        disputes.push(id);
+                        continue;
+                    }
                     let id = random_name("dis_")?;
                     // What was asked for is refused, so that a later yes in this call
                     // does not count before somebody has looked.
@@ -421,6 +470,7 @@ impl Service {
                         }
                     }
                     let person = Some(person);
+                    disputes.push(id.clone());
                     acts.push(Act::Dispute {
                         id,
                         time: store.act_time(now),
@@ -429,15 +479,18 @@ impl Service {
                         party,
                         refused,
                         lines: Vec::new(),
+                        heard: Some(store.hearing(now, None)),
                     });
                 }
+                disputes.sort_unstable();
+                disputes.dedup();
                 store.stop(now, &acts, |change| {
-                    let sql = "UPDATE asked SET state = 'no' WHERE time > ?2 AND contact IN
-                        (SELECT id FROM contact WHERE search = ?1)";
-                    change.db.execute(sql, params![from, since])?;
+                    let sql = format!("UPDATE asked AS a SET state = 'no' WHERE {TO_THEM}");
+                    change.db.execute(&sql, params![from, since])?;
                     Ok(())
                 })?;
-                Ok(json!({"result": "disputed"}))
+                answer["disputes"] = json!(disputes);
+                Ok(answer)
             }
             Said::Other(text) => self.confirmed(&mut store, &from, reply.channel, &text),
         }
@@ -452,7 +505,8 @@ impl Service {
         text: &str,
     ) -> Outcome {
         let now = self.clock.now();
-        let sql = "SELECT a.id, a.session, a.party, a.person, a.contact, a.items, a.secret
+        let sql = "SELECT a.id, a.session, a.party, a.person, a.contact, a.items, a.secret,
+                a.time
             FROM asked a JOIN contact c ON c.id = a.contact
             WHERE c.search = ?1 AND c.ended IS NULL AND NOT c.stopped AND a.channel = ?2
                 AND a.state = 'waiting' AND a.ends > ?3 AND a.tries < ?4 ORDER BY a.time";
@@ -480,6 +534,7 @@ impl Service {
                     let (shown, evidence) = read_items(&row.get::<_, String>(5)?)?;
                     found = Some(Asked {
                         id: id.clone(),
+                        time: row.get(7)?,
                         session: row.get(1)?,
                         party: row.get(2)?,
                         person: row.get(3)?,
@@ -500,32 +555,170 @@ impl Service {
             })?;
             return Ok(json!({"result": "not-confirmed"}));
         };
-        store.change(now, |change| change.confirm(&asked))?;
-        Ok(json!({"result": "confirmed"}))
+        store.ready(now).map_err(|why| Refusal::new(503, "not-ready", why))?;
+        if self.is_overtaken(store, &asked)? {
+            store.change(now, |change| {
+                let sql = "UPDATE asked SET state = 'failed' WHERE id = ?1";
+                change.db.execute(sql, [&asked.id])?;
+                Ok(())
+            })?;
+            return Ok(json!({"result": "not-confirmed", "detail": OVERTAKEN}));
+        }
+        let acts = cuts(store, &asked, now)?;
+        let (is_done, _) = store.stop(now, &acts, |change| change.confirm(&asked))?;
+        Ok(json!({"result": if is_done { "confirmed" } else { "not-confirmed" }}))
+    }
+
+    /// Whether somebody said no to any of this after the question was sent, or can have. The code
+    /// was read out before that, so nobody can tell whether it is still what they want.
+    fn is_overtaken(&self, store: &mut Store, asked: &Asked) -> Result<bool, Refusal> {
+        let Some(session) = asked.session.as_ref().filter(|_| !asked.shown.items.is_empty()) else {
+            return Ok(false);
+        };
+        if store.was_restored_since(asked.time + 1)? {
+            return Ok(true);
+        }
+        let (settings, session) = (self.settings(), store.session(session)?);
+        for item in &asked.shown.items {
+            let new = NewYes {
+                about: &item.about(asked, &session.id),
+                line: asked.party,
+                purpose: &item.purpose,
+                recipient: item.recipient.as_deref(),
+                at: asked.time,
+            };
+            let sources = settings.rules.with_sources(&item.purpose);
+            store.settle_for(self.clock.now(), &session, Some(&sources))?;
+            let records = store.records(&session, Some(&sources))?;
+            if new.is_too_early(&records, &session, &sources, NO_CALL) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
+impl Item {
+    /// Whom the yes to it is about.
+    fn about(&self, asked: &Asked, call: &str) -> About {
+        let is_all = self.scope == Some(ScopeWord::All);
+        About::Person { person: asked.person.clone(), session: (!is_all).then(|| call.to_owned()) }
+    }
+}
+
+/// What was asked before a restore can be missing, and nobody knows for which line it was. So a NO
+/// is then one to all that is in the name of these persons, until somebody has looked.
+fn whoever_was_asked(store: &Store, from: &str, since: u64) -> Result<Vec<String>, Refusal> {
+    if store.closed.is_none() && !store.was_restored_since(since)? {
+        return Ok(Vec::new());
+    }
+    // Of a contact that had ended before, nothing was asked.
+    let sql = "SELECT DISTINCT person FROM contact WHERE search = ?1
+        AND (ended IS NULL OR ended >= ?2) ORDER BY person";
+    let mut statement = store.db().prepare(sql)?;
+    let rows = statement.query_map(params![from, since], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// What somebody said to a closed server, for the contacts that only the stop log has.
+/// The same if a release took somebody off file, and nobody has this number: it can be theirs.
+fn from_number(store: &Store, from: &str, now: u64, no: bool) -> Result<Option<Act>, Refusal> {
+    let (search, time) = (from.to_owned(), store.act_time(now));
+    let is_kept = store.closed.is_some() || (!store.has_number(from)? && store.has_waiting()?);
+    Ok(is_kept.then_some(Act::FromNumber { search, time, no }))
+}
+
+/// A dispute about all of each of these persons, and what each is called. One that is open is
+/// enough, unless the server is closed: the stop log can have its end.
+fn about_all(
+    store: &Store,
+    persons: Vec<String>,
+    time: u64,
+) -> Result<(Vec<Act>, Vec<String>), Refusal> {
+    let sql = "SELECT id FROM dispute WHERE person = ?1 AND session IS NULL AND closed IS NULL";
+    let (mut acts, mut disputes) = (Vec::new(), Vec::new());
+    for person in persons {
+        let open = store.db().query_row(sql, [&person], |row| row.get(0)).optional()?;
+        if let Some(id) = open.filter(|_| store.closed.is_none()) {
+            disputes.push(id);
+            continue;
+        }
+        let id = random_name("dis_")?;
+        disputes.push(id.clone());
+        acts.push(Act::Dispute {
+            id,
+            time,
+            person: Some(person),
+            session: None,
+            party: 0,
+            refused: Vec::new(),
+            lines: Vec::new(),
+            heard: None,
+        });
+    }
+    Ok((acts, disputes))
+}
+
+/// What the yeses of this question take away of earlier ones.
+fn cuts(store: &Store, asked: &Asked, now: u64) -> Result<Vec<Act>, Refusal> {
+    let Some(session) = asked.session.as_ref().map(|id| store.session(id)).transpose()? else {
+        return Ok(Vec::new());
+    };
+    if party(&session, asked.party)?.person.as_ref() != Some(&asked.person) {
+        return Ok(Vec::new());
+    }
+    let mut acts = Vec::new();
+    for item in &asked.shown.items {
+        let about = item.about(asked, &session.id);
+        let earlier = store.records(&session, Some(&[item.purpose.as_str()]))?;
+        let earlier = replaced(&earlier, &about, item.recipient.as_deref());
+        let given = Given {
+            about: &about,
+            purpose: &item.purpose,
+            recipient: item.recipient.as_deref(),
+            detail: item.detail.unwrap_or(DetailWord::Full),
+            until: store.act_time(now) + MAX_DAYS * DAY_MS,
+        };
+        acts.extend(given.cut_down(store, now, earlier, session.began)?);
+    }
+    Ok(acts)
+}
+
 impl Change<'_> {
-    /// Files one record for each thing that was shown, and each with this evidence.
-    fn confirm(&mut self, asked: &Asked) -> Result<(), Refusal> {
+    /// Files one record for each thing that was shown, and each with this evidence. If the line
+    /// has not the name of this person any more, it is not theirs, and nothing is confirmed.
+    /// Returns whether it is.
+    fn confirm(&mut self, asked: &Asked) -> Result<bool, Refusal> {
+        let session = asked.session.as_ref().map(|id| self.session(id)).transpose()?;
+        if let Some(session) = &session
+            && party(session, asked.party)?.person.as_ref() != Some(&asked.person)
+        {
+            let sql = "UPDATE asked SET state = 'failed' WHERE id = ?1";
+            self.db.execute(sql, [&asked.id])?;
+            return Ok(false);
+        }
         self.db.execute("UPDATE asked SET state = 'confirmed' WHERE id = ?1", [&asked.id])?;
         let sql = "UPDATE contact SET confirmed = ?2 WHERE id = ?1";
         self.db.execute(sql, params![asked.contact, self.now])?;
-        let Some(session) = &asked.session else { return Ok(()) };
-        let session = self.session(session)?;
+        let Some(session) = session else { return Ok(true) };
         let answer_id = random_name("ans_")?;
         for item in &asked.shown.items {
             let all = item.scope == Some(ScopeWord::All);
-            let person = asked.person.clone();
-            let about = About::Person { person, session: (!all).then(|| session.id.clone()) };
+            let about = item.about(asked, &session.id);
             let earlier = self.records(&session, Some(&[item.purpose.as_str()]))?;
-            let replaces = replaced(&earlier, &about, item.recipient.as_deref());
+            let replaces = replaced(&earlier, &about, item.recipient.as_deref())
+                .map(|one| one.body.handle.clone());
+            let handle = random_name("rec_")?;
+            let here = Some((asked.time, NO_CALL.to_owned()));
+            let heard = Hearings::one("", Heard { here, ..Heard::default() });
+            let name = handle.clone();
             self.file(Filing {
                 since: all.then_some(session.began),
                 about,
                 origin: Some(&session.id),
+                line: Some(asked.party),
                 body: Body {
-                    handle: random_name("rec_")?,
+                    handle,
                     time: self.now,
                     about: String::new(),
                     subject: String::new(),
@@ -546,9 +739,11 @@ impl Change<'_> {
                     replaces,
                     answer_id: Some(answer_id.clone()),
                     stands_at: None,
+                    all: false,
                     test: false,
                 },
             })?;
+            self.write_heard(&name, &heard)?;
         }
         if asked.shown.link {
             let mut link = party(&session, asked.party)?.link.clone();
@@ -557,6 +752,6 @@ impl Change<'_> {
             self.event("linked", &json!({"evidence": asked.evidence}))?;
             self.touch(Some(&session.id), None)?;
         }
-        Ok(())
+        Ok(true)
     }
 }

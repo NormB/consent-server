@@ -5,19 +5,19 @@
 
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::noes::reached;
-use super::stops::Whom;
+use super::stops::{Whom, read_client};
 use super::{Outcome, Service, name};
 use crate::clock::to_text;
 use crate::crypto::random_name;
 use crate::error::Refusal;
+use crate::members::{Members, read_by_members};
 use crate::model::{About, Act};
 use crate::store::Store;
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub(crate) struct Object {
     /// Somebody on a line.
     session: Option<String>,
@@ -27,6 +27,23 @@ pub(crate) struct Object {
     call_date: Option<String>,
     /// Whoever sent the reference to the caller, such as a hash of an address.
     client: Option<String>,
+    /// What is wrong with the request. The objection is filed all the same.
+    wrong: Option<Refusal>,
+}
+
+read_by_members!(Object);
+
+impl Object {
+    fn read(mut from: Members) -> Self {
+        Self {
+            session: from.one("session"),
+            party: from.one("party"),
+            reference: from.one("reference"),
+            call_date: from.one("call_date"),
+            client: read_client(&mut from),
+            wrong: from.end(),
+        }
+    }
 }
 
 /// Why call data is kept in spite of an objection, as Article 21 of the GDPR has it. It is never a
@@ -68,7 +85,13 @@ impl Service {
         let mut store = self.store();
         let Some((session, party, is_on_line)) = self.find_line(&store, caller, &whom)? else {
             let text = "an objection has session and party, or reference and call_date";
-            return Err(Refusal::new(400, "bad-objection", text));
+            let bad = Refusal::new(400, "bad-objection", text);
+            return Err(new.wrong.clone().unwrap_or(bad));
+        };
+        let done = |answer: Value| {
+            new.wrong.clone().map_or(Ok(answer.clone()), |wrong| {
+                Err(wrong.beside("The objection counts all the same", answer))
+            })
         };
         let now = self.clock.now();
         let mut answer = json!({"done": true, "reached": "conversation"});
@@ -79,7 +102,7 @@ impl Service {
         // Of a call that is gone there is nothing left to object to.
         if session.removed {
             answer["second_copy"] = store.copy_stops().into();
-            return Ok(answer);
+            return done(answer);
         }
         // As with a withdrawal: whoever is on the line speaks for all calls of the person that
         // it was taken for, and a reference only for its own call.
@@ -106,7 +129,7 @@ impl Service {
         answer["objection"] = first.into();
         let ((), copied) = store.stop(now, &acts, |_| Ok(()))?;
         answer["second_copy"] = copied.into();
-        Ok(answer)
+        done(answer)
     }
 
     /// A member of staff keeps the data in spite of it. The stop log does not have this: a

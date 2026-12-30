@@ -29,6 +29,8 @@ use crate::rules_file::RulesFile;
 use crate::stir::{Checker, Stir};
 use crate::store::{Session, Store, Verified};
 use crate::tokens::{Caller, Tokens};
+#[cfg(feature = "witness")]
+use crate::witness::Witness;
 
 #[cfg(fuzzing)]
 pub(crate) use confirm::fuzz as read_confirmation;
@@ -59,6 +61,9 @@ pub struct Service {
     /// Wrong references for each caller, and for each client that it named: the minute,
     /// and how many.
     wrong: Mutex<Wrong>,
+    /// The check that only tests have.
+    #[cfg(feature = "witness")]
+    witness: Option<Witness>,
 }
 
 /// Where the files of a server are.
@@ -99,7 +104,9 @@ impl Service {
         let rules = RulesFile::read(&places.rules)?;
         let tokens = Tokens::read(&places.tokens)?;
         let mut store = Store::open(&places.data, &places.stop_log, is_test)?;
+        store.date_restore(clock.now())?;
         store.set_rules(clock.now(), &rules)?;
+        store.say_format()?;
         let service = Self {
             store: Mutex::new(store),
             settings: RwLock::new(Arc::new(Settings { rules, tokens })),
@@ -110,6 +117,8 @@ impl Service {
             clock,
             stir,
             wrong: Mutex::default(),
+            #[cfg(feature = "witness")]
+            witness: None,
         };
         // After a restore this is there again, before anybody can ask.
         let now = service.clock.now();
@@ -119,6 +128,33 @@ impl Service {
         }
         drop(store);
         Ok(service)
+    }
+
+    /// Writes all that is said to this server into `list`, and reads that before each yes: is no
+    /// no later than the yes? **For tests only:** it is slow, and the list has the names and
+    /// numbers of people.
+    #[cfg(feature = "witness")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_witness(mut self, list: PathBuf) -> Self {
+        self.witness = Some(Witness::new(list));
+        self
+    }
+
+    #[cfg(feature = "witness")]
+    pub(crate) const fn witness(&self) -> Option<&Witness> {
+        self.witness.as_ref()
+    }
+
+    /// Whether the rules have an end for what is stored.
+    #[cfg(feature = "witness")]
+    pub(crate) fn has_end(&self) -> bool {
+        self.settings().rules.keep_days() != (None, None)
+    }
+
+    #[cfg(feature = "witness")]
+    pub(crate) fn now(&self) -> u64 {
+        self.clock.now()
     }
 
     /// Removes what is too old or was to be deleted. None of it has a yes any more, so a failure
@@ -241,18 +277,29 @@ impl Service {
 
 /// A conversation as the library takes it. With `then` it is as it was at that time:
 /// who came later is left out.
+/// The lines of a call. One in doubt has one more, of which nobody knows who it is, so each answer is
+/// no, and nobody can take its place.
 fn conversation(session: &Session, then: Option<u64>, unit: Unit) -> Conversation {
+    let doubt = session
+        .doubt
+        .then(|| Party::new(crate::model::KindWord::Unknown.into(), unit.from(session.began)));
     let there = |party: &&crate::store::Party| then.is_none_or(|then| party.joined <= then);
     let parties = session.parties.iter().filter(there).map(|party| {
         let mut one = Party::new(party.kind.into(), unit.from(party.joined));
         one.stated_child = party.child;
         one.disputed = party.disputed;
+        let left = party.left.filter(|left| then.is_none_or(|then| *left <= then));
+        one.left = left.map(|left| unit.from(left));
         match &party.person {
             Some(person) => one.taken_for(PersonId::new(person), evidence(&party.link)),
             None => one,
         }
     });
-    Conversation::new(ConversationId::new(&session.id), unit.from(session.began), parties.collect())
+    Conversation::new(
+        ConversationId::new(&session.id),
+        unit.from(session.began),
+        parties.chain(doubt).collect(),
+    )
 }
 
 fn purpose(text: &str) -> Result<Purpose, Refusal> {
@@ -270,6 +317,14 @@ fn recipient(text: Option<&str>) -> Result<(), Refusal> {
     }
 }
 
+/// Says in the answer to a deletion or an erasure how many acts nobody could read.
+fn add_unread(store: &Store, answer: &mut Value) {
+    let count = store.unread();
+    if count > 0 {
+        answer["unread_acts"] = count.into();
+    }
+}
+
 /// A name that the caller chose.
 fn name(what: &str, text: &str, max: usize) -> Result<(), Refusal> {
     if (1..=max).contains(&text.len()) && !text.chars().any(char::is_control) {
@@ -281,6 +336,11 @@ fn name(what: &str, text: &str, max: usize) -> Result<(), Refusal> {
 fn party(session: &Session, place: usize) -> Result<&crate::store::Party, Refusal> {
     let found = session.parties.get(place);
     found.ok_or_else(|| Refusal::new(404, "unknown-party", "the session has no such party"))
+}
+
+fn has_left() -> Refusal {
+    let text = "this party has left the call, and whoever comes back is a new party";
+    Refusal::new(409, "left", text)
 }
 
 /// Nobody can say any more from which number this call came, so nothing new is confirmed for it.

@@ -7,15 +7,18 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::crypto::{Hash, Signer, SigningAlgorithm};
-use crate::stop_log::{Line, StopLog};
+use crate::model::Hearings;
+use crate::place::Place;
+use crate::stop_log::{Again, Line, StopLog};
 
 pub use crate::stir::fuzz::{certificates, identity, lists, number_list};
 
 /// The key of the chain of the stop logs in `fuzz/seeds/stop_log/`.
 const STOPS: Hash = [7; 48];
 
-/// Opens the stop log in `directory`. If it is whole, one more act is added to it, and it
-/// has to be there when the log is opened again. Returns whether it was whole.
+/// Opens the stop log in `directory`. If it is whole, one more act and one more no that was said
+/// again are added to it, and have to be there when the log is opened again. Returns whether it
+/// was whole.
 ///
 /// # Panics
 ///
@@ -23,14 +26,20 @@ const STOPS: Hash = [7; 48];
 #[must_use]
 pub fn stop_log(directory: &Path) -> bool {
     let Ok((mut log, Ok(found))) = StopLog::open(directory, &STOPS) else { return false };
+    let Ok(repeated) = found.repeated else { return false };
     let before = found.lines.last().map_or([0; 48], |line| line.mac);
     let number = found.lines.len() as u64 + 1;
     let line = Line::new(&STOPS, &before, number, b"one more".to_vec());
     log.add(std::slice::from_ref(&line)).expect("a line is added");
+    let mut repeated = repeated.unwrap_or_default();
+    let place = Place::new("e".to_owned(), number);
+    repeated.push(Again { handle: "rec_more".to_owned(), place, heard: Hearings::old(number) });
+    log.add_again(&STOPS, &repeated[repeated.len() - 1..]).expect("a no is added");
     drop(log);
     let (_, again) = StopLog::open(directory, &STOPS).expect("the log is free");
     let again = again.expect("the log is whole");
     assert_eq!(again.mark, found.mark, "the mark was changed");
+    assert_eq!(again.repeated, Ok(Some(repeated)), "the noes said again were changed");
     assert_eq!(again.lines[..found.lines.len()], found.lines[..], "the old lines were changed");
     assert_eq!(again.lines.last(), Some(&line), "the new line is not there");
     true

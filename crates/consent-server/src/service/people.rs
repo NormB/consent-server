@@ -7,15 +7,14 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::confirm::{messages_left, search};
-use super::noes::noes_of_line;
 use super::objections::open_objection;
-use super::{Outcome, Service, name, number};
+use super::{Outcome, Service, add_unread, name, number};
 use crate::clock::from_text;
 use crate::crypto::{random, random_name, seal, unseal};
 use crate::error::Refusal;
 use crate::messages::Message;
 use crate::model::{About, Act, ChannelWord, ContactKind, Proof, from_word, word};
-use crate::store::{Store, person_code};
+use crate::store::{Store, lines_of, noes_of_line, person_code};
 
 const MAX_CONTACTS: usize = 16;
 
@@ -44,6 +43,8 @@ struct Known {
     search: String,
     stopped: bool,
     value: Option<Vec<u8>>,
+    /// It is from a backup.
+    unsure: bool,
 }
 
 /// The id of a person is in the address of a request, so it has a small set of
@@ -58,6 +59,20 @@ fn person_id(id: &str) -> Result<(), Refusal> {
     Err(Refusal::new(400, "bad-person", text))
 }
 
+/// Somebody said NO from a number that nobody had then.
+fn dispute_about_all(person: &str, time: u64) -> Result<Act, Refusal> {
+    Ok(Act::Dispute {
+        id: random_name("dis_")?,
+        time,
+        person: Some(person.to_owned()),
+        session: None,
+        party: 0,
+        refused: Vec::new(),
+        lines: Vec::new(),
+        heard: None,
+    })
+}
+
 impl Service {
     /// Sets the contacts of a person. The time from which on a contact is known is that
     /// of the server.
@@ -65,7 +80,7 @@ impl Service {
     pub(crate) fn put_person(&self, id: &str, new: &PutPerson) -> Outcome {
         person_id(id)?;
         if new.contacts.len() > MAX_CONTACTS {
-            return Err(Refusal::new(400, "too-many", "that are too many contacts"));
+            return Err(Refusal::new(400, "too-many", "there are too many contacts"));
         }
         let now = self.clock.now();
         let mut store = self.store();
@@ -89,10 +104,13 @@ impl Service {
             }
             wanted.push((contact.kind, value, search, confirmed));
         }
+        store.can_remove()?;
+        let is_known = store.knows(id)?;
+        let mark = store.mark_of(id)?;
         let sql = "SELECT staff FROM person WHERE id = ?1";
         let known_person: Option<bool> =
             store.db().query_row(sql, [id], |row| row.get(0)).optional()?;
-        let sql = "SELECT id, kind, search, stopped, value FROM contact
+        let sql = "SELECT id, kind, search, stopped, value, unsure FROM contact
             WHERE person = ?1 AND ended IS NULL";
         let mut known = Vec::new();
         {
@@ -105,12 +123,14 @@ impl Service {
                     search: row.get(2)?,
                     stopped: row.get(3)?,
                     value: row.get(4)?,
+                    unsure: row.get(5)?,
                 });
             }
         }
-        // One that a restore left without its value is new again.
+        // One that a restore left without its value is new again, and so is one of a backup of
+        // which nobody knows what came after it.
         let is = |one: &Known, kind: ContactKind, search: &str| {
-            one.kind == kind && one.search == search && one.value.is_some()
+            one.kind == kind && one.search == search && one.value.is_some() && !one.unsure
         };
         // Too late and never too early: the contact counts only some days after this.
         let time = now.max(store.head.time);
@@ -123,6 +143,9 @@ impl Service {
             acts.push(Act::NoStaff { person: id.to_owned() });
         }
         let mut fresh = Vec::new();
+        let kept_numbers = store.numbers_kept()?;
+        let mut says_no = false;
+        let mut done = Vec::new();
         for (kind, value, search, confirmed) in &wanted {
             if let Some(old) = kept.iter().find(|one| is(one, *kind, search)) {
                 fresh.push((old.id.clone(), None, *confirmed, false));
@@ -130,8 +153,17 @@ impl Service {
             }
             let contact = random_name("ctc_")?;
             // Whoever wanted no more messages wants none after a change of the file.
-            let stopped = ended.iter().any(|one| one.stopped && one.search == *search);
+            let mut has_stopped = false;
+            for (number, _, no) in kept_numbers.iter().filter(|(_, from, _)| from == search) {
+                (says_no, has_stopped) = (says_no || *no, has_stopped || !no);
+                done.push(*number);
+            }
+            let stopped = has_stopped
+                || mark.as_ref().is_some_and(|mark| mark.stopped)
+                || ended.iter().any(|one| one.stopped && one.search == *search);
             fresh.push((contact.clone(), Some(value), *confirmed, stopped));
+            let person = Some(id.to_owned());
+            let stop = stopped.then(|| Act::ContactStopped { id: contact.clone(), person });
             acts.push(Act::ContactAdded {
                 id: contact,
                 person: id.to_owned(),
@@ -139,8 +171,20 @@ impl Service {
                 search: search.clone(),
                 time,
             });
+            acts.extend(stop);
+        }
+        if !done.is_empty() {
+            acts.push(Act::Aged { blanks: done });
+        }
+        if says_no {
+            acts.push(dispute_about_all(id, time)?);
+        }
+        // What a release could not do for them.
+        if let Some(mark) = mark.filter(|_| !is_known) {
+            acts.extend(store.acts_of_mark(id, &mark, &self.settings().rules.purposes(), now)?);
         }
 
+        let asked_again = !is_known && store.mark_of(id)?.is_some();
         let (notices, copied) = store.stop(now, &acts, |change| {
             if known_person.is_none() {
                 let key = seal(&change.keys.fields, "person", &random::<32>()?)?;
@@ -162,7 +206,10 @@ impl Service {
             }
             // The one who had it hears of it, and can say "that was not me".
             let mut notices = Vec::new();
-            for one in &ended {
+            let is_back =
+                |one: &&Known| wanted.iter().any(|(_, _, search, _)| *search == one.search);
+            // Of one from a backup nobody knows whether it wanted no more messages since.
+            for one in ended.iter().filter(|one| !is_back(one) && !one.unsure) {
                 let (Some(channel), Some(value), false) =
                     (one.kind.channel(), &one.value, one.stopped)
                 else {
@@ -187,7 +234,11 @@ impl Service {
         })?;
         drop(store);
         self.notify(notices);
-        Ok(json!({"second_copy": copied}))
+        let mut answer = json!({"second_copy": copied});
+        if asked_again {
+            answer["ask_again"] = true.into();
+        }
+        Ok(answer)
     }
 
     fn notify(&self, notices: Vec<(ChannelWord, String)>) {
@@ -209,7 +260,9 @@ impl Service {
     /// and not who.
     pub(crate) fn erase(&self, id: &str, keep: bool) -> Outcome {
         let mut store = self.store();
-        if !store.knows(id)? {
+        store.can_remove()?;
+        // A newer copy can have somebody whom a release took off file.
+        if !store.knows(id)? && store.mark_of(id)?.is_none() {
             return Err(Refusal::new(404, "unknown-person", "there is no such person"));
         }
         Self::held_for(&store, id)?;
@@ -217,26 +270,18 @@ impl Service {
         // had agreed to. The records about the person go now, so each line gets a no of its own.
         // Otherwise "stop, and then delete me" would end in a yes.
         let mut acts = Vec::new();
-        let lines = lines_of(&store, id)?;
+        let lines = lines_of(store.db(), id)?;
         for (call, place) in &lines {
-            acts.extend(noes_of_line(&store, &store.session(call)?, *place, id, false)?);
+            acts.extend(noes_of_line(&store.view(), &store.session(call)?, *place, id, None)?);
         }
         acts.extend(objections_of_lines(&store, id, lines, self.clock.now())?);
-        let blanks = store.acts_naming(id)?;
-        acts.push(Act::Erase { person: person_code(&store.keys, id), keep, blanks });
+        acts.push(store.erasure(id, person_code(&store.keys, id), keep)?);
         let ((), copied) = store.stop(self.clock.now(), &acts, |_| Ok(()))?;
-        let copied = store.rewrite_stops() && copied;
-        store.truncate()?;
-        Ok(json!({"second_copy": copied}))
+        let copied = store.clear()? && copied;
+        let mut answer = json!({"second_copy": copied});
+        add_unread(&store, &mut answer);
+        Ok(answer)
     }
-}
-
-/// The lines that were taken for a person, each with its call.
-fn lines_of(store: &Store, person: &str) -> Result<Vec<(String, usize)>, Refusal> {
-    let sql = "SELECT session, place FROM party WHERE person = ?1 ORDER BY session, place";
-    let mut statement = store.db().prepare(sql)?;
-    let lines = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(lines.collect::<Result<_, _>>()?)
 }
 
 /// An open objection for all calls of a person goes with them. Each line that was taken for them
@@ -264,6 +309,8 @@ fn objections_of_lines(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+
     use serde_json::{Value, json};
 
     use super::*;
@@ -273,6 +320,8 @@ mod tests {
     use crate::service::Places;
 
     const NOW: u64 = 1_800_000_000_000;
+    /// Whoever says yes takes some time for it.
+    static LATER: AtomicU64 = AtomicU64::new(0);
 
     fn read<T: serde::de::DeserializeOwned>(value: Value) -> T {
         serde_json::from_value(value).expect("a request")
@@ -280,7 +329,8 @@ mod tests {
 
     /// A server with its files, and rules for two purposes.
     fn service(name: &str) -> (std::path::PathBuf, Service) {
-        let place = std::env::temp_dir().join(format!("consent-{name}-{}", std::process::id()));
+        let place =
+            std::env::temp_dir().join(format!("consent-people-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&place);
         std::fs::create_dir_all(&place).expect("a directory");
         let places = Places {
@@ -296,7 +346,8 @@ mod tests {
         std::fs::write(&places.rules, rules).expect("the rules");
         crate::tokens::create_token(&places.tokens, "x", &[crate::tokens::Right::Ask], false)
             .expect("a token");
-        let service = Service::open(&places, None, Clock::new(|| NOW), None).expect("a service");
+        let service = Service::open(&places, None, Clock::new(|| NOW + LATER.load(SeqCst)), None)
+            .expect("a service");
         (place, service)
     }
 
@@ -336,8 +387,9 @@ mod tests {
         };
         let (call, erased) = (new(), new());
         let press = |call: &str, answers: Value| {
+            let time = NOW + 11_000 + LATER.fetch_add(11_000, SeqCst);
             let body = json!({
-                "party": 0, "answers": answers, "by": "key-press", "at": to_text(NOW),
+                "party": 0, "answers": answers, "by": "key-press", "at": to_text(time),
                 "prompt": {"id": "p", "version": 1, "language": "en"},
             });
             service.answers(call, &read(body)).expect("filed");
@@ -357,7 +409,10 @@ mod tests {
                 prompt: None,
                 by: "line".to_owned(),
                 answer_id: None,
-                stands_at: None,
+                place: None,
+                all: Some(false),
+                heard: None,
+                said: None,
             };
             service.store().stop(NOW, &[old], |_| Ok(())).expect("done");
         };

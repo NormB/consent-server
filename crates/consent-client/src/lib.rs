@@ -12,7 +12,7 @@ mod client;
 mod held_yes;
 mod may_keep;
 
-pub use answer::{Answer, No, Position, Yes};
+pub use answer::{Answer, No, Position, Yes, is_on_hold};
 pub use client::{Client, Error, Question, Settings};
 pub use held_yes::{HeldYes, ONE_ACT_WITHIN};
 pub use may_keep::{Agreed, Basis, Field, MayKeep};

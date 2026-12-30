@@ -1,0 +1,783 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! The release of a server that took acts while it was closed, when the stop log has other ones.
+//!
+//! Nobody can tell from the acts who was meant after an erasure, or who is on a line that both name.
+//! So nothing is guessed, and no order or time is asked for. A person whom one side erased, and of whom
+//! the other one has any act, is taken off file, and each no of theirs waits for them in a mark. A call
+//! with such a person, or with a line of which both say who it is, is in doubt for good.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use rusqlite::OptionalExtension as _;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Store, person_code};
+use crate::Error;
+use crate::clock::to_text;
+use crate::crypto::{StoreKeys, base64url, random_name, unseal};
+use crate::error::Refusal;
+use crate::model::{About, Act, AnswerWord, Found, Mark, NO_MS, word};
+use crate::stop_log::Line;
+
+/// An act with its name.
+pub(super) struct Named {
+    pub(super) name: String,
+    pub(super) act: Act,
+    pub(super) sealed: Vec<u8>,
+}
+
+/// An act to file. What is `sealed` already keeps its name, and one that had to be written anew says
+/// what its `first` one was.
+pub(super) struct ToFile {
+    pub(super) act: Act,
+    pub(super) sealed: Option<Vec<u8>>,
+    pub(super) first: Option<String>,
+}
+
+impl From<Act> for ToFile {
+    fn from(act: Act) -> Self {
+        Self { act, sealed: None, first: None }
+    }
+}
+
+/// The name of an act: the hash of its first sealed form. Each sealing takes new random bytes, so no
+/// two acts have the same one, and it stays when the act is blank.
+pub(super) fn name_of(keys: &StoreKeys, line: &Line) -> String {
+    #[derive(Deserialize)]
+    struct First {
+        first: Option<String>,
+    }
+    let text = line.act.as_ref().and_then(|act| unseal(&keys.fields, "stop", act).ok());
+    let first = text.and_then(|text| serde_json::from_slice::<First>(&text).ok());
+    first.and_then(|act| act.first).unwrap_or_else(|| base64url(&line.hash))
+}
+
+/// What staff have to know before a release that finds two stories.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Stories {
+    /// The calls in which nobody can say yes any more. Those with data here are put on hold.
+    calls: usize,
+    /// Who goes off file.
+    off_file: usize,
+    /// Those of them with a call on hold or an open dispute.
+    held: usize,
+    /// Who stays on file and is asked again.
+    asked_again: usize,
+}
+
+/// What a release has to do.
+#[derive(Default)]
+pub(super) struct Merge {
+    /// What only the stop log has, as far as it is done.
+    pub(super) acts: Vec<ToFile>,
+    /// The codes of those who go off file.
+    pub(super) torn: BTreeSet<String>,
+    pub(super) calls: BTreeSet<String>,
+    pub(super) marks: BTreeMap<String, Mark>,
+    /// The holds and open disputes that are not taken over, as their call was deleted.
+    pub(super) left_out: Vec<Value>,
+}
+
+type Spot = (String, usize);
+
+/// What an act says about a line.
+#[derive(PartialEq, Eq)]
+enum Says {
+    /// Something, and not who is there.
+    Nothing,
+    /// The name, as a code.
+    Name(String),
+    /// The name that it had already.
+    Again(String),
+    /// Who is there, or that it is not this one.
+    Who(Option<String>),
+}
+
+impl Says {
+    const fn name(&self) -> Option<&String> {
+        if let Self::Name(name) | Self::Again(name) = self { Some(name) } else { None }
+    }
+}
+
+/// All acts, and what a restore cannot have changed about them.
+struct Sides<'a> {
+    keys: &'a StoreKeys,
+    common: &'a [Act],
+    here: Vec<&'a Act>,
+    there: Vec<&'a Act>,
+    /// For each contact its person, as a code, and its number.
+    contacts: HashMap<String, (String, String)>,
+    /// How many lines each call can have.
+    places: HashMap<String, usize>,
+}
+
+impl Sides<'_> {
+    fn all(&self) -> impl Iterator<Item = &Act> {
+        self.common.iter().chain(self.here.iter().copied()).chain(self.there.iter().copied())
+    }
+
+    fn code(&self, person: &str) -> String {
+        person_code(self.keys, person)
+    }
+
+    /// The persons whom it is about, as codes. `erased` are those whom the other side erased: a STOP of
+    /// a contact that nobody can be found for can be of each of them.
+    fn persons(&self, act: &Act, erased: &BTreeSet<String>) -> BTreeSet<String> {
+        let one = match act {
+            Act::Erase { person, .. } | Act::DisputeClosed { person: Some(person), .. } => {
+                Some(person.clone())
+            }
+            Act::ContactEnded { id, .. } => self.contacts.get(id).map(|(code, _)| code.clone()),
+            Act::ContactStopped { id, person: None } => match self.contacts.get(id) {
+                Some((code, _)) => Some(code.clone()),
+                None => return erased.clone(),
+            },
+            _ => act.person().map(|person| self.code(person)),
+        };
+        one.into_iter().collect()
+    }
+
+    fn lines(&self, act: &Act) -> Vec<(Spot, Says)> {
+        let one = |session: &str, party: usize, says| vec![((session.to_owned(), party), says)];
+        match act {
+            Act::Joined { session, party, .. } => one(session, *party, Says::Who(None)),
+            Act::TakenFor { session, party, person, again } => {
+                let says = if *again { Says::Again } else { Says::Name };
+                one(session, *party, says(self.code(person)))
+            }
+            Act::Left { session, party, .. }
+            | Act::Child { session, party }
+            | Act::Dispute { session: Some(session), party, .. } => {
+                one(session, *party, Says::Nothing)
+            }
+            Act::No { about, .. } | Act::Objection { about, .. } | Act::CutDown { about, .. } => {
+                match about {
+                    About::Participant { session, party } => one(session, *party, Says::Nothing),
+                    About::Person { .. } => Vec::new(),
+                }
+            }
+            Act::DisputeClosed { outcome: Found::OtherPerson, calls, person, lines, .. } => {
+                let says = || Says::Who(person.clone());
+                match lines {
+                    Some(lines) => lines.iter().map(|line| (line.clone(), says())).collect(),
+                    None => calls
+                        .iter()
+                        .flat_map(|call| {
+                            let count = self.places.get(call).copied().unwrap_or_default();
+                            (0..count).map(|place| ((call.clone(), place), says()))
+                        })
+                        .collect(),
+                }
+            }
+            Act::Erase { person, lines, .. } => {
+                lines.iter().map(|line| (line.clone(), Says::Who(Some(person.clone())))).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn erased(acts: &[&Act]) -> BTreeSet<String> {
+        let codes = acts.iter().filter_map(|act| match act {
+            Act::Erase { person, .. } => Some(person.clone()),
+            _ => None,
+        });
+        codes.collect()
+    }
+
+    /// Whom one side erased, while the other one has something about them.
+    fn torn(&self) -> BTreeSet<String> {
+        let (here, there) = (Self::erased(&self.here), Self::erased(&self.there));
+        let about = |acts: &[&Act], erased: &BTreeSet<String>| -> BTreeSet<String> {
+            acts.iter()
+                .flat_map(|act| self.persons(act, erased))
+                .filter(|code| erased.contains(code))
+                .collect()
+        };
+        let mut torn = about(&self.here, &there);
+        torn.extend(about(&self.there, &here));
+        torn
+    }
+
+    /// The name that each line has by what both have.
+    fn names(&self) -> HashMap<Spot, String> {
+        let mut names: HashMap<Spot, String> = HashMap::new();
+        for act in self.common {
+            if let Act::Erase { person, .. } = act {
+                names.retain(|_, name| name != person);
+            }
+            for (line, says) in self.lines(act) {
+                match says {
+                    // A call can begin with a name, and no act says that.
+                    Says::Nothing | Says::Again(_) => {}
+                    Says::Name(name) => _ = names.insert(line, name),
+                    Says::Who(_) => _ = names.remove(&line),
+                }
+            }
+        }
+        names
+    }
+
+    /// The lines of which both sides say something, and one of them who is there.
+    fn torn_lines(&self) -> BTreeSet<Spot> {
+        let known = self.names();
+        let mut sides: [HashMap<Spot, Vec<Says>>; 2] = Default::default();
+        for (side, acts) in sides.iter_mut().zip([&self.here, &self.there]) {
+            for (line, says) in acts.iter().flat_map(|act| self.lines(act)) {
+                side.entry(line).or_default().push(says);
+            }
+        }
+        let [here, there] = &sides;
+        let both = here.iter().filter_map(|(line, ours)| Some((line, ours, there.get(line)?)));
+        let is_torn = |line: &Spot, ours: &[Says], theirs: &[Says]| {
+            let all = || ours.iter().chain(theirs);
+            // All of them can say the same name.
+            let is_one =
+                ours[0].name().is_some_and(|name| all().all(|says| says.name() == Some(name)));
+            !is_one
+                && all().any(|says| match says {
+                    Says::Nothing | Says::Again(_) => false,
+                    // What both know already is nothing new.
+                    Says::Name(name) => known.get(line) != Some(name),
+                    Says::Who(_) => true,
+                })
+        };
+        both.filter(|(line, ours, theirs)| is_torn(line, ours, theirs))
+            .map(|(line, ..)| line.clone())
+            .collect()
+    }
+}
+
+impl Mark {
+    /// Without a time. That is safe only because each call of somebody with two stories is in doubt,
+    /// so nothing in it was ever agreed.
+    fn says_no_to(&mut self, purpose: &str) {
+        if !self.purposes.iter().any(|one| one == purpose) {
+            self.purposes.push(purpose.to_owned());
+        }
+    }
+}
+
+impl Store {
+    /// What the acts of both come to. `there` is what only the stop log has.
+    pub(super) fn merge(
+        &self,
+        common: &[Act],
+        here: &[(u64, Act)],
+        there: Vec<Named>,
+        numbers: &HashMap<u64, u64>,
+    ) -> Result<Merge, Error> {
+        let mut sides = Sides {
+            keys: &self.keys,
+            common,
+            here: here.iter().map(|(_, act)| act).collect(),
+            there: there.iter().map(|one| &one.act).collect(),
+            contacts: HashMap::new(),
+            places: HashMap::new(),
+        };
+        self.know(&mut sides)?;
+        let mut merge = Merge::default();
+        if !here.is_empty() && !there.is_empty() {
+            merge.torn = sides.torn();
+            let lines = sides.torn_lines();
+            self.doubt(&sides, &lines, &mut merge)?;
+        }
+        let stopped = self.stops_of_numbers(&sides, &merge.torn)?;
+        merge.left_out = left_out(here, &there);
+        merge.acts = self.to_do(here, there, numbers, &merge.torn);
+        merge.acts.extend(stopped.into_iter().map(ToFile::from));
+        Ok(merge)
+    }
+
+    /// The contacts and the lines that the database or an act has.
+    fn know(&self, sides: &mut Sides<'_>) -> Result<(), Error> {
+        let mut contacts = HashMap::new();
+        for act in sides.all() {
+            if let Act::ContactAdded { id, person, search, .. } = act {
+                contacts.insert(id.clone(), (sides.code(person), search.clone()));
+            }
+        }
+        let mut statement = self.db.prepare("SELECT id, person, search FROM contact")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let person: String = row.get(1)?;
+            contacts.insert(row.get(0)?, (sides.code(&person), row.get(2)?));
+        }
+        let mut places: HashMap<String, usize> = HashMap::new();
+        for act in sides.all() {
+            if let Act::Joined { session, party, .. } = act {
+                let count = places.entry(session.clone()).or_default();
+                *count = (*count).max(party + 1);
+            }
+        }
+        let mut statement =
+            self.db.prepare("SELECT session, max(place) + 1 FROM party GROUP BY session")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let count = places.entry(row.get(0)?).or_default();
+            *count = (*count).max(row.get(1)?);
+        }
+        (sides.contacts, sides.places) = (contacts, places);
+        Ok(())
+    }
+
+    /// Which calls are in doubt, and what the marks have to say.
+    fn doubt(
+        &self,
+        sides: &Sides<'_>,
+        torn: &BTreeSet<Spot>,
+        merge: &mut Merge,
+    ) -> Result<(), Error> {
+        // Everybody whom a line had, and all lines that somebody had.
+        let mut had: BTreeSet<(Spot, String)> = BTreeSet::new();
+        for act in sides.all() {
+            for (line, says) in sides.lines(act) {
+                if let Says::Name(name) | Says::Who(Some(name)) = says {
+                    had.insert((line, name));
+                }
+            }
+        }
+        let sql = "SELECT session, place, person FROM party WHERE person IS NOT NULL";
+        let mut statement = self.db.prepare(sql)?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let person: String = row.get(2)?;
+            had.insert(((row.get(0)?, row.get(1)?), sides.code(&person)));
+        }
+        let is_torn = |line: &Spot, name: &String| torn.contains(line) || merge.torn.contains(name);
+        had.retain(|(line, name)| is_torn(line, name));
+        let calls =
+            torn.iter().chain(had.iter().map(|(line, _)| line)).map(|(call, _)| call.clone());
+        merge.calls = calls.collect();
+        let mut lines: HashMap<&Spot, BTreeSet<&String>> = HashMap::new();
+        for (line, name) in &had {
+            lines.entry(line).or_default().insert(name);
+        }
+        let mut marks: BTreeMap<String, Mark> = BTreeMap::new();
+        for code in merge.torn.iter().chain(had.iter().map(|(_, name)| name)) {
+            marks.entry(code.clone()).or_default();
+        }
+        let closed: HashSet<&String> = sides
+            .all()
+            .filter_map(|act| if let Act::DisputeClosed { id, .. } = act { Some(id) } else { None })
+            .collect();
+        for act in sides.all() {
+            let mut codes = sides.persons(act, &merge.torn);
+            for (line, _) in sides.lines(act) {
+                codes.extend(lines.get(&line).into_iter().flatten().map(|code| (*code).clone()));
+            }
+            if let Act::FromNumber { search, .. } = act {
+                let theirs = sides.contacts.values().filter(|(_, number)| number == search);
+                codes.extend(theirs.map(|(code, _)| code.clone()));
+            }
+            for code in codes {
+                let Some(mark) = marks.get_mut(&code) else { continue };
+                match act {
+                    Act::No { purpose, .. } | Act::CutDown { purpose, .. } => {
+                        mark.says_no_to(purpose);
+                    }
+                    Act::Erase { noes, objects, .. } => {
+                        for no in noes {
+                            mark.says_no_to(&no.what.purpose);
+                        }
+                        mark.objection |= *objects;
+                    }
+                    Act::Dispute { id, refused, .. } => {
+                        mark.dispute |= !closed.contains(id);
+                        for no in refused {
+                            mark.says_no_to(&no.purpose);
+                        }
+                    }
+                    Act::FromNumber { no: true, .. } => mark.dispute = true,
+                    Act::FromNumber { no: false, .. } | Act::ContactStopped { .. } => {
+                        mark.stopped |= merge.torn.contains(&code);
+                    }
+                    Act::Objection { .. } => mark.objection = true,
+                    _ => {}
+                }
+            }
+        }
+        self.add_known(sides, &had, &merge.torn, &mut marks)?;
+        merge.marks = marks;
+        Ok(())
+    }
+
+    /// Adds to the marks what the database has. It can be from before the first act.
+    fn add_known(
+        &self,
+        sides: &Sides<'_>,
+        had: &BTreeSet<(Spot, String)>,
+        torn: &BTreeSet<String>,
+        marks: &mut BTreeMap<String, Mark>,
+    ) -> Result<(), Error> {
+        let mut see = |sql: &str, add: &dyn Fn(&mut Mark, &str, &str)| -> Result<(), Error> {
+            let mut statement = self.db.prepare(sql)?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let person: Option<String> = row.get(0)?;
+                let line: (Option<String>, Option<usize>) = (row.get(1)?, row.get(2)?);
+                let text: String = row.get(3)?;
+                let mut codes: BTreeSet<String> = person.iter().map(|id| sides.code(id)).collect();
+                if let (Some(call), Some(place)) = line {
+                    let line = (call, place);
+                    codes.extend(
+                        had.iter().filter(|(one, _)| *one == line).map(|(_, code)| code.clone()),
+                    );
+                }
+                for code in codes {
+                    if let Some(mark) = marks.get_mut(&code) {
+                        add(mark, &code, &text);
+                    }
+                }
+            }
+            Ok(())
+        };
+        see("SELECT DISTINCT person, session, party, purpose FROM record", &|mark, _, purpose| {
+            mark.says_no_to(purpose);
+        })?;
+        see(
+            "SELECT person, session, party, '' FROM dispute WHERE closed IS NULL",
+            &|mark, _, _| {
+                mark.dispute = true;
+            },
+        )?;
+        see("SELECT person, session, party, '' FROM objection", &|mark, _, _| {
+            mark.objection = true;
+        })?;
+        see("SELECT person, NULL, NULL, '' FROM contact WHERE stopped", &|mark, code, _| {
+            mark.stopped |= torn.contains(code);
+        })
+    }
+
+    /// A STOP counts for its number, and a NO to a closed server for each person with it. A contact
+    /// with this number can be there on the other side alone.
+    fn stops_of_numbers(
+        &self,
+        sides: &Sides<'_>,
+        torn: &BTreeSet<String>,
+    ) -> Result<Vec<Act>, Error> {
+        let (mut stopped, mut refused) = (BTreeSet::new(), BTreeMap::new());
+        let mut done = HashSet::new();
+        for act in sides.here.iter().chain(&sides.there) {
+            match act {
+                Act::ContactStopped { id, .. } => {
+                    done.insert(id.clone());
+                    stopped.extend(sides.contacts.get(id).map(|(_, number)| number.clone()));
+                }
+                Act::FromNumber { search, no: false, .. } => _ = stopped.insert(search.clone()),
+                Act::FromNumber { search, no: true, time } => {
+                    // The first one says since when.
+                    let first = refused.entry(search.clone()).or_insert(*time);
+                    *first = (*time).min(*first);
+                }
+                _ => {}
+            }
+        }
+        // Whoever was on file here heard it already.
+        let has_heard = |id: &str| -> Result<bool, Error> {
+            let sql = "SELECT 1 FROM contact WHERE id = ?1";
+            Ok(self.db.query_row(sql, [id], |_| Ok(())).optional()?.is_some())
+        };
+        let mut added: BTreeMap<&String, &String> = BTreeMap::new();
+        // When somebody had a number for the last time, and whoever is on file no longer.
+        let (mut ended, mut erased) = (HashMap::new(), HashSet::new());
+        for act in sides.all() {
+            match act {
+                Act::ContactAdded { id, person, .. } => {
+                    added.insert(id, person);
+                    erased.remove(id);
+                }
+                Act::ContactEnded { id, time } => _ = ended.insert(id, *time),
+                Act::Erase { person, .. } => {
+                    let theirs = sides.contacts.iter().filter(|(_, (code, _))| code == person);
+                    erased.extend(theirs.map(|(id, _)| id));
+                }
+                _ => {}
+            }
+        }
+        let mut acts = Vec::new();
+        let mut asked = HashSet::new();
+        for (id, (code, number)) in &sides.contacts {
+            if torn.contains(code) || erased.contains(id) {
+                continue;
+            }
+            if stopped.contains(number) && !done.contains(id) {
+                let person = added.get(id).map(|person| (*person).clone());
+                acts.push(Act::ContactStopped { id: id.clone(), person });
+            }
+            if let (Some(time), Some(person)) = (refused.get(number), added.get(id))
+                // Only what was asked in the last day can have this answer.
+                && ended.get(id).is_none_or(|ended| ended.saturating_add(NO_MS) >= *time)
+                && !has_heard(id)?
+                && asked.insert(code)
+            {
+                acts.push(Act::Dispute {
+                    id: random_name("dis_")?,
+                    time: *time,
+                    person: Some((*person).clone()),
+                    session: None,
+                    party: 0,
+                    refused: Vec::new(),
+                    lines: Vec::new(),
+                    heard: None,
+                });
+            }
+        }
+        Ok(acts)
+    }
+
+    /// What is done of the acts that only the stop log has.
+    fn to_do(
+        &self,
+        here: &[(u64, Act)],
+        there: Vec<Named>,
+        numbers: &HashMap<u64, u64>,
+        torn: &BTreeSet<String>,
+    ) -> Vec<ToFile> {
+        let deleted = deleted(here);
+        let is = |found: fn(&Act) -> Option<&String>| -> HashSet<&String> {
+            here.iter().filter_map(|(_, act)| found(act)).collect()
+        };
+        let held = is(|act| if let Act::Hold { session, .. } = act { Some(session) } else { None });
+        let doubted =
+            is(|act| if let Act::InDoubt { session, .. } = act { Some(session) } else { None });
+        let contacts: HashMap<&String, String> = there
+            .iter()
+            .filter_map(|one| match &one.act {
+                Act::ContactAdded { id, person, .. } => Some((id, person_code(&self.keys, person))),
+                _ => None,
+            })
+            .collect();
+        let is_torn = |act: &Act| match act {
+            Act::Erase { person, .. } | Act::DisputeClosed { person: Some(person), .. } => {
+                torn.contains(person)
+            }
+            Act::ContactEnded { id, .. } | Act::ContactStopped { id, .. }
+                if contacts.contains_key(id) =>
+            {
+                torn.contains(&contacts[id])
+            }
+            _ => act.person().is_some_and(|id| torn.contains(&person_code(&self.keys, id))),
+        };
+        let is_done: Vec<bool> = there
+            .iter()
+            .map(|Named { act, .. }| {
+                !is_torn(act)
+                    && !act
+                        .session()
+                        .is_some_and(|call| deleted.contains(call) && act.goes_with(call))
+                    && match act {
+                        Act::HoldEnded { session } => !held.contains(session),
+                        Act::StoriesEnded { session } => !doubted.contains(session),
+                        _ => true,
+                    }
+            })
+            .collect();
+        drop(contacts);
+        let mut done = is_done.into_iter();
+        let mut acts = there;
+        acts.retain(|_| done.next().unwrap_or_default());
+        acts.into_iter().map(|one| rewritten(one, here, numbers)).collect()
+    }
+
+    /// The acts with which the noes of a mark are said for whoever is put on file with its code.
+    pub(crate) fn acts_of_mark(
+        &self,
+        person: &str,
+        mark: &Mark,
+        rules: &[String],
+        now: u64,
+    ) -> Result<Vec<Act>, Error> {
+        let about = || About::Person { person: person.to_owned(), session: None };
+        let purposes: BTreeSet<&String> = rules.iter().chain(&mark.purposes).collect();
+        let time = self.act_time(now);
+        let heard = self.hearing(now, None);
+        let mut acts = Vec::new();
+        for purpose in purposes {
+            acts.push(Act::No {
+                handle: random_name("rec_")?,
+                time,
+                about: about(),
+                purpose: purpose.clone(),
+                recipient: None,
+                answer: AnswerWord::Withdrawn,
+                prompt: None,
+                by: "release".to_owned(),
+                answer_id: None,
+                place: None,
+                all: Some(false),
+                heard: Some(heard.clone()),
+                said: None,
+            });
+        }
+        if mark.dispute {
+            acts.push(Act::Dispute {
+                id: random_name("dis_")?,
+                time,
+                person: Some(person.to_owned()),
+                session: None,
+                party: 0,
+                refused: Vec::new(),
+                lines: Vec::new(),
+                heard: None,
+            });
+        }
+        if mark.objection {
+            acts.push(Act::Objection { id: random_name("obj_")?, time, about: about() });
+        }
+        Ok(acts)
+    }
+
+    /// The mark of whoever has this id, if there is one.
+    pub(crate) fn mark_of(&self, person: &str) -> Result<Option<Mark>, Error> {
+        let sql = "SELECT words FROM mark WHERE person = ?1";
+        let code = person_code(&self.keys, person);
+        let words: Option<String> = self.db.query_row(sql, [code], |row| row.get(0)).optional()?;
+        let read =
+            |words: String| serde_json::from_str(&words).map_err(|e| Error::new(e.to_string()));
+        words.map(read).transpose()
+    }
+
+    /// Whether somebody with a mark is not on file. Until then a number that nobody has can be theirs.
+    pub(crate) fn has_waiting(&self) -> Result<bool, Error> {
+        let mut statement = self.db.prepare("SELECT person FROM mark")?;
+        let marks = statement.query_map([], |row| row.get(0))?;
+        let mut marks: HashSet<String> = marks.collect::<Result<_, _>>()?;
+        if !marks.is_empty() {
+            for person in self.persons()? {
+                marks.remove(&person_code(&self.keys, &person));
+            }
+        }
+        Ok(!marks.is_empty())
+    }
+
+    /// Whether anybody has this number.
+    pub(crate) fn has_number(&self, search: &str) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM contact WHERE search = ?1 AND ended IS NULL)";
+        Ok(self.db.query_row(sql, [search], |row| row.get(0))?)
+    }
+
+    /// What came from numbers and is not done: the number of the act, that of the sender, and
+    /// whether it is a NO. The stop log is read once for that, and again when one comes or goes.
+    pub(crate) fn numbers_kept(&self) -> Result<Vec<(u64, String, bool)>, Error> {
+        if let Some(known) = &*self.kept_numbers.borrow() {
+            return Ok(known.clone());
+        }
+        let mut found = Vec::new();
+        self.see_acts(|number, act| {
+            if let Act::FromNumber { search, no, .. } = act {
+                found.push((number, search, no));
+            }
+            true
+        })?;
+        *self.kept_numbers.borrow_mut() = Some(found.clone());
+        Ok(found)
+    }
+
+    /// How much two stories cost, for whoever has to decide.
+    pub(super) fn stories(&self, merge: &Merge) -> Result<Stories, Refusal> {
+        let mut stories = Stories {
+            calls: merge.calls.len(),
+            off_file: merge.torn.len(),
+            held: 0,
+            asked_again: merge.marks.len() - merge.torn.len(),
+        };
+        for person in self.persons()? {
+            if merge.torn.contains(&person_code(&self.keys, &person))
+                && self.hold_of(&person)?.is_some()
+            {
+                stories.held += 1;
+            }
+        }
+        Ok(stories)
+    }
+
+    /// The erasure that takes somebody off file of whom there are two stories. It blanks each act about
+    /// them that is here.
+    pub(super) fn erase_torn(&self, code: &str, objects: bool) -> Result<Act, Error> {
+        let (mut blanks, mut lines) = (Vec::new(), Vec::new());
+        self.see_acts(|number, act| {
+            if act.person().is_some_and(|person| person_code(&self.keys, person) == code) {
+                blanks.push(number);
+                if let Act::TakenFor { session, party, .. } = act {
+                    lines.push((session, party));
+                }
+            }
+            true
+        })?;
+        let person = code.to_owned();
+        Ok(Act::Erase { person, keep: true, blanks, lines, noes: Vec::new(), objects })
+    }
+
+    /// Everybody whose id is anywhere in the database.
+    pub(super) fn persons(&self) -> Result<Vec<String>, Error> {
+        let sql = "SELECT id FROM person UNION SELECT person FROM contact
+            UNION SELECT person FROM party UNION SELECT person FROM record
+            UNION SELECT person FROM objection UNION SELECT person FROM dispute";
+        let mut statement = self.db.prepare(sql)?;
+        let ids = statement.query_map([], |row| row.get::<_, Option<String>>(0))?;
+        Ok(ids.collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
+    }
+}
+
+fn deleted(here: &[(u64, Act)]) -> HashSet<&str> {
+    let calls = here.iter().filter_map(|(_, act)| match act {
+        Act::Delete { session, gone: true, .. } => Some(session.as_str()),
+        _ => None,
+    });
+    calls.collect()
+}
+
+/// An act that lists the numbers of others has other ones here. Everything else is filed as it is.
+fn rewritten(one: Named, here: &[(u64, Act)], numbers: &HashMap<u64, u64>) -> ToFile {
+    let Named { name, mut act, sealed, .. } = one;
+    let theirs: Vec<u64> = match &act {
+        // But a hold of now is no part of what was deleted then.
+        Act::Delete { session, .. } => here
+            .iter()
+            .filter(|(_, act)| {
+                !matches!(act, Act::Hold { .. } | Act::InDoubt { .. }) && act.goes_with(session)
+            })
+            .map(|(number, _)| *number)
+            .collect(),
+        _ => Vec::new(),
+    };
+    if let Act::Delete { blanks, gone, .. } = &mut act {
+        *gone |= !blanks.is_empty();
+    }
+    let (Act::Delete { blanks, .. } | Act::Erase { blanks, .. } | Act::Aged { blanks }) = &mut act
+    else {
+        return ToFile { act, sealed: Some(sealed), first: None };
+    };
+    *blanks = blanks.iter().filter_map(|number| numbers.get(number).copied()).collect();
+    blanks.extend(theirs);
+    ToFile { act, sealed: None, first: Some(name) }
+}
+
+/// The holds and the open disputes of the stop log about calls that were deleted here.
+fn left_out(here: &[(u64, Act)], there: &[Named]) -> Vec<Value> {
+    let deleted = deleted(here);
+    let mut left_out = Vec::new();
+    for (at, Named { act, .. }) in there.iter().enumerate() {
+        let is_over = there[at + 1..].iter().any(|later| match (act, &later.act) {
+            (Act::Hold { session, .. }, Act::HoldEnded { session: other }) => session == other,
+            (Act::Dispute { id, .. }, Act::DisputeClosed { id: other, .. }) => id == other,
+            _ => false,
+        });
+        let is_gone =
+            act.session().is_some_and(|call| deleted.contains(call) && act.goes_with(call));
+        match act {
+            _ if is_over || !is_gone => {}
+            Act::Hold { session, reason, since } => left_out.push(
+                json!({"session": session, "why": word(reason), "since": since.map(to_text)}),
+            ),
+            Act::Dispute { id, time, session, .. } => left_out.push(json!({
+                "dispute": id, "session": session, "why": "dispute", "since": to_text(*time),
+            })),
+            _ => {}
+        }
+    }
+    left_out
+}

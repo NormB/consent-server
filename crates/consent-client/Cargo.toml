@@ -1,7 +1,7 @@
 [package]
 name = "consent-client"
 description = "For programs that ask consent-server: the question, how long a yes may be used, and a gate that lets rtpengine record only with a yes."
-version = "0.3.1"
+version.workspace = true
 edition.workspace = true
 rust-version = "1.85"
 license.workspace = true
@@ -36,7 +36,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-pro
 
 [dev-dependencies]
 # By path only, so it is left out of what is published.
-consent-server = { path = "../consent-server" }
+consent-server = { path = "../consent-server", features = ["witness"] }
 time = { version = "0.3.47", default-features = false, features = ["formatting", "std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["sync"] }
 

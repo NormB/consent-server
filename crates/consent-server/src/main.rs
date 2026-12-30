@@ -501,6 +501,11 @@ fn run(options: ServeOptions) -> Outcome {
     };
     let places = Places { data, stop_log, rules: options.rules, tokens: options.tokens };
     let service = Service::open(&places, messages, Clock::default(), stir)?;
+    #[cfg(feature = "witness")]
+    let service = match std::env::var_os("CONSENT_SERVER_TEST_WITNESS") {
+        Some(list) => service.with_witness(list.into()),
+        None => service,
+    };
     if service.stop_log_shares_volume()? {
         if !options.allow_stop_log_on_same_volume {
             return Err(
@@ -518,7 +523,36 @@ fn run(options: ServeOptions) -> Outcome {
     for basis in service.bases() {
         eprintln!("consent-server: {basis}");
     }
-    match service.checks_numbers() {
+    warn_of_numbers(service.checks_numbers(), &rules);
+    if let Some(why) = service.closed() {
+        eprintln!(
+            "CLOSED: {why}. Every answer is no until a member of staff has looked and sent a \
+             release (POST /v1/release)."
+        );
+    }
+    if let Some((disputes, holds, oldest)) = service.count_holds()? {
+        eprintln!(
+            "warning: {disputes} open disputes and {holds} holds, the oldest since {oldest}. \
+             Nothing that they reach is deleted before somebody ends them (GET /v1/holds)"
+        );
+    }
+    eprintln!(
+        "consent-server: whoever joins is in the call from the report on. If it comes late, send \
+         since (POST /v1/sessions/ID/parties)"
+    );
+    eprintln!("consent-server: records are signed with {}", service.signing_algorithm().name());
+    let listener = TcpListener::bind(options.listen)
+        .map_err(|error| format!("{}: {error}", options.listen))?;
+    let address = listener.local_addr()?;
+    let scheme = if options.allow_http { "http" } else { "https" };
+    eprintln!("consent-server: {scheme}://{address}");
+    let network = network.checkpoints_every(Duration::from_secs(options.checkpoint_interval));
+    Ok(serve(service, listener, network.ready(|| eprintln!("consent-server: ready")))?)
+}
+
+/// How a signed number is checked, or what can never be reached because it is not.
+fn warn_of_numbers(checks: Option<bool>, rules: &Rules) {
+    match checks {
         Some(false) => eprintln!(
             "consent-server: signed numbers are checked with ES256, which STIR/SHAKEN fixes. It is \
              classical, and not post-quantum"
@@ -534,20 +568,6 @@ fn run(options: ServeOptions) -> Outcome {
             }
         }
     }
-    if let Some(why) = service.closed() {
-        eprintln!(
-            "CLOSED: {why}. Every answer is no until a member of staff has looked and sent a \
-             release (POST /v1/release)."
-        );
-    }
-    eprintln!("consent-server: records are signed with {}", service.signing_algorithm().name());
-    let listener = TcpListener::bind(options.listen)
-        .map_err(|error| format!("{}: {error}", options.listen))?;
-    let address = listener.local_addr()?;
-    let scheme = if options.allow_http { "http" } else { "https" };
-    eprintln!("consent-server: {scheme}://{address}");
-    let network = network.checkpoints_every(Duration::from_secs(options.checkpoint_interval));
-    Ok(serve(service, listener, network.ready(|| eprintln!("consent-server: ready")))?)
 }
 
 fn describe(rule: &PurposeRule) -> String {

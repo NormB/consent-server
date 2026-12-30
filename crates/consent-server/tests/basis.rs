@@ -349,12 +349,32 @@ fn a_program_keeps_only_what_a_basis_or_a_yes_lists() {
 
     // A server that is not sure of itself allows nothing, and an error is no answer.
     server.advance(-HOUR);
-    assert!(matches!(ask(), Ok(MayKeep::Nothing)));
+    assert!(matches!(ask(), Ok(MayKeep::NotSure)));
     let unknown = server.client("recorder").may_keep("ses_unknown", "my archive", within);
-    assert!(matches!(unknown, Ok(MayKeep::Nothing)), "it does not look at a call: {unknown:?}");
+    assert!(matches!(unknown, Ok(MayKeep::NotSure)), "it does not look at a call: {unknown:?}");
     server.advance(HOUR);
     let unknown = server.client("recorder").may_keep("ses_unknown", "my archive", within);
     assert!(matches!(unknown, Err(Error::Refused { status: 404, .. })), "{unknown:?}");
+}
+
+#[test]
+fn a_server_that_is_not_ready_ends_no_hold() {
+    let server = start("hold-not-ready");
+    let call = server.call(None, JANES_NUMBER);
+    let within = std::time::Duration::from_secs(10);
+    let ask = || server.client("recorder").may_keep(&call, "my archive", within);
+    let path = format!("/v1/sessions/{call}/hold");
+    let hold = json!({"by": "A. Clerk", "reason": "legal-hold"});
+    server.post("staff", &path, &hold).expect("on hold");
+    assert!(matches!(ask(), Ok(MayKeep::Held(_))));
+    // With a clock that went back it is not sure of itself.
+    server.advance(-HOUR);
+    let answer = ask();
+    assert!(matches!(answer, Ok(MayKeep::NotSure)), "{answer:?}");
+    server.advance(HOUR);
+    assert!(matches!(ask(), Ok(MayKeep::Held(_))));
+    server.post("staff", &format!("{path}/end"), &json!({"by": "A. Clerk"})).expect("over");
+    assert!(matches!(ask(), Ok(MayKeep::Fields(_))), "now it is over");
 }
 
 #[test]

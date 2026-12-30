@@ -147,9 +147,20 @@ jobs:
         with:
           persist-credentials: false
       - name: 500 random sequences, where each change runs 5
-        env:
-          CONSENT_SEQUENCES: 500
+        # In four parts, one for each processor. The job is green only if all four are.
         run: |
           set -euo pipefail
           rustup toolchain install
-          cargo test --locked -p consent-server --test restore
+          tests=(cargo test --release --locked -p consent-server --test restore)
+          "${tests[@]}" --no-run
+          parts=()
+          for first in 0 125 250 375; do
+            CONSENT_FIRST="$first" CONSENT_SEQUENCES=125 "${tests[@]}" > "$RUNNER_TEMP/restores-$first.log" 2>&1 &
+            parts+=("$!")
+          done
+          failed=0
+          for part in "${parts[@]}"; do
+            wait "$part" || failed=1
+          done
+          tail -n 80 "$RUNNER_TEMP"/restores-*.log
+          exit "$failed"

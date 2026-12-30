@@ -18,8 +18,10 @@ mod files;
 pub mod fuzzing;
 mod http;
 mod json_error;
+mod members;
 mod messages;
 mod model;
+mod place;
 mod rules_file;
 mod service;
 mod stir;
@@ -27,6 +29,8 @@ mod stop_log;
 mod store;
 mod tls;
 mod tokens;
+#[cfg(feature = "witness")]
+mod witness;
 
 pub use certificate::{MadeCertificates, make_certificate};
 pub use clock::Clock;

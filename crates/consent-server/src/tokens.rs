@@ -103,7 +103,8 @@ fn check(name: &str, rights: &[Right], agent: bool) -> Result<(), Error> {
         for other in [Right::Contacts, Right::Reply] {
             if rights.contains(&other) {
                 return wrong(format!(
-                    "no token has evidence and {}: it could make up somebody who agrees",
+                    "one token must not have both evidence and {}: it could make up somebody who \
+                     agrees",
                     other.as_str()
                 ));
             }

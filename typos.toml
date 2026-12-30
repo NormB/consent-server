@@ -8,6 +8,8 @@ extend-exclude = [
   "Cargo.lock",
   # Keys, codes and what is sealed.
   "crates/consent-server/tests/made-by-0.2.1/",
+  "crates/consent-server/tests/made-by-0.3.1/",
+  "crates/consent-server/tests/made-by-0.3.3/",
   "fuzz/seeds/",
 ]
 
@@ -25,6 +27,8 @@ extend-ignore-re = [
 levle = "levle"
 
 [default.extend-words]
+# A function of SQLite.
+iif = "iif"
 # CBOR Object Signing and Encryption, RFC 9052.
 cose = "cose"
 # The file name of an in-toto attestation.

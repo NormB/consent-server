@@ -5,7 +5,7 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use common::{Files, RULES};
@@ -22,23 +22,8 @@ struct Process {
 impl Process {
     /// With `crash` it ends itself when it comes to this point.
     fn start(files: &Files, crash: Option<&str>) -> Self {
-        let tls = common::certificates();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_consent-server"));
-        command
-            .args(["serve", "--listen", "127.0.0.1:0", "--allow-stop-log-on-same-volume"])
-            .arg("--data")
-            .arg(files.place.join("data"))
-            .arg("--stop-log")
-            .arg(files.place.join("stop-log"))
-            .arg("--rules")
-            .arg(files.place.join("rules.toml"))
-            .arg("--tokens")
-            .arg(files.place.join("tokens.toml"))
-            .arg("--tls-cert")
-            .arg(tls.join("cert.pem"))
-            .arg("--tls-key")
-            .arg(tls.join("key.pem"))
-            .stderr(Stdio::piped());
+        let mut command = files.serve_with(env!("CARGO_BIN_EXE_consent-server"));
+        command.stderr(Stdio::piped());
         if let Some(point) = crash {
             command.env("CONSENT_SERVER_TEST_CRASH", point);
         }

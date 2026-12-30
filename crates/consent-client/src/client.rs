@@ -38,7 +38,8 @@ pub enum Error {
     Settings(String),
     /// The server could not be reached, or did not answer in time.
     NoAnswer(String),
-    /// The server refused the request.
+    /// The server refused the request. A stop in it can count all the same.
+    #[non_exhaustive]
     Refused {
         /// The status of HTTP.
         status: u16,
@@ -46,6 +47,9 @@ pub enum Error {
         code: String,
         /// The reason, for people.
         detail: String,
+        /// If something in it counts all the same: what a good answer says of that, such as
+        /// `records`, `reached` and `second_copy`.
+        filed: Option<Value>,
     },
 }
 
@@ -54,12 +58,21 @@ impl fmt::Display for Error {
         match self {
             Self::Settings(text) => f.write_str(text),
             Self::NoAnswer(text) => write!(f, "no answer: {text}"),
-            Self::Refused { status, code, detail } => write!(f, "{status} {code}: {detail}"),
+            Self::Refused { status, code, detail, .. } => write!(f, "{status} {code}: {detail}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+/// What a refusal says beside its reason.
+fn filed(mut refusal: Value) -> Option<Value> {
+    let all = refusal.as_object_mut()?;
+    for name in ["type", "title", "status", "code", "detail", "instance", "test"] {
+        all.remove(name);
+    }
+    (!all.is_empty()).then_some(refusal)
+}
 
 /// How to reach the server.
 #[derive(Debug, Clone, Default)]
@@ -228,7 +241,9 @@ impl Client {
             return Ok(value);
         }
         let text = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
-        Err(Error::Refused { status, code: text("code"), detail: text("detail") })
+        let (code, detail) = (text("code"), text("detail"));
+        let filed = filed(value);
+        Err(Error::Refused { status, code, detail, filed })
     }
 
     /// May I? With the answer comes the time at which the question was sent, for
@@ -246,8 +261,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`request`](Self::request). None of them allows anything: ask again, and keep nothing
-    /// until there is an answer.
+    /// As [`request`](Self::request). None of them allows anything or ends a hold: ask again, and
+    /// keep nothing new and remove nothing on hold until there is an answer.
     pub fn may_keep(
         &self,
         session: &str,
@@ -265,7 +280,22 @@ impl Client {
     ///
     /// As [`request`](Self::request). None of them is a yes.
     pub fn renew(&self, decision: &str) -> Result<(Answer, Duration), Error> {
-        self.answer(&format!("/v1/decisions/{decision}/renew"), &json!({}), TIMEOUT)
+        self.renew_within(decision, TIMEOUT)
+    }
+
+    /// The same, with an answer `within` this time, and in 10 seconds at most. So there is time to
+    /// ask once more before the yes that is held ends.
+    ///
+    /// # Errors
+    ///
+    /// As [`request`](Self::request). None of them is a yes.
+    pub fn renew_within(
+        &self,
+        decision: &str,
+        within: Duration,
+    ) -> Result<(Answer, Duration), Error> {
+        let path = format!("/v1/decisions/{decision}/renew");
+        self.answer(&path, &json!({}), within.min(TIMEOUT))
     }
 
     /// Whether what a server says counts here. What one with an emulation of signed numbers

@@ -21,13 +21,18 @@ pub struct Question<'a> {
     pub recipient: Option<&'a Recipient>,
     /// How much of it.
     pub detail: Detail,
+    /// It is only about what comes from this moment on, as for a recording that goes on. Then
+    /// nobody who has [left](Party::left) has to have agreed, and their yes is not the one that
+    /// is enough. Their no still counts, until they say yes on another line, if both lines are
+    /// surely theirs. For everything else they are in what is used, and have to have agreed.
+    pub is_from_now_on: bool,
 }
 
 impl<'a> Question<'a> {
     /// The question about all of a conversation, with no recipient.
     #[must_use]
     pub fn new(purpose: &'a Purpose, conversation: &'a Conversation) -> Self {
-        Self { purpose, conversation, recipient: None, detail: Detail::Full }
+        Self { purpose, conversation, recipient: None, detail: Detail::Full, is_from_now_on: false }
     }
 }
 
@@ -68,9 +73,8 @@ pub enum Code {
     /// There is a yes, but for less, for another conversation or for another
     /// recipient.
     NotCovered,
-    /// There is a yes of the person, for all their conversations or for this one in which
-    /// more than one line is taken for them, but the evidence that this participant is that
-    /// person is too weak.
+    /// There is a yes of the person, for all their conversations or asked on another line of this
+    /// one, but the evidence that this participant is that person is too weak.
     NotLinked,
     /// The evidence is too weak.
     LevelTooLow {
@@ -161,7 +165,7 @@ pub struct Yes {
     /// [`Parties::One`] somebody had, and nobody else has said no since. Nothing
     /// that was taken before it is covered.
     pub agreed_since: Time,
-    /// The records that it rests on, one for each party that agreed.
+    /// The records that it rests on, one for each party that agreed and has to.
     pub basis: Vec<Basis>,
     /// The records of what this is [made from](PurposeRule::from), whose end is its end too.
     pub sources: Vec<Basis>,
@@ -213,9 +217,8 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
         return whole(Code::PurposeNotConfigured);
     };
     let parties = &question.conversation.parties;
-    if parties.iter().any(|party| party.kind == PartyKind::Unknown)
-        || !parties.iter().any(|party| party.kind == PartyKind::Human)
-    {
+    let has = |kind| parties.iter().any(|one| one.kind == kind && !has_gone(one, question));
+    if has(PartyKind::Unknown) || !has(PartyKind::Human) {
         return whole(Code::PartiesNotKnown);
     }
 
@@ -233,19 +236,37 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
             reasons.push(Reason { code: Code::Disputed, party: Some(place) });
             continue;
         }
-        if party.kind != PartyKind::Human {
-            continue;
-        }
-        last = last.max(party.joined);
         if party.stated_child {
             reasons.push(Reason { code: Code::StatedChild, party: Some(place) });
         }
         let side = Side { rule, purpose: question.purpose, question, records, place, party };
-        let mut judged = judge(&side, now);
-        for (purpose, rule) in rules.sources(question.purpose) {
-            judged.limit(&Side { rule, purpose, ..side }, now);
-        }
+        let judged = judge_all(rules, &side, now);
         last_no_ended = last_no_ended.max(judged.no_ended.unwrap_or(began));
+        let gone = party.left.filter(|_| question.is_from_now_on);
+        // A program is not asked, and nobody of an unknown kind is here who has not left. But a no
+        // that was said on such a line is one.
+        if party.kind != PartyKind::Human || gone.is_some() {
+            match judge_gone(rules, &side, judged, gone.unwrap_or(began), now) {
+                Ok((since, again)) => {
+                    let ended = again.unwrap_or(began);
+                    let (since, ended) = match party.kind {
+                        PartyKind::Human => (since, ended),
+                        PartyKind::Machine => (ended, ended),
+                        // Until they left, nobody knew who that was, and no yes was enough.
+                        PartyKind::Unknown => {
+                            let since = since.max(gone.unwrap_or(began));
+                            (since, since)
+                        }
+                    };
+                    last = last.max(since);
+                    last_no_ended = last_no_ended.max(ended);
+                }
+                Err(codes) => reasons
+                    .extend(codes.into_iter().map(|code| Reason { code, party: Some(place) })),
+            }
+            continue;
+        }
+        last = last.max(party.joined);
         match judged.answer {
             Ok(agreement) => {
                 max_age_s = max_age_s.min(agreement.left_s);
@@ -282,6 +303,61 @@ pub fn may_i(rules: &Rules, question: &Question<'_>, records: &[Record], now: Ti
     } else {
         no(reasons)
     }
+}
+
+/// Whether somebody is in nothing of what the question is about, because they left before.
+fn has_gone(party: &Party, question: &Question<'_>) -> bool {
+    question.is_from_now_on && party.left.is_some()
+}
+
+/// What one party said to a purpose and to all that it is made from.
+fn judge_all<'a>(rules: &'a Rules, side: &Side<'a>, now: Time) -> Judged<'a> {
+    let mut judged = judge(side, now);
+    for (purpose, rule) in rules.sources(side.purpose) {
+        judged.limit(&Side { rule, purpose, ..*side }, now);
+    }
+    judged
+}
+
+/// What counts of somebody who `left`: only what stops it for the others. If nothing does, from
+/// when on that is so, and since when a yes on another line has ended their no.
+fn judge_gone(
+    rules: &Rules,
+    side: &Side<'_>,
+    judged: Judged<'_>,
+    left: Time,
+    now: Time,
+) -> Result<(Time, Option<Time>), Vec<Code>> {
+    let codes = match judged.answer {
+        Ok(agreement) => return Ok((agreement.from.max(side.party.joined), None)),
+        Err(codes) => codes,
+    };
+    let stops: Vec<_> = codes.into_iter().filter(|code| code.stops_all()).collect();
+    if stops.is_empty() {
+        return Ok((left, None));
+    }
+    agreed_again(rules, side, &stops, now).map(|from| (left.max(from), Some(from))).ok_or(stops)
+}
+
+/// From when on somebody who said no and left has agreed on another line of the conversation. Both
+/// lines have to be surely theirs. A dispute, a child and a no to a source are not ended by it.
+fn agreed_again(rules: &Rules, gone: &Side<'_>, codes: &[Code], now: Time) -> Option<Time> {
+    if !codes.iter().all(|code| matches!(code, Code::Refused | Code::Withdrawn)) {
+        return None;
+    }
+    let no = gone.last_no()?;
+    gone.person()?;
+    let is_sure = |side: &Side<'_>| side.link().level() >= gone.sure_level();
+    let parties = gone.question.conversation.parties.iter().enumerate();
+    let sides = parties
+        .filter(|(_, party)| party.kind == PartyKind::Human && !has_gone(party, gone.question))
+        .map(|(place, party)| Side { place, party, ..*gone })
+        .filter(|side| side.person() == gone.person() && is_sure(side) && is_sure(gone));
+    sides
+        .filter_map(|side| judge_all(rules, &side, now).answer.ok())
+        .filter(|agreement| agreement.basis.record > no.number)
+        .map(|agreement| agreement.from)
+        .min()
 }
 
 /// The yes of one party.
@@ -455,12 +531,29 @@ impl<'a> Side<'a> {
         self.mine().filter(move |r| is_yes(r) && self.may_agree(r))
     }
 
+    /// Whether a later yes that counts for this party and this conversation took the place of this
+    /// one, or of one that did.
     fn is_replaced(&self, record: &Record) -> bool {
-        self.yeses().any(|newer| newer.replaces == Some(record.number))
+        let counts = |newer: &&Record| self.is_linked(newer) && in_scope(newer, self.question);
+        self.yeses().filter(counts).any(|newer| {
+            let mut last = newer;
+            while let Some(number) = last.replaces.filter(|number| *number < last.number) {
+                if number == record.number {
+                    return true;
+                }
+                let Some(earlier) = self.yeses().find(|one| one.number == number) else { break };
+                last = earlier;
+            }
+            false
+        })
     }
 
-    /// Whether another line is taken for the same person. Then their yes to this conversation
-    /// does not say which of the lines they are on.
+    /// The level at which a line is surely that of a person, also under a rule that asks for none.
+    fn sure_level(&self) -> Level {
+        self.rule.level.max(Level::NumberAttested)
+    }
+
+    /// Whether another line is taken for the same person.
     fn shares_person(&self) -> bool {
         let is_theirs = |party: &&Party| {
             party.kind == PartyKind::Human
@@ -470,14 +563,20 @@ impl<'a> Side<'a> {
             && self.question.conversation.parties.iter().filter(is_theirs).count() > 1
     }
 
+    /// Whether a yes of the person to this conversation was asked on this line. One that does not
+    /// say on which line it was is for the only one that is taken for the person.
+    fn is_asked_here(&self, record: &Record) -> bool {
+        record.line.map_or_else(|| !self.shares_person(), |line| line == self.place)
+    }
+
     /// A yes to one conversation was asked for in it. One to all conversations of a person
     /// reaches this one only if it is surely that person's, and one to this conversation
-    /// reaches each of several lines only if that line is surely that person's.
+    /// reaches another line than its own only if that line is surely that person's.
     fn is_linked(&self, record: &Record) -> bool {
         let needs = if is_standing(record) {
             self.rule.level
-        } else if self.about(record) == Some(About::Person) && self.shares_person() {
-            self.rule.level.max(Level::NumberAttested)
+        } else if self.about(record) == Some(About::Person) && !self.is_asked_here(record) {
+            self.sure_level()
         } else {
             return true;
         };
@@ -517,7 +616,7 @@ fn judge<'a>(side: &Side<'a>, now: Time) -> Judged<'a> {
         .max_by_key(|yes| yes.record.number);
 
     if let Some(no) =
-        last_no.filter(|no| last_yes.as_ref().is_none_or(|yes| yes.record.number < no.number))
+        last_no.filter(|no| last_yes.as_ref().is_none_or(|yes| yes.record.number <= no.number))
     {
         let is_withdrawn = no.answer == Answer::Withdrawn;
         return if is_withdrawn { Code::Withdrawn } else { Code::Refused }.into();

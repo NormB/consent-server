@@ -69,7 +69,7 @@ impl Service {
             return Err(Refusal::new(409, "no-trust-list", text));
         };
         if new.identity.len() > MAX_HEADERS {
-            return Err(Refusal::new(400, "too-many", "that are too many Identity headers"));
+            return Err(Refusal::new(400, "too-many", "there are too many Identity headers"));
         }
         let at = from_text(&new.at)
             .ok_or_else(|| Refusal::new(400, "bad-time", "at: this is no time of RFC 3339"))?;
@@ -109,6 +109,9 @@ impl Service {
         let is_replayed = known.is_some_and(|session| session != id);
         // It counts in neither call, and what rests on it ends.
         let acts = if is_replayed { vec![Act::Replayed { token: token.clone() }] } else { vec![] };
+        // The lost part can have another call with this token, or another person on this line.
+        let shows_nothing =
+            store.closed.is_some() || store.was_restored_since(passport.iat * 1000)?;
         let signed = Signed {
             attestation: AttestationWord::of(passport.attestation),
             number: super::confirm::search(&store.keys, &format!("+{from}")),
@@ -120,13 +123,7 @@ impl Service {
             change.db.execute(sql, [change.now.saturating_sub(REMEMBERED_MS)])?;
             let sql = "INSERT OR IGNORE INTO token (value, session, time) VALUES (?1, ?2, ?3)";
             change.db.execute(sql, params![signed.token, id, change.now])?;
-            let sql = "UPDATE party SET signed = ?3, token = ?4 WHERE session = ?1 AND place = ?2";
-            let text = json!(signed).to_string();
-            change.db.execute(sql, params![id, new.party, text, signed.token])?;
-            let sql = "UPDATE party SET number = ?3 WHERE session = ?1 AND place = ?2
-                AND number IS NULL";
-            change.db.execute(sql, params![id, new.party, signed.number])?;
-            let level = change.link_number(id, new.party)?;
+            let level = !shows_nothing && change.sign(id, new.party, &signed)?;
             let attestation = letter(passport.attestation);
             let text = json!({"attestation": attestation, "replayed": is_replayed});
             change.event("signed-number", &text)?;
@@ -152,9 +149,23 @@ fn refused(reason: &str, suspicious: bool) -> Value {
 }
 
 impl Change<'_> {
+    /// Files what a token says about a line. Returns whether it shows who is there.
+    fn sign(&self, session: &str, place: usize, signed: &Signed) -> Result<bool, Refusal> {
+        let sql = "UPDATE party SET signed = ?3, token = ?4 WHERE session = ?1 AND place = ?2";
+        let text = json!(signed).to_string();
+        self.db.execute(sql, params![session, place, text, signed.token])?;
+        let sql = "UPDATE party SET number = ?3 WHERE session = ?1 AND place = ?2
+            AND number IS NULL";
+        self.db.execute(sql, params![session, place, signed.number])?;
+        self.link_number(session, place)
+    }
+
     /// Links a line to its person if a good token with A has a number that is that
     /// person's alone. Returns whether it is so.
     pub(super) fn link_number(&self, session: &str, place: usize) -> Result<bool, Refusal> {
+        if self.is_closed {
+            return Ok(false);
+        }
         let sql = "SELECT p.signed, p.person, s.began FROM party p
             JOIN session s ON s.id = p.session WHERE p.session = ?1 AND p.place = ?2";
         let found = self.db.query_row(sql, params![session, place], |row| {
@@ -172,7 +183,7 @@ impl Change<'_> {
         // The same conditions as for a confirmation.
         let sql = "SELECT since, confirmed FROM contact c
             WHERE person = ?1 AND search = ?2 AND kind = 'personal-mobile' AND ended IS NULL
-                AND NOT stopped AND since <= ?3 AND confirmed >= ?4
+                AND NOT stopped AND NOT unsure AND since <= ?3 AND confirmed >= ?4
                 AND NOT EXISTS (SELECT 1 FROM contact o
                     WHERE o.search = c.search AND o.person != c.person AND o.ended IS NULL)";
         let before = began.saturating_sub(7 * DAY_MS);

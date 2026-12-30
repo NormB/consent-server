@@ -7,13 +7,18 @@ use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::noes::{Said, noes_of_line, reached};
-use super::{Outcome, Service, lock, name, purpose, recipient};
+use super::noes::{Said, line_last, person_of, reached};
+use super::{Outcome, Service, add_unread, lock, name, purpose, recipient};
+use crate::Error;
 use crate::clock::{day, day_from_text, to_text};
 use crate::crypto::{base64url, random_name};
 use crate::error::Refusal;
+use crate::members::{Members, read_by_members};
 use crate::model::{About, Act, AnswerWord, Found};
-use crate::store::{LOST_CALL, Session, Store, handles_of, person_code};
+use crate::store::{
+    Change, DatabaseWord, LOST_CALL, LOST_SINCE, Order, Party, Session, Store, Stories, Taken,
+    handles_of, noes_of_line, person_code,
+};
 
 /// How many wrong references one client of a caller can send in a minute, and all of
 /// them together. The second one keeps guessing slow, and a page with many visitors has to
@@ -23,11 +28,20 @@ const WRONG_PER_CALLER: u32 = 30;
 /// After so many withdrawals of single things, each for one recipient or for a purpose that the
 /// rules do not name, the next one is one of everything. Each later question reads all of them.
 const MAX_NARROW: usize = 64;
-/// The most entries of the journal in one answer.
+/// The most entries of the journal in one answer, and the most holds.
 const MAX_ENTRIES: u64 = 1000;
+/// What a deletion says to somebody who agreed for all calls.
+const FOR_ALL_CALLS: &str = "a yes for all calls still counts. A withdrawal by session and party in \
+                             another call of this person ends it";
+/// Each dispute that is open and each conversation on hold. If nobody knows since when one is on
+/// hold, it is since it began.
+const HOLDS: &str = "(SELECT 1 AS is_dispute, id AS name, time AS since, session FROM dispute
+        WHERE closed IS NULL
+    UNION ALL SELECT 0, hold, coalesce(held_since, began), id FROM session
+        WHERE hold IS NOT NULL
+    UNION ALL SELECT 0, 'two-stories', stories, id FROM session WHERE stories IS NOT NULL)";
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub(crate) struct Withdraw {
     /// Somebody on a line.
     session: Option<String>,
@@ -42,17 +56,72 @@ pub(crate) struct Withdraw {
     recipient: Option<String>,
     /// The recordings of the conversation and its data here are to be deleted too. Only with a
     /// reference.
-    #[serde(default)]
     delete: bool,
+    /// What is wrong with the request. The stop in it is filed all the same.
+    wrong: Option<Refusal>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+read_by_members!(Withdraw);
+
+impl Withdraw {
+    fn read(mut from: Members) -> Self {
+        let read = |from: &mut Members, name: &str| from.one::<String>(name);
+        // Without a good one it is each use, and each recipient.
+        let mut purpose_ = read(&mut from, "purpose");
+        if let Some(Err(why)) = purpose_.as_deref().map(purpose) {
+            (purpose_, _) = (None, from.wrong.get_or_insert(why));
+        }
+        let mut to = read(&mut from, "recipient");
+        if let Err(why) = recipient(to.as_deref()) {
+            (to, _) = (None, from.wrong.get_or_insert(why));
+        }
+        Self {
+            session: from.one("session"),
+            party: from.one("party"),
+            reference: from.one("reference"),
+            call_date: from.one("call_date"),
+            client: read_client(&mut from),
+            purpose: purpose_,
+            recipient: to,
+            delete: from.one("delete").unwrap_or_default(),
+            wrong: from.end(),
+        }
+    }
+}
+
+/// Whoever sent a reference to the caller. If it cannot be read, that is nobody who has a name.
+pub(super) fn read_client(from: &mut Members) -> Option<String> {
+    let client = from.one::<String>("client").filter(|client| !client.is_empty())?;
+    match name("client", &client, 64) {
+        Ok(()) => Some(client),
+        Err(why) => {
+            from.wrong.get_or_insert(why);
+            None
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct Dispute {
-    session: String,
-    party: usize,
+    session: Option<String>,
+    party: Option<usize>,
     /// The call that it is about. Without it: everything in the name of this person.
     about: Option<String>,
+    /// What is wrong with the request. The dispute is opened all the same.
+    wrong: Option<Refusal>,
+}
+
+read_by_members!(Dispute);
+
+impl Dispute {
+    fn read(mut from: Members) -> Self {
+        Self {
+            session: from.one("session"),
+            party: from.one("party"),
+            about: from.one("about"),
+            wrong: from.end(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +133,16 @@ pub(crate) struct Close {
     /// The calls in which it was somebody else. Without it the call of the dispute.
     #[serde(default)]
     calls: Vec<String>,
+    /// The lines on which it was somebody else, for a call with more than one that has this name.
+    #[serde(default)]
+    lines: Vec<OneLine>,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OneLine {
+    session: String,
+    party: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +150,13 @@ pub(crate) struct Close {
 pub(crate) struct Release {
     by: String,
     reason: String,
+    /// The numbers of the stops that no copy can read.
+    #[serde(default)]
+    give_up: Vec<u64>,
+    /// Which database this is, if the stop log cannot tell.
+    database: Option<DatabaseWord>,
+    /// The numbers that the refusal `two-stories` said.
+    two_stories: Option<Stories>,
 }
 
 /// Somebody on a line, or somebody with a reference and the day of the call.
@@ -111,6 +197,55 @@ fn is_call_of(db: &Connection, call: &str, person: Option<&str>) -> Result<bool,
     Ok(db.query_row(sql, params![call, person], |row| row.get(0))?)
 }
 
+/// The lines of these calls that lose the name of a person. `alone` is the one line that a dispute
+/// is about. If a call has more than one with the name, one can be of the person and another one
+/// of somebody else, and only the staff can say which: `named`.
+fn lines_with(
+    calls: &[Session],
+    person: &str,
+    alone: Option<(&str, usize)>,
+    named: &[OneLine],
+) -> Result<Vec<(String, usize)>, Refusal> {
+    let (mut found, mut unclear) = (Vec::new(), Vec::new());
+    for call in calls {
+        let has_name = |line: &&Party| {
+            line.person.as_deref() == Some(person)
+                && alone.is_none_or(|(one, place)| one != call.id || place == line.place)
+        };
+        let places: Vec<_> = call.parties.iter().filter(has_name).map(|line| line.place).collect();
+        let is_named = |place: &usize| {
+            named.iter().any(|line| line.session == call.id && line.party == *place)
+        };
+        let of_call = named.iter().any(|line| line.session == call.id);
+        let line = |place: usize| (call.id.clone(), place);
+        if places.len() > 1 && !of_call {
+            let places: Vec<_> = places.iter().map(ToString::to_string).collect();
+            unclear.push(format!("{} has them at {}", call.id, places.join(", ")));
+        } else if of_call {
+            found.extend(places.into_iter().filter(is_named).map(line));
+        } else {
+            found.extend(places.into_iter().map(line));
+        }
+    }
+    let is_found = |line: &OneLine| {
+        found.iter().any(|(call, place)| *call == line.session && *place == line.party)
+    };
+    if !named.iter().all(is_found) {
+        let text = "lines: one of them does not have the name of this person, or its call is not in \
+                    calls. The dispute stays open";
+        return Err(Refusal::new(400, "bad-lines", text));
+    }
+    if !unclear.is_empty() {
+        let text = format!(
+            "lines: more than one line of a call has this name, and one of them can be theirs. Say \
+             on which it was somebody else: {}. The dispute stays open",
+            unclear.join("; ")
+        );
+        return Err(Refusal::new(409, "which-lines", text));
+    }
+    Ok(found)
+}
+
 /// Every decision that rests on one of the records that `which` finds.
 fn relied(db: &Connection, which: &str, value: &str) -> Result<Vec<Value>, Refusal> {
     let sql = format!(
@@ -126,8 +261,8 @@ fn relied(db: &Connection, which: &str, value: &str) -> Result<Vec<Value>, Refus
 
 impl Service {
     /// Takes back what was agreed to. It needs no level.
+    #[expect(clippy::too_many_lines, reason = "each step has to come after the one before it")]
     pub(crate) fn withdraw(&self, caller: &str, new: &Withdraw) -> Outcome {
-        recipient(new.recipient.as_deref())?;
         let mut store = self.store();
         let whom = Whom {
             session: new.session.as_deref(),
@@ -138,40 +273,63 @@ impl Service {
         };
         let Some((session, place, whole)) = self.find_line(&store, caller, &whom)? else {
             let text = "a withdrawal has session and party, or reference and call_date";
-            return Err(Refusal::new(400, "bad-withdrawal", text));
+            let bad = Refusal::new(400, "bad-withdrawal", text);
+            return Err(new.wrong.clone().unwrap_or(bad));
         };
+        // What is wrong with the rest is said when the stop is filed.
+        let mut wrong = new.wrong.clone();
         if new.delete && whole {
             let text = "delete: a deletion needs the reference of the call";
-            return Err(Refusal::new(400, "bad-withdrawal", text));
+            wrong.get_or_insert_with(|| Refusal::new(400, "bad-withdrawal", text));
         }
-        let now = store.act_time(self.clock.now());
+        let delete = new.delete && !whole;
+        let done = |answer: Value| {
+            wrong.map_or(Ok(answer.clone()), |wrong| {
+                Err(wrong.beside("The withdrawal counts all the same", answer))
+            })
+        };
+        let clock = self.clock.now();
+        let now = store.act_time(clock);
         if session.removed {
-            return Ok(json!({
+            return done(json!({
                 "done": true, "second_copy": store.copy_stops(), "reached": "conversation",
                 "own_data": {"state": "removed"},
             }));
         }
-        let kept = if new.delete { store.what_keeps(&session.id, now)? } else { None };
-        if new.delete && kept.is_none() {
+        let kept = if delete { store.what_keeps(&session.id, now)? } else { None };
+        // It is theirs and not one of this call, so a deletion does not end it.
+        // If nobody can read it, it can be one.
+        let has_other = delete && store.has_yes_for_all(&session, place, now).unwrap_or(true);
+        let own_data = |mut own_data: Value| {
+            if has_other {
+                own_data["all_calls"] = "still-agreed".into();
+                own_data["withdraw"] = FOR_ALL_CALLS.into();
+            }
+            own_data
+        };
+        if delete && kept.is_none() {
             // It ends every yes for this conversation, so a withdrawal has nothing to add.
             let acts = store.deletions(std::slice::from_ref(&session.id))?;
             let ((), copied) = store.stop(now, &acts, |_| Ok(()))?;
             let copied = store.clear()? && copied;
-            return Ok(json!({
+            let mut answer = json!({
                 "done": true, "second_copy": copied, "reached": "conversation",
-                "own_data": {"state": "removed"},
-            }));
+                "own_data": own_data(json!({"state": "removed"})),
+            });
+            add_unread(&store, &mut answer);
+            return done(answer);
         }
         let person = reached(&store, &session, place)?.map(ToOwned::to_owned);
         // The line, and the person whom it was taken for: in this call with a reference,
         // and in all of them for somebody who is on the line.
         let mut whom = vec![About::Participant { session: session.id.clone(), party: place }];
-        if let Some(person) = &person {
-            let session = (!whole).then(|| session.id.clone());
-            whom.push(About::Person { person: person.clone(), session });
-        }
+        whom.extend(person_of(&store, &session, place, whole)?);
+        let for_all = whole && person.is_some();
         // The same again would change nothing, and each later question has to read it.
-        let said = Said::read(&store, &session, place, person.as_deref());
+        if let Err(error) = store.settle_first(clock, &session, None) {
+            eprintln!("consent-server: {}. The stop is filed all the same", error.detail);
+        }
+        let said = Said::read(&store, &session, person.as_deref());
         let settings = self.settings();
         let rules = &settings.rules.rules;
         let one = new.purpose.as_deref().map(purpose).transpose()?;
@@ -201,10 +359,18 @@ impl Service {
             all
         };
         let answer_id = random_name("ans_")?;
-        let mut acts = Vec::new();
+        // A yes that is under way has to be later than this one.
+        let heard = store.hearing(clock, None);
+        let (mut acts, mut again, mut known) = (Vec::new(), Vec::new(), Vec::new());
         for purpose in purposes {
-            let is_new = |about: &&About| said.find(about, &purpose, recipient).is_none();
-            for about in whom.iter().filter(is_new) {
+            for about in &whom {
+                if let Some(earlier) = said.find(place, about, &purpose, recipient, for_all) {
+                    known.push(earlier.body.handle.clone());
+                    if said.is_later(earlier, &heard) {
+                        again.push(earlier.body.handle.clone());
+                    }
+                    continue;
+                }
                 acts.push(Act::No {
                     handle: random_name("rec_")?,
                     time: store.act_time(now),
@@ -215,25 +381,32 @@ impl Service {
                     prompt: None,
                     by: if whole { "line" } else { "reference" }.to_owned(),
                     answer_id: Some(answer_id.clone()),
-                    stands_at: None,
+                    place: None,
+                    all: Some(for_all && about.party().is_some()),
+                    heard: Some(heard.clone()),
+                    said: None,
                 });
             }
         }
-        if new.delete && (store.closed.is_some() || !session.deleted) {
+        line_last(&mut acts);
+        if delete && (store.closed.is_some() || !session.deleted) {
             let session = session.id.clone();
             acts.push(Act::Delete { session, blanks: Vec::new(), gone: false });
         }
-        let copied = if acts.is_empty() {
+        let copied = if acts.is_empty() && known.is_empty() {
             store.copy_stops()
         } else {
-            store.stop(now, &acts, |_| Ok(()))?.1
+            let hear = |change: &mut Change<'_>| {
+                known.iter().try_for_each(|handle| change.hear(handle, &heard))
+            };
+            store.stop_again(now, &acts, again, hear)?.1
         };
         let reached = if person.is_some() && whole { "person" } else { "conversation" };
         let mut answer = json!({"done": true, "second_copy": copied, "reached": reached});
         if let Some(kept) = kept {
-            answer["own_data"] = kept.to_json();
+            answer["own_data"] = own_data(kept.to_json());
         }
-        Ok(answer)
+        done(answer)
     }
 
     /// The line of somebody, and whether they are on it. `None` if `whom` says too little or too
@@ -256,9 +429,6 @@ impl Service {
                 ..
             } => {
                 let client = client.unwrap_or_default();
-                if !client.is_empty() {
-                    name("client", client, 64)?;
-                }
                 let (id, place) = self.find_reference(store, (caller, client), reference, date)?;
                 Some((store.session(&id)?, place, false))
             }
@@ -312,9 +482,18 @@ impl Service {
 
     /// "That was not me."
     pub(crate) fn dispute(&self, new: &Dispute) -> Outcome {
+        let done = |answer: Value| {
+            new.wrong.clone().map_or(Ok(answer.clone()), |wrong| {
+                Err(wrong.beside("The dispute is open all the same", answer))
+            })
+        };
+        let (Some(session), Some(party)) = (&new.session, new.party) else {
+            let missing = || Refusal::new(400, "bad-request", "a dispute has session and party");
+            return Err(new.wrong.clone().unwrap_or_else(missing));
+        };
         let mut store = self.store();
-        let session = store.session(&new.session)?;
-        let person = reached(&store, &session, new.party)?.map(ToOwned::to_owned);
+        let session = store.session(session)?;
+        let person = reached(&store, &session, party)?.map(ToOwned::to_owned);
         // Without a person whom it reaches, it is about this line in this call.
         let (session, place) = match &new.about {
             Some(about) => {
@@ -326,8 +505,8 @@ impl Service {
                 };
                 (Some(about.id.clone()), line.place)
             }
-            None if person.is_some() => (None, new.party),
-            None => (Some(session.id.clone()), new.party),
+            None if person.is_some() => (None, party),
+            None => (Some(session.id.clone()), party),
         };
         // One that is open reaches also what was filed since.
         let sql = "SELECT id FROM dispute WHERE closed IS NULL AND person IS ?1 AND session IS ?2
@@ -335,7 +514,8 @@ impl Service {
         let values = params![person, session, place];
         let open = store.db().query_row(sql, values, |row| row.get::<_, String>(0)).optional()?;
         if let Some(id) = open.filter(|_| store.closed.is_none()) {
-            return Ok(json!({"dispute": id, "second_copy": store.copy_stops()}));
+            let copied = store.copy_stops();
+            return done(json!({"dispute": id, "already": true, "second_copy": copied}));
         }
         let (id, now) = (random_name("dis_")?, self.clock.now());
         let act = Act::Dispute {
@@ -346,9 +526,49 @@ impl Service {
             party: place,
             refused: Vec::new(),
             lines: Vec::new(),
+            heard: None,
         };
         let ((), copied) = store.stop(now, &[act], |_| Ok(()))?;
-        Ok(json!({"dispute": id, "second_copy": copied}))
+        done(json!({"dispute": id, "second_copy": copied}))
+    }
+
+    /// What keeps something and is ended by nobody but the staff, the oldest first: disputes that
+    /// are open, and holds.
+    pub(crate) fn holds(&self) -> Outcome {
+        let store = self.store();
+        let sql = format!("SELECT *, count(*) OVER () FROM {HOLDS} ORDER BY since, name LIMIT ?1");
+        let mut statement = store.db().prepare_cached(&sql)?;
+        let mut rows = statement.query([MAX_ENTRIES])?;
+        let (mut found, mut count) = (Vec::new(), 0_u64);
+        while let Some(row) = rows.next()? {
+            count = row.get(4)?;
+            let is_dispute = row.get(0)?;
+            let name = if is_dispute { "dispute" } else { "reason" };
+            found.push(json!({
+                "kind": if is_dispute { "dispute" } else { "hold" },
+                name: row.get::<_, String>(1)?,
+                "since": to_text(row.get(2)?),
+                "session": row.get::<_, Option<String>>(3)?,
+            }));
+        }
+        Ok(json!({"count": count, "holds": found}))
+    }
+
+    /// How many disputes are open, how many conversations are on hold, and since when the oldest
+    /// of them is there, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// If the database cannot be read.
+    pub fn count_holds(&self) -> Result<Option<(u64, u64, String)>, Error> {
+        let sql = format!(
+            "SELECT count(*) FILTER (WHERE is_dispute),
+            count(*) FILTER (WHERE NOT is_dispute), min(since) FROM {HOLDS}"
+        );
+        let store = self.store();
+        let (disputes, holds, oldest): (_, _, Option<u64>) =
+            store.db().query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(oldest.map(|since| (disputes, holds, to_text(since))))
     }
 
     /// A dispute with everything that somebody has to look at: the calls in which the
@@ -399,12 +619,19 @@ impl Service {
         store.ready(now).map_err(|why| Refusal::new(503, "not-ready", why))?;
         // Without a person whom it reached, it is about whomever its line is taken for.
         let sql = "SELECT person, session, coalesce(person, (SELECT p.person FROM party p
-                WHERE p.session = x.session AND p.place = x.party))
+                WHERE p.session = x.session AND p.place = x.party)), party
             FROM dispute x WHERE id = ?1 AND closed IS NULL";
-        let found =
-            store.db().query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
-        let found: Option<(Option<String>, Option<String>, Option<String>)> = found.optional()?;
-        let Some((person, session, whom)) = found else {
+        let found = store.db().query_row(sql, [id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, usize>(3)?))
+        });
+        let found: Option<(Option<String>, Option<String>, Option<String>, _)> =
+            found.optional()?;
+        let Some((person, session, whom, place)) = found else {
+            let sql = "SELECT EXISTS (SELECT 1 FROM dispute WHERE id = ?1)";
+            if store.db().query_row(sql, [id], |row| row.get(0))? {
+                let text = "this dispute was closed already, and nothing is changed";
+                return Err(Refusal::new(409, "closed", text));
+            }
             return Err(Refusal::new(404, "unknown-dispute", "there is no such open dispute"));
         };
         let mut calls = match close.outcome {
@@ -427,17 +654,23 @@ impl Service {
                 return Err(Refusal::new(404, "unknown-session", text));
             }
         }
-        // Whoever was on the line said no all the same. A no of before 0.3.3 can be filed in this
+        // Whoever was on the line said no all the same. An older no can be filed in this
         // name only. What this person said in other calls does not concern the line any more.
         let mut acts = Vec::new();
-        if let Some(whom) = &whom {
-            for call in &calls {
-                let session = store.session(call)?;
-                for line in session.parties.iter().filter(|line| line.person.as_ref() == Some(whom))
-                {
-                    acts.extend(noes_of_line(&store, &session, line.place, whom, true)?);
+        let mut taken = None;
+        if let Some(whom) = whom.as_deref().filter(|_| is_other) {
+            let there = calls.iter().map(|call| store.session(call));
+            let there = there.collect::<Result<Vec<_>, _>>()?;
+            // In its own call one without a person takes the name off its own line alone.
+            let alone = session.as_deref().filter(|_| person.is_none()).map(|call| (call, place));
+            let lines = lines_with(&there, whom, alone, &close.lines)?;
+            let found = Taken::read(&store.view(), &there, whom, lines)?;
+            for call in &there {
+                for (_, place) in found.lines.iter().filter(|(one, _)| *one == call.id) {
+                    acts.extend(noes_of_line(&store.view(), call, *place, whom, Some(&found))?);
                 }
             }
+            taken = Some(found.lines);
         }
         acts.push(Act::DisputeClosed {
             id: id.to_owned(),
@@ -445,6 +678,7 @@ impl Service {
             outcome: close.outcome,
             calls,
             person: whom.filter(|_| is_other).map(|whom| person_code(&store.keys, &whom)),
+            lines: taken,
         });
         let ((), copied) = store.stop(now, &acts, |change| {
             let act = json!({"by": close.by, "reason": close.reason});
@@ -462,10 +696,39 @@ impl Service {
         if store.ready(now).is_ok() {
             return Err(Refusal::new(409, "not-closed", "the server is not closed"));
         }
-        store.release(now, &release.by, &release.reason)?;
+        let done = store.release(
+            now,
+            &Order {
+                by: &release.by,
+                reason: &release.reason,
+                give_up: &release.give_up,
+                database: release.database,
+                two_stories: release.two_stories.as_ref(),
+                rules: &self.settings().rules.purposes(),
+            },
+        )?;
         // What waited for that.
         self.clean(&mut store, now);
-        Ok(json!({"position": {"epoch": store.head.epoch, "seq": store.head.seq}}))
+        let mut answer = json!({"position": {"epoch": store.head.epoch, "seq": store.head.seq}});
+        if !done.gave_up.is_empty() {
+            answer["gave_up"] = json!(done.gave_up);
+        }
+        if !done.blank.is_empty() {
+            answer["blank"] = json!(done.blank);
+        }
+        if !done.in_doubt.is_empty() {
+            answer["in_doubt"] = json!(done.in_doubt);
+        }
+        if !done.left_out.is_empty() {
+            answer["left_out"] = json!(done.left_out);
+        }
+        if let Some(database) = done.database {
+            answer["database"] = json!(database);
+            if database == DatabaseWord::Restored {
+                answer["detail"] = LOST_SINCE.into();
+            }
+        }
+        Ok(answer)
     }
 
     /// Entries of the journal. They name nobody.

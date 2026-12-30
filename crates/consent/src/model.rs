@@ -139,6 +139,9 @@ pub struct Party {
     pub kind: PartyKind,
     /// When this participant joined.
     pub joined: Time,
+    /// When this participant left, if they have. Whoever comes back is a new party. What counts
+    /// then is in [`Question::is_from_now_on`](crate::Question::is_from_now_on).
+    pub left: Option<Time>,
     /// Somebody said that this is a child. Then every answer is no. Nothing
     /// guesses an age from a voice.
     pub stated_child: bool,
@@ -154,7 +157,7 @@ impl Party {
     /// A participant of whom nothing else is known.
     #[must_use]
     pub fn new(kind: PartyKind, joined: Time) -> Self {
-        Self { kind, joined, stated_child: false, disputed: false, link: None }
+        Self { kind, joined, left: None, stated_child: false, disputed: false, link: None }
     }
 
     /// The same participant, taken for `person` because of `evidence`.
@@ -200,8 +203,8 @@ pub enum Detail {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Scope {
-    /// This one. If more than one participant is taken for the person, it is a yes for each of
-    /// them only with evidence of its own that it is this person.
+    /// This one. It is a yes for the participant on whose [line](Record::line) it was asked, and
+    /// for another one only with evidence of its own that it is this person.
     One(ConversationId),
     /// Each one that began at this moment or later, and in which a participant
     /// was linked to the person at the level that the rule asks for.
@@ -275,15 +278,23 @@ pub enum Answer {
 #[non_exhaustive]
 pub struct Record {
     /// Its place in the order in which records were filed. No two have the
-    /// same.
+    /// same, but for a no that was said again and is filed once: it can have
+    /// that of the last record from before that. Between a yes and a no with
+    /// one number, the no wins.
     pub number: u64,
-    /// The number of the earlier yes that this one takes the place of.
+    /// The number of the earlier yes that this one takes the place of, for each participant for
+    /// whom this one counts.
     pub replaces: Option<u64>,
     /// The answer in which it was given. A yes to what is made from a source ends a no to the
     /// source only if both are named and not the same: in one answer, and in doubt, the no wins.
     pub given_in: Option<AnswerId>,
     /// Whom it is about.
     pub subject: Subject,
+    /// For a yes of a person to one conversation: the place in [`Conversation::parties`] of the
+    /// participant on whose line it was asked. Without it, it counts for the one participant who
+    /// is taken for this person, and if there are more for none of them without evidence of its
+    /// own.
+    pub line: Option<usize>,
     /// The use.
     pub purpose: Purpose,
     /// For sharing: with whom. A yes without a name covers no named
@@ -310,6 +321,7 @@ impl Record {
             replaces: None,
             given_in: None,
             subject,
+            line: None,
             purpose,
             recipient: None,
             prompt: None,

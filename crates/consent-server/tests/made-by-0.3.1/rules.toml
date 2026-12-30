@@ -1,0 +1,8 @@
+
+version = 1
+operator = 'Example Bank'
+[purpose.record]
+about = 'participant'
+[purpose.train]
+about = 'person'
+text = 'train our software'
