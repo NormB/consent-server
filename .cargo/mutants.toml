@@ -1,3 +1,7 @@
 # What scripts/mutants.sh asks of cargo-mutants. A mutant that no test can catch,
 # because the program does the same with it, goes into `exclude_re` with the reason.
 test_tool = "nextest"
+exclude_re = [
+    # It is itself the check that the fuzzer runs, and returns nothing.
+    'fuzzing\.rs:.*replace receipt with \(\)',
+]

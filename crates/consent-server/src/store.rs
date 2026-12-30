@@ -43,7 +43,7 @@ pub(crate) use names::{NAME_REMOVED, Taken, lines_of, noes_of_line};
 const APPLICATION_ID: i32 = 0x636f_6e73;
 /// How many statements stay compiled. It is more than there are calls of `prepare_cached`, so
 /// none takes the place of another one.
-const COMPILED: usize = 32;
+const COMPILED: usize = 64;
 /// The format of the tables. A program refuses every other one.
 const FORMAT: i32 = 4;
 
@@ -3685,7 +3685,7 @@ mod tests {
             };
             let body = Body::no(what, AnswerWord::Refused, 1000, "line".to_owned());
             let about = About::Participant { session: "s".to_owned(), party };
-            let filing = Filing { about, since: None, origin: None, body };
+            let filing = Filing { about, since: None, origin: None, line: None, body };
             store.change(1000, |change| change.file(filing)).expect("filed");
         }
         let session = store.session("s").expect("the call");
@@ -3706,7 +3706,8 @@ mod tests {
         for wrong in [second.as_str(), cut, "x"] {
             set(1, wrong);
             assert!(store.records(&session, None).is_err());
-            let doubtful = store.records_in_doubt(&session).expect("the records");
+            let doubtful = records(&store.db, &store.signer, &session, None, false, true);
+            let doubtful = doubtful.expect("the records");
             assert_eq!(doubtful[0].body.by, "unknown");
         }
         set(1, &first);

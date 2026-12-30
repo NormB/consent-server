@@ -165,7 +165,7 @@ impl SigningAlgorithm {
 
 /// How many good signatures are remembered at least, once there were so many. Twice as many are
 /// at most, which is about 13 MB.
-const REMEMBERED: usize = 1 << 16;
+const REMEMBERED: usize = 65_536;
 
 /// The hashes of signed texts whose signature was good. Whether it is depends on the text and the
 /// key alone, so a text with the same hash needs no second check.
