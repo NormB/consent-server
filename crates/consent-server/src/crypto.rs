@@ -3,7 +3,9 @@
 //! Random numbers, hashes, sealed fields and signatures. All of it comes from
 //! AWS-LC.
 
+use std::collections::HashSet;
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use aws_lc_rs::encoding::AsDer as _;
@@ -161,10 +163,48 @@ impl SigningAlgorithm {
     }
 }
 
+/// How many good signatures are remembered at least, once there were so many. Twice as many are
+/// at most, which is about 13 MB.
+const REMEMBERED: usize = 65_536;
+
+/// The hashes of signed texts whose signature was good. Whether it is depends on the text and the
+/// key alone, so a text with the same hash needs no second check.
+struct Good {
+    new: HashSet<Hash>,
+    /// Those from before `new` was full. One that is used again goes back to `new`.
+    old: HashSet<Hash>,
+    limit: usize,
+}
+
+impl Good {
+    fn new(limit: usize) -> Self {
+        Self { new: HashSet::new(), old: HashSet::new(), limit }
+    }
+
+    fn has(&mut self, text: &Hash) -> bool {
+        if self.new.contains(text) {
+            return true;
+        }
+        let is_old = self.old.contains(text);
+        if is_old {
+            self.add(*text);
+        }
+        is_old
+    }
+
+    fn add(&mut self, text: Hash) {
+        if self.new.len() >= self.limit {
+            self.old = std::mem::take(&mut self.new);
+        }
+        self.new.insert(text);
+    }
+}
+
 /// The key that signs the records and the checkpoints.
 pub(crate) struct Signer {
     key: PqdsaKeyPair,
     public: PublicKey,
+    good: Mutex<Good>,
 }
 
 impl Signer {
@@ -197,16 +237,27 @@ impl Signer {
     fn new(key: PqdsaKeyPair, algorithm: SigningAlgorithm) -> Result<Self, Error> {
         let spki = key.public_key().as_der();
         let spki = spki.map_err(|_| Error::new("the public key cannot be written"))?;
-        let public = PublicKey {
-            algorithm,
-            raw: key.public_key().as_ref().to_vec(),
-            spki: spki.as_ref().to_vec(),
-        };
-        Ok(Self { key, public })
+        let raw = key.public_key().as_ref().to_vec();
+        let public = PublicKey::new(algorithm, raw, spki.as_ref().to_vec());
+        Ok(Self { key, public, good: Mutex::new(Good::new(REMEMBERED)) })
     }
 
     pub(crate) const fn public(&self) -> &PublicKey {
         &self.public
+    }
+
+    /// What [`PublicKey::open`] says. It checks the signature of a text once, and later only
+    /// that the text is the same.
+    pub(crate) fn open(&self, kind: &str, signed: &str) -> Option<String> {
+        let parts = self.public.split(kind, signed)?;
+        let text = hash(&[signed.as_bytes()]);
+        let good = || self.good.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_known = good().has(&text);
+        if !is_known {
+            self.public.check(&parts)?;
+            good().add(text);
+        }
+        parts.payload()
     }
 
     /// Signs `payload` as a JWS (RFC 7515) in its compact form, with the names of
@@ -239,9 +290,32 @@ pub(crate) struct PublicKey {
     algorithm: SigningAlgorithm,
     raw: Vec<u8>,
     spki: Vec<u8>,
+    id: String,
+}
+
+/// The parts of a JWS in its compact form.
+struct Parts<'a> {
+    /// What is signed: the header and the payload.
+    text: &'a str,
+    payload: &'a str,
+    signature: &'a str,
+}
+
+impl Parts<'_> {
+    fn payload(&self) -> Option<String> {
+        String::from_utf8(from_base64url(self.payload)?).ok()
+    }
 }
 
 impl PublicKey {
+    fn new(algorithm: SigningAlgorithm, raw: Vec<u8>, spki: Vec<u8>) -> Self {
+        // The thumbprint of RFC 7638 with the members of RFC 9964, section 6.
+        let (alg, public) = (algorithm.name(), base64url(&raw));
+        let text = format!(r#"{{"alg":"{alg}","kty":"AKP","pub":"{public}"}}"#);
+        let id = base64url(digest::digest(&digest::SHA256, text.as_bytes()).as_ref());
+        Self { algorithm, raw, spki, id }
+    }
+
     pub(crate) const fn algorithm(&self) -> SigningAlgorithm {
         self.algorithm
     }
@@ -250,11 +324,9 @@ impl PublicKey {
         to_pem("PUBLIC KEY", &self.spki)
     }
 
-    /// The thumbprint of RFC 7638 with the members of RFC 9964, section 6.
-    pub(crate) fn id(&self) -> String {
-        let (alg, public) = (self.algorithm.name(), base64url(&self.raw));
-        let text = format!(r#"{{"alg":"{alg}","kty":"AKP","pub":"{public}"}}"#);
-        base64url(digest::digest(&digest::SHA256, text.as_bytes()).as_ref())
+    /// The name of the key: its thumbprint.
+    pub(crate) fn id(&self) -> &str {
+        &self.id
     }
 
     /// Reads what [`to_pem`](Self::to_pem) wrote. Such a key has one form only: a fixed
@@ -268,7 +340,7 @@ impl PublicKey {
             (2614, 0x13) => SigningAlgorithm::MlDsa87,
             _ => return None,
         };
-        (spki[4..16] == *NAME).then(|| Self { algorithm, raw: spki[START..].to_vec(), spki })
+        (spki[4..16] == *NAME).then(|| Self::new(algorithm, spki[START..].to_vec(), spki))
     }
 
     /// The key as a JWK (RFC 7517, RFC 9964).
@@ -284,20 +356,28 @@ impl PublicKey {
 
     /// What was signed, if this key signed it as a thing of this `kind`.
     pub(crate) fn open(&self, kind: &str, signed: &str) -> Option<String> {
+        let parts = self.split(kind, signed)?;
+        self.check(&parts)?;
+        parts.payload()
+    }
+
+    /// The parts of a text that says of itself that this key signed it as a thing of this `kind`.
+    fn split<'a>(&self, kind: &str, signed: &'a str) -> Option<Parts<'a>> {
         let (text, signature) = signed.rsplit_once('.')?;
         let (header, payload) = text.split_once('.')?;
         // Only the one header that this key writes, so no algorithm is taken from it.
-        if header != self.header(kind) {
-            return None;
-        }
+        (header == self.header(kind)).then_some(Parts { text, payload, signature })
+    }
+
+    /// `None` if the signature is not one of this key.
+    fn check(&self, parts: &Parts<'_>) -> Option<()> {
         let algorithm = match self.algorithm {
             SigningAlgorithm::MlDsa65 => &ML_DSA_65,
             SigningAlgorithm::MlDsa87 => &ML_DSA_87,
         };
         UnparsedPublicKey::new(algorithm, &self.raw)
-            .verify(text.as_bytes(), &from_base64url(signature)?)
-            .ok()?;
-        String::from_utf8(from_base64url(payload)?).ok()
+            .verify(parts.text.as_bytes(), &from_base64url(parts.signature)?)
+            .ok()
     }
 }
 
@@ -345,6 +425,52 @@ mod tests {
             assert_ne!(changed, jws);
             assert_eq!(public.open("record", &changed), None);
         }
+    }
+
+    #[test]
+    fn a_text_that_was_good_before_lets_no_other_one_pass() {
+        let (signer, _) = Signer::generate(SigningAlgorithm::MlDsa65).expect("a key");
+        let jws = signer.sign("record", r#"{"a":1}"#).expect("a signature");
+        let other = signer.sign("record", r#"{"a":2}"#).expect("a signature");
+        let (text, signature) = jws.rsplit_once('.').expect("a signature");
+        let (other_text, _) = other.rsplit_once('.').expect("a signature");
+        let mut texts = vec![
+            jws.clone(),
+            other.clone(),
+            format!("{other_text}.{signature}"),
+            text.to_owned(),
+            format!("{jws}="),
+            format!("{jws}.{signature}"),
+            String::new(),
+        ];
+        // One character is another one, in each part.
+        for place in (0..jws.len()).step_by(97) {
+            let new = if jws.as_bytes()[place] == b'A' { "B" } else { "A" };
+            let mut changed = jws.clone();
+            changed.replace_range(place..=place, new);
+            texts.push(changed);
+        }
+        // Before the good ones are known, right after that, and once more.
+        for _ in 0..3 {
+            for text in texts.iter().rev() {
+                for kind in ["record", "checkpoint"] {
+                    assert_eq!(signer.open(kind, text), signer.public().open(kind, text), "{text}");
+                }
+            }
+        }
+        assert_eq!(signer.open("record", &jws).as_deref(), Some(r#"{"a":1}"#));
+    }
+
+    #[test]
+    fn what_is_used_stays_remembered_and_the_rest_goes() {
+        let mut good = Good::new(4);
+        good.add([0; HASH_LEN]);
+        for number in 1..100 {
+            good.add([number; HASH_LEN]);
+            assert!(good.has(&[0; HASH_LEN]) && good.has(&[number; HASH_LEN]), "{number}");
+            assert!(good.new.len() <= 4 && good.old.len() <= 4, "{number}");
+        }
+        assert!(!good.has(&[1; HASH_LEN]));
     }
 
     #[test]

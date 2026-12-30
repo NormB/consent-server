@@ -8,6 +8,14 @@ where to read more.
 
 ## [Unreleased]
 
+### Changed
+
+- **`consent-server`: an answer checks the signature of each record once, not each time.**
+  - Effect: A renewed yes with 22 records took 0.27 ms in place of 1.56. A record changed in the database is still an error.
+  - Limit: The first question after a start checks all of them.
+- **`consent-server`: a start with a long stop log and many deletions is faster.**
+  - Effect: With 88,000 acts, 16,000 of them deleted, this check takes 0.09 seconds in place of 0.9. `verify` does it too.
+
 ### Added
 
 - **Website: a page lists the standards and drafts, each with its status.**

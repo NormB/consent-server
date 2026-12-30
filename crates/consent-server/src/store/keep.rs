@@ -405,7 +405,7 @@ impl Change<'_> {
         };
         for (signed, place, number, references) in found {
             // One that was changed in the database is no proof of anything.
-            let Some(text) = self.signer.public().open(RECORD, &signed) else { continue };
+            let Some(text) = self.signer.open(RECORD, &signed) else { continue };
             let Ok(record) = serde_json::from_str::<Value>(&text) else { continue };
             let references: Vec<String> = serde_json::from_str(&references).unwrap_or_default();
             if record["answer"] != "given" || (number.is_none() && references.is_empty()) {

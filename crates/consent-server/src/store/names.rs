@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::{Change, Filed, Session, Store, heard_of, is_yes, records};
 use crate::Error;
-use crate::crypto::{PublicKey, random_name};
+use crate::crypto::{Signer, random_name};
 use crate::error::Refusal;
 use crate::model::{About, Act, AnswerWord, Body, Hearings, Refused, TheirNo};
 use crate::place::Place;
@@ -18,7 +18,7 @@ pub(crate) const NAME_REMOVED: &str = "name-removed";
 /// What is needed to read the records of a call, in a change or outside of one.
 pub(crate) struct View<'a> {
     db: &'a Connection,
-    key: &'a PublicKey,
+    key: &'a Signer,
     is_test: bool,
 }
 
@@ -221,7 +221,7 @@ fn said_of(db: &Connection, handle: &str) -> Result<Option<Place>, Error> {
 
 impl Store {
     pub(crate) fn view(&self) -> View<'_> {
-        View { db: &self.db, key: self.signer.public(), is_test: self.is_test }
+        View { db: &self.db, key: &self.signer, is_test: self.is_test }
     }
 
     /// The act that erases a person, after those in which each line here got its own noes. Another
@@ -271,7 +271,7 @@ impl Store {
 
 impl Change<'_> {
     fn view(&self) -> View<'_> {
-        View { db: &self.db, key: self.signer.public(), is_test: self.is_test }
+        View { db: &self.db, key: self.signer, is_test: self.is_test }
     }
 
     /// Before a person is erased, each line with their name gets the noes that reach it through

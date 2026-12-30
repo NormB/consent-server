@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! The part of the gate that asks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read as _, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -219,7 +219,8 @@ impl Worker {
     }
 
     fn look_at(&self, recordings: &[Recording], asked_at: u64) {
-        let is_there = |session: &String| recordings.iter().any(|one| one.session == *session);
+        let there: HashSet<&str> = recordings.iter().map(|one| one.session.as_str()).collect();
+        let is_there = |session: &String| there.contains(session.as_str());
         let gone: Vec<_> =
             lock(&self.active).keys().filter(|session| !is_there(session)).cloned().collect();
         for session in gone {

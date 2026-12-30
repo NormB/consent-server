@@ -41,6 +41,9 @@ pub(crate) use names::{NAME_REMOVED, Taken, lines_of, noes_of_line};
 
 /// Marks a file as one of this program: "cons".
 const APPLICATION_ID: i32 = 0x636f_6e73;
+/// How many statements stay compiled. It is more than there are calls of `prepare_cached`, so
+/// none takes the place of another one.
+const COMPILED: usize = 64;
 /// The format of the tables. A program refuses every other one.
 const FORMAT: i32 = 4;
 
@@ -358,6 +361,7 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
     // What is erased is overwritten.
     db.pragma_update(None, "secure_delete", true)?;
     db.pragma_update(None, "trusted_schema", false)?;
+    db.set_prepared_statement_cache_capacity(COMPILED);
     Ok(db)
 }
 
@@ -604,12 +608,14 @@ fn unlisted(keys: &StoreKeys, lines: &[Line]) -> Vec<u64> {
     if blank.is_empty() {
         return blank;
     }
+    let mut listed = HashSet::new();
     for line in lines {
         // One that cannot be read says nothing.
         if let Ok(Some(act)) = read_act(keys, line) {
-            blank.retain(|number| !act.blanks().contains(number));
+            listed.extend(act.blanks().iter().copied());
         }
     }
+    blank.retain(|number| !listed.contains(number));
     blank
 }
 
@@ -1481,7 +1487,7 @@ impl Store {
             let sql = "UPDATE head SET epoch = ?1, seq = ?2, chain = ?3, time = ?4, stops = ?5,
                 stop_mac = ?6";
             let Head { epoch, seq, chain, time, stops, stop_mac } = &head;
-            db.execute(sql, params![epoch, seq, chain, time, stops, stop_mac])?;
+            db.prepare_cached(sql)?.execute(params![epoch, seq, chain, time, stops, stop_mac])?;
         }
         // If only this fails, the stop still holds, and the answer says so.
         let copied = has_all && {
@@ -1943,7 +1949,7 @@ impl Store {
 
     /// The text of a record or a receipt, if this server signed it.
     pub(crate) fn open_record(&self, signed: &str) -> Option<Value> {
-        serde_json::from_str(&self.signer.public().open(RECORD, signed)?).ok()
+        serde_json::from_str(&self.signer.open(RECORD, signed)?).ok()
     }
 
     pub(crate) fn db(&self) -> &Connection {
@@ -1959,7 +1965,7 @@ impl Store {
         session: &Session,
         purposes: Option<&[&str]>,
     ) -> Result<Vec<Filed>, Error> {
-        records(&self.db, self.signer.public(), session, purposes, self.is_test, false)
+        records(&self.db, &self.signer, session, purposes, self.is_test, false)
     }
 
     /// Whether anything here is about this person. After a restore that can be without their file.
@@ -2074,7 +2080,7 @@ impl Store {
 
 /// Checks the whole journal without a network. Returns what it found.
 fn verify_journal(db: &Connection, key: &PublicKey, head: &Head) -> Result<Verified, Error> {
-    let mut seen = Verified { key: key.id(), ..Verified::default() };
+    let mut seen = Verified { key: key.id().to_owned(), ..Verified::default() };
     let sql = "SELECT seq, salt, body, signed, code, chain FROM event ORDER BY seq";
     let mut statement = db.prepare(sql)?;
     let mut rows = statement.query([])?;
@@ -2285,7 +2291,10 @@ fn keep_good(db: &Connection, proofs: &mut Vec<Proof>, is_test: bool) -> Result<
     proofs.retain(|proof| {
         let Proof::SignedNumber { token, test, .. } = proof else { return true };
         let sql = "SELECT replayed FROM token WHERE value = ?1";
-        let replayed = db.query_row(sql, [token], |row| row.get::<_, bool>(0)).optional();
+        let replayed = db
+            .prepare_cached(sql)
+            .and_then(|mut statement| statement.query_row([token], |row| row.get::<_, bool>(0)))
+            .optional();
         match replayed {
             Ok(replayed) => !replayed.unwrap_or(false) && (is_test || !test),
             Err(error) => {
@@ -2299,7 +2308,7 @@ fn keep_good(db: &Connection, proofs: &mut Vec<Proof>, is_test: bool) -> Result<
 
 fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal> {
     let sql = "SELECT began, ended, deleted, aged, removed, doubt FROM session WHERE id = ?1";
-    let found = db.query_row(sql, [id], |row| {
+    let found = db.prepare_cached(sql)?.query_row([id], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
     });
     let Some((began, ended, deleted, aged, removed, doubt)) = found.optional()? else {
@@ -2346,7 +2355,7 @@ fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal>
 /// answer is a yes. `in_doubt` it is a no instead.
 fn records(
     db: &Connection,
-    key: &PublicKey,
+    key: &Signer,
     session: &Session,
     purposes: Option<&[&str]>,
     is_test: bool,
@@ -2489,7 +2498,7 @@ impl Change<'_> {
         session: &Session,
         purposes: Option<&[&str]>,
     ) -> Result<Vec<Filed>, Error> {
-        records(&self.db, self.signer.public(), session, purposes, self.is_test, false)
+        records(&self.db, self.signer, session, purposes, self.is_test, false)
     }
 
     /// Adds an entry to the journal. `text` has no name, number, person, call or
@@ -3652,6 +3661,58 @@ mod tests {
         assert_eq!(levels.iter().map(|one| one.level().number()).max(), Some(2));
         store.db.execute("UPDATE record SET since = 1", []).expect("changed");
         assert!(store.records(&session, None).is_err());
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// The server remembers which signatures were good, and not where they stood.
+    #[test]
+    fn a_record_that_is_changed_while_the_server_runs_is_an_error() {
+        let place = std::env::temp_dir().join(format!("consent-changed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        store
+            .db
+            .execute("INSERT INTO session (id, began, changed) VALUES ('s', 1, 0)", [])
+            .expect("a call");
+        for party in 0..2 {
+            let what = Refused {
+                handle: format!("rec_{party}"),
+                purpose: "record".to_owned(),
+                recipient: None,
+            };
+            let body = Body::no(what, AnswerWord::Refused, 1000, "line".to_owned());
+            let about = About::Participant { session: "s".to_owned(), party };
+            let filing = Filing { about, since: None, origin: None, line: None, body };
+            store.change(1000, |change| change.file(filing)).expect("filed");
+        }
+        let session = store.session("s").expect("the call");
+        for _ in 0..2 {
+            assert_eq!(store.records(&session, None).expect("the records").len(), 2);
+        }
+        let signed = |seq: u64| -> String {
+            let sql = "SELECT signed FROM event WHERE seq = ?1";
+            store.db.query_row(sql, [seq], |row| row.get(0)).expect("a signature")
+        };
+        let set = |seq: u64, signed: &str| {
+            let sql = "UPDATE event SET signed = ?2 WHERE seq = ?1";
+            store.db.execute(sql, params![seq, signed]).expect("changed");
+        };
+        let (first, second) = (signed(1), signed(2));
+        let cut = &first[..first.len() - 1];
+        // That of the other record is good too, and was seen.
+        for wrong in [second.as_str(), cut, "x"] {
+            set(1, wrong);
+            assert!(store.records(&session, None).is_err());
+            let doubtful = records(&store.db, &store.signer, &session, None, false, true);
+            let doubtful = doubtful.expect("the records");
+            assert_eq!(doubtful[0].body.by, "unknown");
+        }
+        set(1, &first);
+        assert_eq!(store.records(&session, None).expect("the records").len(), 2);
+        drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
     }
 
