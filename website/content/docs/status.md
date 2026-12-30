@@ -14,9 +14,9 @@ nobody outside the project has used it, and no independent audit has been made.
 
 | Crate | On crates.io |
 |---|---|
-| consent-server | [0.3.3](https://crates.io/crates/consent-server/0.3.3) |
-| consent-client | [0.3.1](https://crates.io/crates/consent-client/0.3.1) |
-| consent | [0.3.2](https://crates.io/crates/consent/0.3.2) |
+| consent-server | [0.4.0](https://crates.io/crates/consent-server/0.4.0) |
+| consent-client | [0.4.0](https://crates.io/crates/consent-client/0.4.0) |
+| consent | [0.4.0](https://crates.io/crates/consent/0.4.0) |
 
 ```bash
 cargo install --locked consent-server consent-client
@@ -29,8 +29,9 @@ by a workflow of the repository, and
 **Install the [latest release](https://github.com/NormB/consent-server/releases/latest). It contains the current
 security fixes.** Use the versions of all three crates that the table names.
 
-A database of 0.1 or 0.2 gets the new format at the first start of 0.3, and the deletions that were asked for
-earlier begin then. Back up the data and the stop log before.
+A database of an earlier version gets the new format at the first start of 0.4, and 0.3 cannot open it any more.
+Stop the server, and back up the data and the whole directory of the stop log before. If the server is closed, open it
+with 0.3 first.
 
 ## Built
 
