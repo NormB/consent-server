@@ -76,7 +76,8 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.65 var(-
 h1, h2, h3, h4 { line-height: 1.25; letter-spacing: -0.015em; }
 a { color: var(--accent); text-underline-offset: 0.18em; }
 a:hover { color: var(--accent-hover); }
-code, pre { font-family: var(--mono); font-size: 0.875em; }
+// No ligatures: `->` or `--` has to look as it is typed.
+code, pre { font-family: var(--mono); font-size: 0.875em; font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
 code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 5px; border: 1px solid var(--line); }
 // A long name or token in running text wraps rather than widening the page
 // (WCAG 1.4.10 reflow at 320 px); code blocks and tables scroll instead.
@@ -161,9 +162,6 @@ pre:focus-visible, table:focus-visible { outline-offset: 0; }
 .hero .lead { max-width: 42rem; margin: 0 auto; font-size: clamp(1.05rem, 2.2vw, 1.25rem); line-height: 1.55; }
 .hero .notice { max-width: 42rem; margin: 0.9rem auto 0; font-size: 0.92rem; color: var(--muted); }
 .cta { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.75rem; margin: 2rem 0 0; }
-// The state of the project, under the buttons.
-.state-line { max-width: 34rem; margin: 1.75rem auto 0; padding: 0.8rem 1.1rem; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--raised); box-shadow: var(--shadow); }
-.state-line strong { display: block; }
 .badges { list-style: none; padding: 0; margin: 1.5rem 0 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
 .badges a { display: inline-flex; align-items: center; min-height: 2rem; padding: 0.25rem 0.85rem; border: 1px solid var(--line); border-radius: 999px; background: var(--raised); color: var(--fg); text-decoration: none; font-size: 0.86rem; font-weight: 500; }
 .badges a::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--accent); margin-right: 0.5rem; }
@@ -180,12 +178,8 @@ pre:focus-visible, table:focus-visible { outline-offset: 0; }
 .feature-grid { list-style: none; padding: 0; margin: 1.5rem 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
 .feature { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 1.35rem; transition: border-color 0.15s; }
 .feature:hover { border-color: var(--accent); }
-.feature h3 { font-size: 1.06rem; margin: 0.85rem 0 0.4rem; }
-.feature p { margin: 0 0 0.9rem; color: var(--muted); font-size: 0.95rem; flex: 1; }
-.feature > a { font-weight: 600; text-decoration: none; }
-.feature > a::after { content: " \2192"; }
-.feature > a:hover { text-decoration: underline; }
-.feature-icon { display: inline-flex; align-items: center; justify-content: center; width: 2.6rem; height: 2.6rem; border-radius: 10px; background: var(--wash); color: var(--accent); }
+.feature h3 { font-size: 1.06rem; margin: 0 0 0.4rem; }
+.feature p { margin: 0; color: var(--muted); font-size: 0.95rem; }
 // Get started: three numbered steps, each a card that links its page.
 .path { list-style: none; padding: 0; margin: 1.5rem 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; counter-reset: path; }
 .path > li { counter-increment: path; display: flex; flex-direction: column; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 1.25rem; }
@@ -201,6 +195,7 @@ pre:focus-visible, table:focus-visible { outline-offset: 0; }
 .panels { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; margin-top: 1.5rem; }
 .panel { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 1.4rem 1.5rem; }
 .panel > h3 { font-size: 1.15rem; margin: 0 0 0.8rem; }
+.panel > p:first-child { margin-top: 0; }
 .panel > p, .panel li { font-size: 0.96rem; }
 .panel ul { margin: 0; padding-left: 1.2rem; }
 .panel li { margin: 0 0 0.6rem; }
@@ -215,31 +210,25 @@ pre:focus-visible, table:focus-visible { outline-offset: 0; }
 .drawing .server { fill: var(--accent); stroke: var(--accent); }
 .drawing path { fill: none; stroke: var(--edge); stroke-width: 1.8; }
 .drawing .yes { stroke: var(--accent); stroke-width: 2.6; }
-// The state of each crate. The circle fills from planned to released; the words
-// beside it say the same.
-.feature .tag { display: flex; flex: none; align-items: center; gap: 0.5rem; margin: 0 0 0.6rem; color: var(--fg); font-weight: 600; }
-.tag::before { content: ""; flex: none; width: 0.85rem; height: 0.85rem; border: 2px solid var(--accent); border-radius: 50%; }
-.building .tag::before { background: conic-gradient(var(--accent) 25%, transparent 0); }
-.released .tag::before { background: var(--accent); }
 // The status of a standard or draft. The words say it; the look only adds to it.
 .status { display: inline-block; padding: 0.1rem 0.6rem; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); color: var(--fg); font-size: 0.82rem; font-weight: 700; white-space: nowrap; }
 .status-expired { background: var(--warn-label); border-color: var(--warn-label); color: var(--warn-bg); letter-spacing: 0.06em; }
 .status-rfc, .status-standard { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-.sources { list-style: none; margin: 1.5rem 0; padding: 0; }
-.sources li { padding: 0.55rem 0; border-bottom: 1px solid var(--line); }
-.source-name { display: block; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
-// The closing call to action.
-.closing { text-align: center; padding: 2.5rem 1.5rem; background: radial-gradient(ellipse 80% 90% at 50% 100%, var(--wash) 0%, transparent 70%), var(--panel); border: 1px solid var(--line); border-radius: 16px; }
-.closing > h2 { margin: 0 0 0.5rem; }
-.closing > p { margin: 0 auto; max-width: 38rem; color: var(--muted); }
 
-// The copy button js/copy.js adds to each code block.
-.code-wrap { position: relative; }
-// Room for the button at the end of the first line.
-.code-wrap > pre { padding-right: 4.75rem; }
-.copy { position: absolute; top: 0.45rem; right: 0.45rem; min-width: 3.6rem; min-height: 1.9rem; padding: 0.15rem 0.6rem; font: 500 0.78rem var(--sans); color: var(--fg); background: var(--raised); border: 1px solid var(--edge); border-radius: 6px; cursor: pointer; opacity: 0.85; }
-.copy:hover, .copy:focus-visible { opacity: 1; border-color: var(--accent); }
-.code-wrap:hover .copy { opacity: 1; }
+// A code block in its frame. The bar above it says whether it is a command or what
+// the command prints, and has the button of js/copy.js, so nothing lies over the code.
+.code { margin: 1rem 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.code > pre { margin: 0; border: 0; border-radius: 0; }
+.code-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 2.25rem; padding: 0.15rem 0.45rem 0.15rem 1rem; background: var(--frame-bar); color: var(--fg); font-size: 0.8rem; font-weight: 600; }
+// What a command prints belongs to it, scrolls nowhere and is no command.
+.code-run + .code-output { margin-top: -0.5rem; }
+.code-output { border-style: dashed; border-color: var(--edge); }
+.code-output .code-bar { min-height: 1.75rem; background: none; color: var(--muted); }
+.code-output > pre { padding-top: 0.2rem; background: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+.copy { min-width: 3.9rem; min-height: 1.9rem; padding: 0.15rem 0.6rem; font: 500 0.78rem var(--sans); color: var(--fg); background: var(--raised); border: 1px solid var(--edge); border-radius: 6px; cursor: pointer; }
+.copy:hover, .copy:focus-visible { border-color: var(--accent); }
+// The frame cuts what is drawn outside of it.
+.code > pre:focus-visible, .copy:focus-visible { outline-offset: -3px; }
 
 // The documentation: the sidebar, the page, and on a wide screen the
 // headings of the page beside it.
@@ -317,15 +306,10 @@ pre:focus-visible, table:focus-visible { outline-offset: 0; }
   .hero-mark { width: 56px; height: 56px; border-radius: 12px; margin-bottom: 1rem; }
   .eyebrow { font-size: 0.8rem; }
   .home-section { margin-top: 3.5rem; }
-  // Columns stay wide enough to read; the table scrolls.
-  th, td { min-width: 9rem; }
-  // The two tables of the front page: each row is a card, so that no answer is
-  // out of sight at the side.
-  .stack, .stack tbody, .stack tr, .stack td { display: block; }
-  .stack thead { display: none; }
-  .stack tr { padding: 0.8rem 0; border-bottom: 1px solid var(--line); }
-  .stack td { padding: 0.15rem 0; border: 0; }
-  .stack td[data-label]::before { content: attr(data-label); display: block; margin-top: 0.4rem; color: var(--muted); font-size: 0.82rem; font-weight: 600; }
+  // Columns stay wide enough to read, and three of them fit a phone. If they do
+  // not, the table scrolls.
+  th, td { min-width: 7rem; padding: 0.5rem; }
+  td:first-child code { white-space: normal; overflow-wrap: break-word; }
   .pager { grid-template-columns: minmax(0, 1fr); }
   .pager-next { grid-column: 1; }
 }

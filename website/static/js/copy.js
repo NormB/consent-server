@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // SPDX-FileCopyrightText: The consent-server contributors
-// A Copy button on each code block of the pages, so a command can be pasted
-// without selecting it by hand. Each block is wrapped in a box the button
-// sits in, at its top right. Without JavaScript, or without the
+// A Copy button in the bar above each command and example of the documentation, so it can be pasted
+// without selecting it by hand. What a command prints has none. Without JavaScript, or without the
 // clipboard (a page served over plain HTTP from another host), there is no
 // button. The button says "Copied" for two seconds once the text is on the
 // clipboard; it is a button, so a screen reader reads the new text.
@@ -12,16 +11,9 @@
     if (!navigator.clipboard || !window.isSecureContext) {
       return;
     }
-    var blocks = document.querySelectorAll("pre > code");
-    Array.prototype.forEach.call(blocks, function (code) {
-      var pre = code.parentElement;
-      if (pre.parentElement.classList.contains("code-wrap")) {
-        return;
-      }
-      var wrap = document.createElement("div");
-      wrap.className = "code-wrap";
-      pre.parentElement.insertBefore(wrap, pre);
-      wrap.appendChild(pre);
+    var bars = document.querySelectorAll(".doc-body .code:not(.code-output) > .code-bar");
+    Array.prototype.forEach.call(bars, function (bar) {
+      var code = bar.parentElement.querySelector("code");
       var button = document.createElement("button");
       button.type = "button";
       button.className = "copy";
@@ -38,7 +30,7 @@
           button.textContent = "Failed";
         });
       });
-      wrap.appendChild(button);
+      bar.appendChild(button);
     });
   }
   if (document.readyState === "loading") {

@@ -38,7 +38,7 @@ STEPS = {
     ("codeql.yml", "analyze / github/codeql-action/analyze"): ("0918508d", "only GitHub: CodeQL is not installed here"),
     ("docs.yml", "commands / actions/checkout"): ("aaccb973", SETUP),
     ("docs.yml", "commands / Build"): ("51e493b5", "commands of the docs"),
-    ("docs.yml", "commands / Run them"): ("31c96216", "commands of the docs"),
+    ("docs.yml", "commands / Run them"): ("6e202230", "commands of the docs"),
     ("fuzz.yml", "fuzz / Build the targets"): ("8d6a58db", "fuzz"),
     ("fuzz.yml", "fuzz / Run the targets"): ("33c3f405", "fuzz"),
     ("osv-scanner.yml", "scan / actions/checkout"): ("aaccb973", SETUP),

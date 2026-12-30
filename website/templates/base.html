@@ -44,9 +44,9 @@
          behind it, as it does the documentation's sidebar. #}
       <button type="button" class="top-nav-toggle" id="top-nav-toggle" aria-expanded="false" aria-controls="top-nav" hidden>Menu</button>
       <nav class="top-nav" id="top-nav" aria-label="Site">
-        <a href="{{ get_url(path=config.extra.start_link) }}">How it works</a>
+        <a href="{{ get_url(path=config.extra.start_link) }}">Get started</a>
+        <a href="{{ get_url(path='@/docs/how-it-works.md') }}">How it works</a>
         <a href="{{ get_url(path='@/docs/_index.md') }}">Docs</a>
-        <a href="{{ get_url(path='@/docs/john-and-jane.md') }}">John and Jane</a>
         <a href="{{ get_url(path='@/docs/spec.md') }}">Specification</a>
         <a href="{{ get_url(path='@/docs/standards.md') }}">Standards</a>
         <a href="{{ get_url(path='@/docs/status.md') }}">Status</a>
@@ -82,8 +82,9 @@
       <nav class="foot-group" aria-label="Project">
         <h2>Project</h2>
         <ul>
-          <li><a href="{{ get_url(path=config.extra.start_link) }}">How it works</a></li>
+          <li><a href="{{ get_url(path=config.extra.start_link) }}">Get started</a></li>
           <li><a href="{{ get_url(path='@/docs/_index.md') }}">Docs</a></li>
+          <li><a href="{{ get_url(path='@/docs/errors.md') }}">When something goes wrong</a></li>
           <li><a href="{{ get_url(path='@/docs/status.md') }}">Status</a></li>
           <li><a href="{{ get_url(path='@/docs/spec.md') }}">Specification</a></li>
           <li><a href="{{ get_url(path='@/docs/changelog.md') }}">Changelog</a></li>

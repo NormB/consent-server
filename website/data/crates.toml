@@ -1,4 +1,4 @@
-# What the front page says about each crate, in this order. To change a crate,
+# What the site says about each crate, in this order. To change a crate,
 # change its `state`, and its `version` when one is published:
 #
 #   planned     nothing exists yet

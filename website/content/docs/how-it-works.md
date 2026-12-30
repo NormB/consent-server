@@ -1,15 +1,15 @@
 +++
 title = "How it works"
 description = "One call from the first word to the last copy."
-weight = 1
+weight = 3
 
 [extra]
 group = "start"
 +++
 
-This page follows one call. The
-[README of the server](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#try-it)
-has the commands for each step. [Status](@/docs/status.md) says what is not built yet.
+This page follows one call. [Ask people](@/docs/asking.md) and [what a recorder does](@/docs/recorder.md) have the
+commands for the call itself. The [glossary](@/docs/glossary.md) explains the words, and
+[status](@/docs/status.md) says what is not built yet.
 
 ## Before the call
 
@@ -46,11 +46,12 @@ people have to agree is a setting too, `parties`: all of them unless you say `"o
 
 - The caller has a **reference**, ten digits that were spoken in the call. With it, they can stop
   the use of this conversation, and have it deleted, without saying who they are.
+  [The commands](@/docs/stop.md).
 - Somebody wants to **share** the recording with another company. This is about a person, so the
   known contact of that person is asked first. The [case of John and Jane](@/docs/john-and-jane.md)
   shows why.
 - **"That was not me."** All use stops, and the operator gets the list of programs that were told
-  yes.
+  yes. [What your staff does then](@/docs/disputes.md).
 
 ## If the server is down
 

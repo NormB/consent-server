@@ -18,6 +18,28 @@ where to read more.
 - **Website: it says that one person's consent can be enough.**
   - Effect: `parties` is named beside the first sentence, with both of its values.
   - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
+- **Website: a page plays a call on your own machine, without a telephone system.**
+  - Effect: The script `try.sh` starts a trial server, and you ask and answer. You see a no, a yes and a new no.
+  - Docs: [Get started](https://consent-server.com/docs/getting-started/)
+- **Website: a page explains the first errors and each reason of a no.**
+  - Effect: It says what happened, why, and what to do. A glossary explains the words.
+  - Docs: [When something goes wrong](https://consent-server.com/docs/errors/), [glossary](https://consent-server.com/docs/glossary/)
+- **Website: three pages say how to ask, record and connect a telephone system.**
+  - Effect: Each step has a command to try, for the text, the answer, a recorder that stops, and rtpengine.
+  - Docs: [Ask people](https://consent-server.com/docs/asking/), [recorder](https://consent-server.com/docs/recorder/), [telephone system](https://consent-server.com/docs/connect/)
+- **Website: four pages say how to stop, delete, erase and restore.**
+  - Effect: Each step has a command to try, also for "that was not me" and for a broken disk.
+  - Do: Read the two words `current` and `restored` before you need them.
+  - Docs: [Stop](https://consent-server.com/docs/stop/), [disputes](https://consent-server.com/docs/disputes/), [erase](https://consent-server.com/docs/erase/), [restore](https://consent-server.com/docs/restore/)
+- **Website: five pages say how to run a server and confirm a person.**
+  - Effect: A unit for systemd, certificates, tokens, rules, and a message to a person's own telephone, each with commands.
+  - Docs: [Service](https://consent-server.com/docs/service/), [certificates](https://consent-server.com/docs/tls/), [tokens](https://consent-server.com/docs/tokens/), [rules](https://consent-server.com/docs/rules/), [confirm](https://consent-server.com/docs/confirm/)
+- **Website: a reference of all requests, error codes, commands and options.**
+  - Effect: Each request has an example, each code says what to do, and a page has the update from 0.3 to 0.4.
+  - Docs: [Requests](https://consent-server.com/docs/requests/), [codes](https://consent-server.com/docs/codes/), [commands](https://consent-server.com/docs/commands/), [update](https://consent-server.com/docs/update/)
+- **Website: pages about a restore with two stories, and about the clock.**
+  - Effect: Each number of `409 two-stories` is explained, and what a wrong clock does to the calls of that time.
+  - Docs: [Two stories](https://consent-server.com/docs/two-stories/), [the clock](https://consent-server.com/docs/service/#clock)
 
 ## [consent-server 0.4.0] - 2026-12-30
 

@@ -15,12 +15,13 @@ rtpengine record only while there is a yes. It is new, and no independent audit 
 made.
 
 ```bash
-cargo install --locked consent-server consent-client
+cargo install --locked consent-server
+cargo install --locked consent-client
 ```
 
-installs the newest version from [crates.io](https://crates.io/crates/consent-server). It needs Rust
-1.89 or later and a C compiler. [Try it](crates/consent-server/README.md#try-it) goes through a call
-step by step.
+install the newest versions from [crates.io](https://crates.io/crates/consent-server). It needs Rust
+1.89 or later and a C compiler. [Get started](https://consent-server.com/docs/getting-started/)
+plays a call on your own machine, without a telephone system.
 
 > [!IMPORTANT]
 > **A yes from this project will not make a recording lawful.** It says that consent
