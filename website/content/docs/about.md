@@ -61,8 +61,10 @@ where you and the other people are, and the server does not guess it.
 
 | You have | Today |
 |---|---|
-| rtpengine, with Kamailio, OpenSIPS or another SIP proxy | The gate starts and stops the recording. Your proxy has to report the call and the keys: there is no ready module for that |
-| Asterisk, FreeSWITCH or another PBX | Your dial plan can send the reports, and start a recorder with `consent-client run`. There is no tried guide yet, but [a script to begin with](@/docs/connect.md) |
+| rtpengine, with Kamailio or OpenSIPS | The gate starts and stops the recording. The guides for [Kamailio](@/docs/kamailio.md) and [OpenSIPS](@/docs/opensips.md) have the configuration. They were tried with test calls, not yet with real telephones |
+| rtpengine, with another SIP proxy | The gate starts and stops the recording. Your proxy has to report the call and the keys: there is no ready module for that |
+| Asterisk | [The guide](@/docs/asterisk.md) has the dial plan. It asks both people, and Asterisk records while there is a yes. It was tried with test calls, not yet with real telephones |
+| FreeSWITCH or another PBX | Your dial plan can send the reports, and start a recorder with `consent-client run`. There is no tried guide yet, but [a script to begin with](@/docs/connect.md) |
 | A program of your own | It sends JSON over HTTPS, or uses the library for Rust |
 | sipnab, vcon-server, scitt-server | None of them asks this server yet. [With the other projects](@/docs/other-projects.md) has the plan |
 

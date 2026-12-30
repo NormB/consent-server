@@ -64,6 +64,16 @@ class Reference(unittest.TestCase):
         listed = re.findall(r"^\| \[`([A-Z]+) ([^`?]+)[^`]*`\]", self.read("website/content/docs/requests.md"), re.M)
         self.assertEqual({(method, re.sub(r"/(?:ID|LINE)(?=/|$)", "/*", path)) for method, path in listed}, requests)
 
+    def test_a_guide_shows_what_its_file_has(self):
+        for name, count in (("kamailio", 5), ("opensips", 4)):
+            whole = self.read(f"website/static/{name}.cfg")
+            blocks = re.findall(r"^```(?:ini|text)\n(.*?)^```$", self.read(f"website/content/docs/{name}.md"), re.M | re.S)
+            shown = [block for block in blocks if re.search(r"modparam|loadmodule|is_method|route\[|dlg_manage|create_dialog", block)]
+            self.assertEqual(len(shown), count, name)
+            for block in shown:
+                with self.subTest(block=block[:60]):
+                    self.assertIn(block, whole)
+
 
 class Tree(unittest.TestCase):
     """A repository with the documents and one page of its own."""

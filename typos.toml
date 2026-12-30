@@ -31,5 +31,7 @@ levle = "levle"
 iif = "iif"
 # CBOR Object Signing and Encryption, RFC 9052.
 cose = "cose"
+# A line of a dial plan of Asterisk.
+exten = "exten"
 # The file name of an in-toto attestation.
 intoto = "intoto"

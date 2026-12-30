@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 programs="$(cd "${1:-target/debug}" && pwd)"
 docs=website/content/docs
 python3 -I scripts/try_it.py "$programs" crates/consent-server/README.md crates/consent-client/README.md \
-  "$docs/getting-started.md+$docs/errors.md+$docs/asking.md+$docs/recorder.md+$docs/connect.md" \
+  "$docs/getting-started.md+$docs/errors.md+$docs/asking.md+$docs/recorder.md+$docs/connect.md+$docs/asterisk.md" \
   "$docs/getting-started.md+$docs/stop.md+$docs/disputes.md+$docs/erase.md+$docs/requests.md+$docs/restore.md+$docs/two-stories.md" \
   "$docs/getting-started.md+$docs/tokens.md+$docs/rules.md+$docs/tls.md" "$docs/getting-started.md+$docs/confirm.md" \
   "$docs/commands.md" "$docs/update.md" "$docs/by-hand.md"
