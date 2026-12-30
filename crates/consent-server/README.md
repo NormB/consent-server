@@ -492,7 +492,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/replies` | `reply` | `channel`, `from` and `text` of an answer. A NO counts for each question of the last day to somebody with this contact, whichever way the question went. For a day after a restore, a NO is one to all that is in this person's name, and `reached` is `person` |
 | `POST /v1/decisions` | `ask` | May I? `purpose`, `session`, `used_by`, and if wanted `recipient`, `detail` |
 | `POST /v1/decisions/ID/renew`, `/end` | `ask` | The same question again; the act is over |
-| `POST /v1/sessions/ID/agreed` | `record` | The intervals in which the consent that the rule needs was there, without the time in which another call had the same Call-ID, as long as both began within a day. A no ends one when it was said, if its `at` is earlier than the request. **What an answer gave you before a late no came, nobody can take back:** ask again before you hand the recording on |
+| `POST /v1/sessions/ID/agreed` | `record` | The intervals in which the consent that the rule needs was there, without the time in which another call had the same Call-ID, as long as both began within a day. A no ends one when it was said, if its `at` is earlier than the request. A yes for less does the same to the one whose place it takes. **What an answer gave you before a late no came, nobody can take back:** ask again before you hand the recording on |
 | `GET /v1/recordings?recorder=NAME` | `record` | The calls that a gate is to look after |
 | `POST /v1/withdrawals` | `stop` | `session` and `party`, or `reference` and `call_date`, and then `delete` and `client` too if wanted; `purpose` for one use only, `recipient` for one recipient. If one of these is wrong, the answer is 400 and the stop counts all the same, for everything if need be. Beside `code` and `detail` it has the members of a good answer, so `reached` says whether it was for this call only. The same holds for an objection, a dispute and a no in an answer. After 64 for single recipients or for purposes that the rules do not name, the next one is for all |
 | `POST /v1/objections` | `stop` | Ends each [legitimate interest](#call-data-without-a-yes) in the data of a call, or of all calls of a person: `session` and `party`, or `reference`, `call_date` and `client` |
@@ -549,7 +549,8 @@ and it ends a no only if it was filed later **and** said later:
 
 Otherwise the answer is 409 `said-before`, and to a code it is `not-confirmed`. Ask again: the same yes
 counts if it is said again. A yes that was seen more than 10 seconds before or after it came is `late` for each
-purpose, and is not filed. A late no counts.
+purpose, and is not filed. A late no counts. A yes for less that is refused changes nothing: the earlier yes goes
+on until you ask again. If you cannot ask, send a no.
 
 ### Two lines of one person
 
@@ -773,7 +774,8 @@ If the mark or the last checkpoint beside the stop log is of a later time than t
 backup: `current` gets 409 `older-database`. **What the server cannot prove, it takes from you. If you say
 `current` about a backup, what was taken back since then can count again.** After `restored`, do again
 each deletion and each erasure since the backup, from your own records: nothing here knows of them. The answer
-says that too.
+says that too. **If an erasure gets 404, send `PUT /v1/people/ID` with `"contacts":[]` first, and then the erasure
+again:** the stop log can still have the id of somebody whom the backup does not have on file.
 A reference that somebody got after the backup is not known here either, so it deletes nothing. A call that has
 no other one stays until `[keep]` ends its data, if `record_days` is set. An erasure of the person takes what
 names them out of it, and does not delete the call.
@@ -803,7 +805,8 @@ line. The server does not guess. The release gets 409 `two-stories`, nothing is 
    this id any more.
 4. Look at `GET /v1/holds`. The calls whose data this server has are there with the `reason` `two-stories`. They do not
    age, and nobody in them can be erased until you end that hold: `POST /v1/sessions/ID/hold/end` with `by` and
-   `"reason":"two-stories"`. The call stays in doubt.
+   `"reason":"two-stories"`. The call stays in doubt. A dispute about somebody who went off file that was closed since
+   the backup with `other-person` can be open again: close it again.
 
 Until step 3 is done, whoever names one of these persons gets 409 `ask-again` for a line, or `"ask_again":true` for a new
 call, and the call is in doubt. A STOP or a NO from a number that nobody has gets the `result` `kept`, and is done for whoever has the number next, when the
@@ -811,7 +814,8 @@ number is put on file. With `record_days` it waits for a year and these days, no
 confirmed too starts that time anew. Otherwise a STOP gets
 `not-on-file` and a NO `nothing-asked`: it holds for nobody. While the server is closed, a no from a
 line that the switchboard named for a member of staff counts for this person in all calls, also without a login. **Never give an id to a second person:** what waits for the first
-one would be said for the other. `in_doubt` in the answer of the release names the calls. If
+one would be said for the other. `in_doubt` in the answer names the calls that this release puts in doubt.
+Those that the stop log puts in doubt again are in `GET /v1/holds`, as long as they are on hold. If
 `blank` has numbers, look for these acts in an older copy of the stop log. Make a new backup after the release: with an older one
 more people can have to be asked again.
 

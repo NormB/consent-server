@@ -329,7 +329,8 @@ mod tests {
 
     /// A server with its files, and rules for two purposes.
     fn service(name: &str) -> (std::path::PathBuf, Service) {
-        let place = std::env::temp_dir().join(format!("consent-{name}-{}", std::process::id()));
+        let place =
+            std::env::temp_dir().join(format!("consent-people-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&place);
         std::fs::create_dir_all(&place).expect("a directory");
         let places = Places {

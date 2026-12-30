@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use serde_json::{Value, json};
 
 use super::common::{
-    DAY, Files, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, MINUTE, Outcome, SECOND, Server, text,
+    DAY, Files, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, MINUTE, Outcome, SECOND, Sent, Server, text,
 };
 use super::{
     ABOUT_PERSON, CLERK, Copy, JANE, Line, NEW_CALL, Random, Seen, TEXT_MESSAGE, World, acts_of,
@@ -59,13 +59,51 @@ fn has_dispute(server: &Server, call: &str, is_any: bool) -> bool {
     let sql = format!(
         "SELECT s.id FROM session s WHERE s.id = '{call}' AND EXISTS (SELECT 1 FROM dispute x
             WHERE x.closed IS NULL
-            AND ({is_any} OR x.time < max(s.began, coalesce(s.ended, 0)) + {RECORD_DAYS} * {DAY})
+            AND ({is_any} OR x.time < {RECORD_DAYS} * {DAY} + max(s.began, coalesce(s.ended, 0),
+                coalesce((SELECT max(max(e.time, coalesce(e.body ->> '$.record.time', 0),
+                        coalesce(e.body ->> '$.record.until', 0)))
+                    FROM record y JOIN event e USING (seq) WHERE y.session = s.id
+                        AND e.body ->> '$.record.by' IS NOT 'name-removed'), 0)))
             AND (x.session = s.id
                 OR x.person IN (SELECT p.person FROM party p WHERE p.session = s.id)
                 OR EXISTS (SELECT 1 FROM disputed d JOIN record r ON r.seq = d.record
                     WHERE d.dispute = x.id AND s.id IN (r.session, r.origin))))"
     );
     !names(server, &sql).is_empty()
+}
+
+/// Whether this person was not put on file again since their erasure. A release that took somebody off
+/// file does not say whom.
+fn is_erased(server: &Server, person: &str) -> bool {
+    let path = format!("/v1/people/{person}");
+    let heard = server.heard();
+    let last = |is_it: &dyn Fn(&Sent) -> bool| {
+        heard.iter().rev().find(|(sent, said)| is_it(sent) && said["status"] == 200)
+    };
+    let named = last(&|sent| sent.path == path && sent.method != "GET");
+    let body = last(&|sent| sent.path == "/v1/release")
+        .and_then(|(sent, _)| serde_json::from_str::<Value>(&sent.body).ok());
+    let took_off = body.is_some_and(|body| body["two_stories"]["off_file"].as_u64() > Some(0));
+    took_off || named.is_none_or(|(sent, _)| sent.method == "DELETE")
+}
+
+/// Whether the server took a hold of this call, or its end, after it last said that the data is gone.
+/// A release makes a hold for two stories itself, and then only its end is asked for.
+fn was_held_since(server: &Server, call: &str) -> bool {
+    let of_call = format!("/v1/sessions/{call}/");
+    let (mut references, mut was_held) = (BTreeSet::new(), false);
+    for (sent, said) in server.heard() {
+        let answer = &said["answer"];
+        if let Some(what) = sent.path.strip_prefix(&of_call) {
+            references.extend(answer["reference"].as_str().map(ToOwned::to_owned));
+            was_held |= what.starts_with("hold") && said["status"] == 200;
+        } else if answer["own_data"]["state"] == "removed" {
+            let body: Value = serde_json::from_str(&sent.body).unwrap_or_default();
+            let is_this = body["reference"].as_str().is_some_and(|one| references.contains(one));
+            was_held &= !is_this;
+        }
+    }
+    was_held
 }
 
 /// The same questions for a summary of the call: whoever agreed to that alone did not agree to the
@@ -1358,9 +1396,20 @@ impl World {
                 if kept.contains(call) {
                     self.made("deleted, and there again as long as something keeps it");
                 } else {
-                    let is_kept = past.contains(call) && has_dispute(server, call, false);
+                    let is_old = past.contains(call) && has_dispute(server, call, false);
+                    // Whoever put it on hold since then kept its data. After the end of that hold an open
+                    // dispute still does, and the server knows that it is to be deleted.
+                    let sql = "SELECT id FROM session WHERE deleted";
+                    let is_kept = is_old
+                        || (names(server, sql).contains(call)
+                            && was_held_since(server, call)
+                            && has_dispute(server, call, true));
                     assert!(is_kept, "deleted, and there again: {what}");
-                    self.made("deleted more than a year ago, and a dispute keeps it");
+                    self.made(if is_old {
+                        "deleted more than a year ago, and a dispute keeps it"
+                    } else {
+                        "deleted, held since, and a dispute keeps it"
+                    });
                 }
             }
             if !then.is_there || !before.in_copy.contains(call) {
@@ -1379,9 +1428,9 @@ impl World {
         }
         assert!(before.john > 0 || john == 0, "erased, and there again: {:#?}", self.log);
         // Whoever was erased, and is nowhere in the database, is in no act that can be opened. The
-        // copy can lack somebody who is on file.
+        // copy can lack somebody who is on file, also one who was put there again after the erasure.
         let mut erased = vec![JOHN, JANE];
-        erased.retain(|person| !self.on_file.contains(person));
+        erased.retain(|person| !self.on_file.contains(person) && is_erased(server, person));
         for person in erased {
             let database = server.files.place.join("data").join("consent.sqlite");
             let database = rusqlite::Connection::open(database).expect("the database");

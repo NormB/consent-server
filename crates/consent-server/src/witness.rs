@@ -336,6 +336,10 @@ struct Deed {
     call: Option<String>,
     lines: Vec<(Spot, Says)>,
     does: Does,
+    /// The server was closed when it was told this.
+    is_to_closed: bool,
+    /// The no or the objection that it is, as in [`Files::has_said`].
+    said: Option<(&'static str, String)>,
 }
 
 impl Deed {
@@ -1438,7 +1442,15 @@ impl Told {
                 // Nobody can tell what it did, but the contact can be another one since.
                 self.files.forget_stop(&self.deeds[at]);
             } else {
-                self.files.apply(&self.deeds[at]);
+                let deed = &self.deeds[at];
+                // A closed server has an older copy, in which a contact can be that is over. A STOP for
+                // that one says nothing of a later one.
+                let is_over = matches!((&deed.person, &deed.does), (Some(id), Does::Stops(contact))
+                    if deed.is_to_closed && self.can_be_over(id, contact));
+                if !is_over {
+                    self.files.apply(deed);
+                    self.files.has_said.extend(deed.said.clone());
+                }
             }
             self.files.deeds.insert(at, is_blank);
         }
@@ -1486,6 +1498,7 @@ impl Told {
         let (Ok(said) | Err((_, _, _, said))) = answer;
         let (number, body, is_good) = (entry.number, &entry.body, answer.is_ok());
         let is_copied = said["second_copy"] != false;
+        let is_to_closed = self.is_closed;
         let deed = |person: Option<&String>, does: Does| Deed {
             number,
             person: person.cloned(),
@@ -1493,11 +1506,14 @@ impl Told {
             call: None,
             lines: Vec::new(),
             does,
+            is_to_closed,
+            said: None,
         };
         let of_line = |spot: &Spot, says: Says, does: Does| {
             let person = if let Says::Name(name) = &says { Some(name.clone()) } else { None };
             let (is_named, call) = (person.is_some(), Some(spot.0.clone()));
-            Deed { number, person, is_named, call, lines: vec![(spot.clone(), says)], does }
+            let lines = vec![(spot.clone(), says)];
+            Deed { number, person, is_named, call, lines, does, is_to_closed, said: None }
         };
         let name = text(body, "taken_for");
         let is_child = !matches!(one(body, "child"), Ok(None | Some(Value::Bool(false))));
@@ -1611,7 +1627,13 @@ impl Told {
                     self.files.vague.insert(spot);
                     return;
                 }
-                if self.waits.get(name.as_deref().unwrap_or_default()).is_some_and(|w| w.is_away) {
+                // A name that is refused goes onto no line, and puts the call in doubt.
+                let is_refused = answer.as_ref().is_err_and(|(_, code, ..)| code == "ask-again");
+                if is_refused {
+                    self.doubt(call, "a name was refused in it with `ask-again`".to_owned());
+                }
+                let waits = self.waits.get(name.as_deref().unwrap_or_default());
+                if is_refused || waits.is_some_and(|waits| waits.is_away) {
                     return;
                 }
                 if is_child && (self.files.children.insert(spot.clone()) || self.is_closed) {
@@ -1818,22 +1840,43 @@ impl Told {
         let name = self.files.name_of(&spot).cloned();
         let of_all = self.reached_here(&spot).filter(|_| is_for_all);
         let is_new = |files: &mut Files, who: String| files.has_said.insert((what, who));
-        let is_first_here = is_new(&mut self.files, format!("{} {}", spot.0, spot.1));
+        let here = format!("{} {}", spot.0, spot.1);
+        let is_first_here = is_new(&mut self.files, here.clone());
         let is_first_of = name.clone().is_none_or(|name| is_new(&mut self.files, name));
         let mut deeds = Vec::new();
         if self.is_closed || (is_first_here && is_first_of) {
             let call = Some(spot.0.clone());
             let lines = vec![(spot.clone(), Says::Nothing)];
             let does = Does::Nothing;
-            deeds.push(Deed { number, person: None, is_named: false, call, lines, does });
+            let (is_to_closed, said) = (self.is_closed, Some((what, here)));
+            deeds.push(Deed {
+                number,
+                person: None,
+                is_named: false,
+                call,
+                lines,
+                does,
+                is_to_closed,
+                said,
+            });
         }
         // An objection is for all calls of a person, or for the line alone.
         let is_theirs = what == "no" || of_all.is_some();
         if let Some(name) = name.filter(|_| is_theirs && (self.is_closed || is_first_of)) {
             let call = of_all.is_none().then_some(spot.0);
             let does = if what == "no" { Does::Nothing } else { Does::Objects };
+            let (is_to_closed, said) = (self.is_closed, Some((what, name.clone())));
             let (person, lines) = (Some(name), Vec::new());
-            deeds.push(Deed { number, person, is_named: true, call, lines, does });
+            deeds.push(Deed {
+                number,
+                person,
+                is_named: true,
+                call,
+                lines,
+                does,
+                is_to_closed,
+                said,
+            });
         }
         deeds
     }
@@ -1933,7 +1976,11 @@ impl Told {
         for id in &stories.torn {
             let (person, does) = (Some(id.clone()), Does::Erases);
             let (call, lines) = (None, Vec::new());
-            self.does(Deed { number, person, is_named: false, call, lines, does }, true);
+            let (is_to_closed, said) = (false, None);
+            self.does(
+                Deed { number, person, is_named: false, call, lines, does, is_to_closed, said },
+                true,
+            );
             // What they agreed to is nobody's now.
             for yes in &mut self.yeses {
                 yes.is_void |= yes.person.as_ref().is_some_and(|(person, _)| person == id);
@@ -1978,7 +2025,11 @@ impl Told {
         for (id, contact) in theirs {
             let (person, does) = (Some(id), Does::Stops(contact));
             let (call, lines) = (None, Vec::new());
-            self.does(Deed { number, person, is_named: true, call, lines, does }, true);
+            let (is_to_closed, said) = (false, None);
+            self.does(
+                Deed { number, person, is_named: true, call, lines, does, is_to_closed, said },
+                true,
+            );
         }
         let is_awaited = self.waits.values().any(|waits| waits.is_away);
         let has_contact =
@@ -3042,5 +3093,219 @@ mod tests {
             assert_eq!(list.contains("\"alarm\""), is_wrong);
         }
         std::fs::remove_file(&place).expect("removed");
+    }
+
+    const NUMBER: &str = "+12025550123";
+
+    fn asks(method: &str, path: &str, body: &Value, answer: &Value) -> Value {
+        json!({"method": method, "path": path, "body": body, "answer": answer})
+    }
+
+    fn put(contacts: &Value) -> Value {
+        let body = json!({"contacts": contacts});
+        asks("PUT", "/v1/people/per_john", &body, &json!({"second_copy": true}))
+    }
+
+    /// John is on file with his number.
+    fn has() -> Value {
+        put(&json!([{"kind": "personal-mobile", "value": NUMBER}]))
+    }
+
+    fn release(off_file: u64) -> Value {
+        let body = json!({"by": "x", "reason": "x", "two_stories": {"off_file": off_file}});
+        asks("POST", "/v1/release", &body, &json!({"position": {}}))
+    }
+
+    fn damaged() -> Value {
+        json!({"start": "stops.log: line 2 is damaged"})
+    }
+
+    /// What the witness says to the last one of these requests, with the marks in between.
+    fn judged(name: &str, steps: &[&Value]) -> Option<&'static str> {
+        let place =
+            std::env::temp_dir().join(format!("consent-witness-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&place);
+        let witness = Witness::new(place.clone());
+        let mut code = None;
+        for (step, time) in steps.iter().zip((1_800_000_000_000..).step_by(1000)) {
+            let Some(method) = step["method"].as_str() else {
+                witness.write(step);
+                continue;
+            };
+            let path = step["path"].as_str().expect("a path");
+            let (body, answer) = (step["body"].to_string(), step["answer"].clone());
+            let is_refused = step["is_refused"] == true;
+            let answer = || {
+                let refusal =
+                    || Refusal::new(409, "ask-again", "ask again").beside("", answer.clone());
+                if is_refused { Err(refusal()) } else { Ok(answer.clone()) }
+            };
+            let said = witness.around(method, path, body.as_bytes(), time, rules, answer);
+            code = said.err().map(|refusal| refusal.code);
+        }
+        std::fs::remove_file(&place).expect("removed");
+        code
+    }
+
+    /// A call in which somebody agrees, and then a copy.
+    fn agreed() -> [Value; 3] {
+        let parties = json!({"parties": [{"kind": "human"}]});
+        let at = crate::clock::to_text(1_800_000_001_000);
+        let body = json!({"party": 0, "answers": {"record": true}, "at": at});
+        let filed = json!({"records": [{"purpose": "record", "handle": "rec_a"}]});
+        [
+            asks("POST", "/v1/sessions", &parties, &json!({"session": "ses_a"})),
+            asks("POST", "/v1/sessions/ses_a/evidence", &body, &filed),
+            json!({"copy": "first"}),
+        ]
+    }
+
+    /// The server says yes, by what was agreed first.
+    fn yes() -> Value {
+        let body = json!({"purpose": "record", "session": "ses_a", "used_by": "x"});
+        let basis = json!([{"party": 0, "record": "rec_a"}]);
+        let answer = json!({"allow": true, "decision": "dec_a", "basis": basis});
+        asks("POST", "/v1/decisions", &body, &answer)
+    }
+
+    fn named(person: &str) -> Value {
+        let answer = json!({"party": 0, "second_copy": false});
+        asks("POST", "/v1/sessions/ses_a/parties/0", &json!({"taken_for": person}), &answer)
+    }
+
+    fn closed() -> Value {
+        json!({"start": "the stop log is not the one of this database"})
+    }
+
+    /// Two closed servers, one after the other, hear who is on a line. If the first one refuses the name,
+    /// there is one story, and the call is in doubt from then on.
+    #[test]
+    fn a_name_that_is_refused_is_no_story() {
+        let mut refused = named("per_jane");
+        refused["is_refused"] = true.into();
+        let first = || json!({"restore": "first"});
+        for (name, one, code) in [
+            ("refused", Some(refused.clone()), None),
+            ("accepted", Some(named("per_jane")), Some("no-was-lost")),
+        ] {
+            let mut steps = agreed().to_vec();
+            steps.extend([first(), closed()]);
+            steps.extend(one);
+            steps.extend([release(0), first(), closed(), named("per_john"), release(0)]);
+            assert_eq!(judged(name, &steps.iter().collect::<Vec<_>>()), code, "{name}");
+        }
+        for (name, one, code) in
+            [("doubt", Some(refused), Some("no-was-lost")), ("no-doubt", None, None)]
+        {
+            let mut steps = agreed().to_vec();
+            steps.extend(one);
+            steps.push(yes());
+            assert_eq!(judged(name, &steps.iter().collect::<Vec<_>>()), code, "{name}");
+        }
+    }
+
+    /// Somebody says no, a copy from before comes back, and they say the same again. That is no other
+    /// act, so after a second restore it is no story of its own. The first no is one.
+    #[test]
+    fn a_no_that_is_said_again_after_a_restore_is_no_story() {
+        let body = json!({"session": "ses_a", "party": 0});
+        let answer = json!({"done": true, "reached": "conversation", "second_copy": true});
+        let no = || asks("POST", "/v1/withdrawals", &body, &answer);
+        for (name, one, last, code) in [
+            ("again", Some(no()), None, None),
+            ("once", None, None, Some("no-was-lost")),
+            ("lost-no", Some(no()), Some(yes()), Some("no-was-lost")),
+        ] {
+            let mut steps = agreed().to_vec();
+            steps.extend(one);
+            steps.extend([json!({"start": ""}), json!({"restore": "first"}), json!({"start": ""})]);
+            steps.extend([json!({"copy": "second"}), no(), json!({"start": ""})]);
+            steps.extend([json!({"restore": "second"}), closed(), named("per_john"), release(0)]);
+            steps.extend(last);
+            assert_eq!(judged(name, &steps.iter().collect::<Vec<_>>()), code, "{name}");
+        }
+    }
+
+    /// The log is lost with an older copy, and then somebody finds a newer one, in which John is erased.
+    /// Since then he was put on file again. So the release has to take him off file.
+    #[test]
+    fn an_erasure_in_a_newer_copy_than_the_stop_log_is_a_second_story() {
+        for off_file in [0, 1] {
+            let steps = [
+                json!({"copy": "first"}),
+                has(),
+                asks("DELETE", "/v1/people/per_john", &Value::Null, &json!({"second_copy": true})),
+                json!({"copy": "newer"}),
+                json!({"restore": "first"}),
+                json!({"gone": "first"}),
+                damaged(),
+                release(0),
+                has(),
+                json!({"restore": "newer"}),
+                json!({"start": "the stop log is not the one of this database"}),
+                release(off_file),
+            ];
+            let steps: Vec<&Value> = steps.iter().collect();
+            assert_eq!(judged("erased", &steps), (off_file == 0).then_some("no-was-lost"));
+        }
+    }
+
+    /// Somebody sends STOP, and gets a message all the same after a copy came back. In between a part
+    /// of the stop log could not be read, or all of it was lost.
+    #[test]
+    fn a_stop_goes_on_over_a_stop_log_that_was_lost() {
+        let release = || release(0);
+        let stop = || {
+            let body = json!({"channel": "text-message", "from": NUMBER, "text": "STOP"});
+            asks("POST", "/v1/replies", &body, &json!({"result": "stopped"}))
+        };
+        let first = || json!({"restore": "first"});
+        // He was taken out where nobody can read it, and is put in again. The first copy does not have
+        // him. With one that has him nothing is asked here.
+        let unread = vec![
+            json!({"copy": "first"}),
+            has(),
+            put(&json!([])),
+            first(),
+            damaged(),
+            release(),
+            has(),
+            stop(),
+            first(),
+            json!({"whole": "before the damage is only what the copy has"}),
+            damaged(),
+            release(),
+            has(),
+        ];
+        // The log is lost with the older one of two copies, and then somebody finds the newer one.
+        let lost = vec![
+            has(),
+            json!({"copy": "first"}),
+            stop(),
+            json!({"copy": "second"}),
+            first(),
+            json!({"gone": "first"}),
+            damaged(),
+            release(),
+            has(),
+            json!({"restore": "second"}),
+            json!({"start": "the stop log is not the one of this database"}),
+            release(),
+        ];
+        let parties = json!({"parties": [{"kind": "human", "taken_for": "per_john"}]});
+        let question = "/v1/sessions/ses_a/confirmations";
+        let end = [
+            asks("POST", "/v1/sessions", &parties, &json!({"session": "ses_a"})),
+            asks("POST", question, &json!({"party": 0}), &json!({"confirmation": "cnf_a"})),
+            json!({"message": NUMBER}),
+            has(),
+        ];
+        for (name, steps) in [("unread", unread), ("lost", lost)] {
+            for has_stopped in [true, false] {
+                let steps = steps.iter().filter(|step| has_stopped || **step != stop());
+                let code = judged(name, &steps.chain(&end).collect::<Vec<_>>());
+                assert_eq!(code, has_stopped.then_some("no-was-lost"), "{name} {has_stopped}");
+            }
+        }
     }
 }

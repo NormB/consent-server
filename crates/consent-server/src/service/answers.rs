@@ -411,7 +411,7 @@ impl Service {
         times.extend(session.parties.iter().filter_map(|party| party.left));
         times.extend(session.parties.iter().filter_map(|party| party.left_said));
         for one in &records {
-            times.push(one.counts_from());
+            times.extend([one.takes_from(), one.counts_from()]);
             times.extend(one.body.until);
         }
         times.retain(|time| (session.began..=now).contains(time));
@@ -427,12 +427,25 @@ impl Service {
         });
         let mut intervals: Vec<(u64, Option<u64>)> = Vec::new();
         for time in times {
-            let counted: Vec<Filed> =
-                records.iter().filter(|one| one.counts_from() <= time).cloned().collect();
+            // While the clocks differ on whether a yes was said already, it has to be a yes with it
+            // and without: it can be for less than the one whose place it takes.
+            let is_between = |one: &Filed| one.takes_from() <= time && time < one.counts_from();
+            let all = |from: fn(&Filed) -> u64| -> Vec<Filed> {
+                records.iter().filter(|one| from(one) <= time).cloned().collect()
+            };
+            let more = records.iter().any(is_between).then(|| {
+                let mut with = all(Filed::takes_from);
+                for one in &mut with {
+                    one.body.time = one.body.time.min(time);
+                }
+                with
+            });
             let mut is_agreed = true;
-            for session in std::iter::once(&session).chain(&earlier) {
-                let answer = judge(&settings.rules, session, &counted, &about, time, true)?;
-                is_agreed &= answer.is_yes();
+            for counted in std::iter::once(all(Filed::counts_from)).chain(more) {
+                for session in std::iter::once(&session).chain(&earlier) {
+                    let answer = judge(&settings.rules, session, &counted, &about, time, true)?;
+                    is_agreed &= answer.is_yes();
+                }
             }
             match intervals.last_mut() {
                 Some((_, last @ None)) if !is_agreed => *last = Some(time),

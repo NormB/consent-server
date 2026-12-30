@@ -381,6 +381,82 @@ fn say(server: &Server, call: &str, more: &Value) -> Outcome {
     send(server, call, &yes)
 }
 
+/// The switchboard's clock can be ahead or behind. What the second yes has too goes on.
+#[test]
+fn a_yes_for_less_ends_the_one_for_more_in_the_intervals_at_once() {
+    let ends = |server: &Server, call: &str, detail: &str| -> Vec<Option<i128>> {
+        let path = format!("/v1/sessions/{call}/agreed");
+        let body = json!({"purpose": "record", "detail": detail});
+        let agreed = server.post("recorder", &path, &body).expect("told");
+        let format = &time::format_description::well_known::Rfc3339;
+        let ms = |one: &str| {
+            let time = time::OffsetDateTime::parse(one, format).expect("a time");
+            time.unix_timestamp_nanos() / 1_000_000
+        };
+        let all = agreed["intervals"].as_array().expect("some").iter();
+        all.map(|one| one["until"].as_str().map(ms)).collect()
+    };
+    let (this, all) = (json!({"days": 60}), json!({"days": 60, "scope": "all"}));
+    let (part, part_of_all) =
+        (json!({"detail": "summary"}), json!({"detail": "summary", "scope": "all"}));
+    let (day, day_of_all) = (json!({"days": 1}), json!({"days": 1, "scope": "all"}));
+    let mut wrong = Vec::new();
+    for (what, more, less) in [
+        ("summary", &this, &part),
+        ("summary-of-all", &all, &part_of_all),
+        ("days", &this, &day),
+        ("days-of-all", &all, &day_of_all),
+    ] {
+        for (clock, is_ahead) in [("ahead", true), ("behind", false)] {
+            let name = format!("less-{what}-{clock}");
+            let server = Server::start(&name);
+            server.john_is_known();
+            let call = johns(&server);
+            say(&server, &call, more).expect("filed");
+            server.advance(MINUTE);
+            let ms = 9 * u64::try_from(SECOND).expect("a number");
+            let at = if is_ahead { server.now() + ms } else { server.now() - ms };
+            let mut less = less.clone();
+            less["at"] = common::text(at).into();
+            say(&server, &call, &less).expect("filed");
+            let came = server.now();
+            let is_short = what.starts_with("summary");
+            if server.is_yes(&call, "record") == is_short {
+                wrong.push(format!("{name}: a decision"));
+            }
+            for wait in [0, 20 * SECOND, 2 * DAY] {
+                server.advance(wait);
+                let day = u64::try_from(DAY).expect("a number");
+                let limit = i128::from(if is_short { came.min(at) } else { came + day });
+                let is_over = |one: &Option<i128>| one.is_some_and(|one| one <= limit);
+                let whole = ends(&server, &call, "full");
+                if whole.len() != 1 || (is_short || wait > DAY) && !whole.iter().all(is_over) {
+                    wrong.push(format!("{name}, {wait}: {whole:?}, and not after {limit}"));
+                }
+                let short = ends(&server, &call, "summary");
+                if short.len() != 1 || wait < DAY && short != [None] {
+                    wrong.push(format!("{name}, {wait}: a summary {short:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_yes_for_less_that_is_refused_changes_nothing() {
+    let server = server("refused-less");
+    let call = server.call(None, JANES_NUMBER);
+    say(&server, &call, &json!({})).expect("filed");
+    server.advance(MINUTE);
+    let late = common::text(server.now() - 11 * u64::try_from(SECOND).expect("a number"));
+    let less = say(&server, &call, &json!({"detail": "summary", "at": late})).expect_err("late");
+    assert_eq!((less.0, less.1.as_str()), (409, "late"));
+    assert!(server.is_yes(&call, "record") && is_open(&server, &call));
+    say(&server, &call, &json!({"detail": "summary"})).expect("filed");
+    assert!(!server.is_yes(&call, "record") && !is_open(&server, &call));
+}
+
 fn tell(server: &Server, call: &str, what: &str) {
     server.post("switchboard", &format!("/v1/sessions/{call}/{what}"), &json!({})).expect("told");
 }
@@ -1854,6 +1930,119 @@ fn a_stop_to_a_closed_server_waits_for_whoever_has_the_number_next() {
         server.put(person, &next);
         server.put("per_next", &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
         assert_eq!(number(&server, sql), 0);
+    }
+}
+
+/// Whether this person can get a message: a question in this call, or that a contact was taken away.
+fn gets_a_message(server: &Server, person: &str, call: &str) -> bool {
+    let asked = server.confirm(call, &share()).is_ok();
+    let before = server.count_messages();
+    server.put(person, &json!([]));
+    asked || server.count_messages() > before
+}
+
+/// In the lost part his number was taken out and put in again. The STOP came after that, to a copy
+/// that has only the first one.
+#[test]
+fn a_stop_to_a_closed_server_reaches_a_number_that_was_put_in_again() {
+    let mut server = server("put-in-again");
+    let older = copy(&mut server);
+    server.put(JOHN, &json!([]));
+    server.put(JOHN, &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
+    server.advance(30 * DAY);
+    let good = close_beside(&mut server, &older);
+    assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+    release_with(&server, &good);
+    let stopped = "SELECT count(*) FROM contact WHERE ended IS NULL AND stopped";
+    assert_eq!(number(&server, stopped), 1);
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    assert!(!gets_a_message(&server, JOHN, &call));
+}
+
+/// It holds under this id, also at a number that he did not have before, and after a second release
+/// of a copy from before the STOP.
+#[test]
+fn whoever_sent_stop_and_went_off_file_gets_no_message_at_any_number() {
+    for is_twice in [false, true] {
+        let (mut server, hers) = with_john(&format!("stop-at-any-number-{is_twice}"));
+        let line = format!("/v1/sessions/{hers}/parties/0");
+        let oldest = copy(&mut server);
+        assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+        let older = copy(&mut server);
+        erase_john(&server);
+        server.put(JOHN, &json!([]));
+        let copies = [older, oldest];
+        for one in &copies[..=usize::from(is_twice)] {
+            let good = close_beside(&mut server, one);
+            server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+            std::fs::write(log(&server), &good).expect("written");
+            let (_, stories) = release_told(&server);
+            assert_eq!(stories["off_file"], 1, "{is_twice}: {stories}");
+        }
+        let numbers = json!([
+            {"kind": "personal-mobile", "value": JOHNS_NUMBER},
+            {"kind": "personal-mobile", "value": "+12025550177"},
+        ]);
+        server.put(JOHN, &numbers);
+        let stopped = "SELECT count(*) FROM contact WHERE ended IS NULL AND stopped";
+        assert_eq!(number(&server, stopped), 2, "{is_twice}");
+        server.advance(30 * DAY);
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        assert!(!gets_a_message(&server, JOHN, &call), "{is_twice}");
+    }
+}
+
+/// He stays on file, and his STOP is in the copy or in the lost part.
+#[test]
+fn a_stop_stays_when_a_release_takes_somebody_else_off_file() {
+    for is_lost in [false, true] {
+        let mut server = server(&format!("somebody-else-{is_lost}"));
+        let hers = json!([{"kind": "personal-mobile", "value": JANES_NUMBER}]);
+        server.put(JANE, &hers);
+        server.put("per_bob", &json!([{"kind": "personal-mobile", "value": "+12025550177"}]));
+        server.advance(30 * DAY);
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        let bobs = server.call(Some("per_bob"), "+12025550177");
+        let line = server.call(None, JANES_NUMBER);
+        server.confirm(&call, &share()).expect("asked");
+        let stop = |server: &Server| assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+        if !is_lost {
+            stop(&server);
+        }
+        let older = copy(&mut server);
+        if is_lost {
+            stop(&server);
+        }
+        let jane = format!("/v1/people/{JANE}");
+        server.send("customers", "DELETE", &jane, &Value::Null).expect("erased");
+        server.put(JANE, &hers);
+        let good = close_beside(&mut server, &older);
+        let line = format!("/v1/sessions/{line}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JANE})).expect("named");
+        std::fs::write(log(&server), &good).expect("written");
+        let (_, stories) = release_told(&server);
+        assert_eq!(stories["off_file"], 1, "{is_lost}: {stories}");
+        let stopped = "SELECT count(*) FROM contact WHERE ended IS NULL AND stopped";
+        assert_eq!(number(&server, stopped), 1, "{is_lost}");
+        assert!(!gets_a_message(&server, JOHN, &call), "{is_lost}");
+        // It is the STOP that does it, and not the release.
+        assert!(gets_a_message(&server, "per_bob", &bobs), "{is_lost}");
+    }
+}
+
+/// The question went out before the STOP, and its code comes after it.
+#[test]
+fn a_code_from_a_number_that_has_stopped_confirms_nothing() {
+    for has_stopped in [false, true] {
+        let server = server(&format!("code-after-stop-{has_stopped}"));
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        let code = server.confirm(&call, &share()).expect("a code");
+        let text = format!("{} {code}", server.word());
+        if has_stopped {
+            assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+        }
+        let result = if has_stopped { "not-confirmed" } else { "confirmed" };
+        assert_eq!(server.reply(JOHNS_NUMBER, &text), result);
     }
 }
 

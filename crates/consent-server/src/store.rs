@@ -481,6 +481,12 @@ impl Filed {
         heard.earliest().map_or(time, |at| time.min(at))
     }
 
+    /// From when on it can take something away: also a yes, of the one whose place it takes.
+    pub(crate) fn takes_from(&self) -> u64 {
+        let heard = self.heard.here.as_ref().filter(|_| is_yes(self.body.answer));
+        heard.map_or_else(|| self.counts_from(), |(at, _)| self.body.time.min(*at))
+    }
+
     /// Whether this yes was said later than that no. Of one from before the update nobody knows.
     fn is_said_after(&self, no: &Self) -> bool {
         self.heard.here.as_ref().is_none_or(|(at, call)| no.heard.is_before(*at, call))
