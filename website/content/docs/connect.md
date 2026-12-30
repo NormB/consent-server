@@ -14,7 +14,9 @@ what is ready today.
 
 | Part | Today |
 |---|---|
-| **The reports** of the call and the keys | You build them. There is no ready module and no tried guide for Kamailio, OpenSIPS, Asterisk or FreeSWITCH |
+| **The reports** with [Kamailio](@/docs/kamailio.md) or [OpenSIPS](@/docs/opensips.md), and rtpengine | Two guides with the whole configuration. They were tried with test calls on one machine |
+| **The reports and the recording** with [Asterisk](@/docs/asterisk.md) | A guide with the whole dial plan. It was tried in the same way |
+| **The reports** with another system | You build them. There is no ready module, and no tried guide for [FreeSWITCH](#freeswitch) |
 | **The recording with rtpengine** | [The gate](#rtpengine), a part of `consent-client`. Its tests run with a real rtpengine, built from its branch `master` |
 | **The recording with another program** | `consent-client run` starts [any command](@/docs/recorder.md) after a yes, and ends it |
 
@@ -276,6 +278,12 @@ does not run, or that its control port is another one. The gate tries again by i
 
 The [README of the client](https://github.com/NormB/consent-server/blob/main/crates/consent-client/README.md#the-gate-for-rtpengine)
 has all the details.
+
+## FreeSWITCH {#freeswitch}
+
+**We have not tried FreeSWITCH, and there is no guide for it.** Its ready packages need an account with the company behind it, and we do not have
+one. If you want to build it, you need what this page says: play a text, take a key, and start `send` for each event. Its dial plan has to start
+the recording only with [`consent-client run`](@/docs/recorder.md#let-a-program-do-it), never by itself. Then go through the list below.
 
 ## Before the first real call
 

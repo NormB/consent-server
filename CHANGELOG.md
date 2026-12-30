@@ -40,6 +40,10 @@ where to read more.
 - **Website: pages about a restore with two stories, and about the clock.**
   - Effect: Each number of `409 two-stories` is explained, and what a wrong clock does to the calls of that time.
   - Docs: [Two stories](https://consent-server.com/docs/two-stories/), [the clock](https://consent-server.com/docs/service/#clock)
+- **Website: guides for Asterisk, and for Kamailio and OpenSIPS with rtpengine.**
+  - Effect: Both people of a call hear a text and press a key, and the call is recorded after a yes.
+  - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
+  - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
 
 ## [consent-server 0.4.0] - 2026-12-30
 
