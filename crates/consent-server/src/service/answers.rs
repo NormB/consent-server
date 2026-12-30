@@ -14,8 +14,8 @@ use crate::clock::to_text;
 use crate::crypto::random_name;
 use crate::error::Refusal;
 use crate::model::{DetailWord, Unit, word};
-use crate::rules_file::RulesFile;
-use crate::store::{Change, Filed, Session, Store};
+use crate::rules_file::{RECORD, RulesFile};
+use crate::store::{Change, Filed, Session, Store, is_yes};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,10 +64,16 @@ fn judge(
     let mut question = Question::new(&purpose, &conversation);
     question.recipient = recipient.as_ref();
     question.detail = about.detail.into();
+    // A recording takes what comes. Every other use is one of what is there already.
+    question.is_from_now_on = about.purpose == RECORD;
     let records = records
         .iter()
         .map(|one| {
-            one.body.record(one.seq, &one.about, one.since, one.replaces, one.disputed, unit)
+            let (body, number) = (&one.body, one.seq);
+            let mut record =
+                body.record(number, &one.about, one.since, one.replaces, one.disputed, unit)?;
+            record.line = one.line;
+            Ok(record)
         })
         .collect::<Result<Vec<_>, Error>>()?;
     Ok(may_i(&rules.rules, &question, &records, unit.from(now)))
@@ -108,7 +114,10 @@ fn no(store: &Store, no: &No) -> Value {
 }
 
 fn yes(store: &Store, yes: &Yes, decision: &str, purpose: &str, records: &[Filed]) -> Value {
-    let filed = |basis: &Basis| records.iter().find(|one| one.seq == basis.record);
+    // A no can have the number of a yes.
+    let filed = |basis: &Basis| {
+        records.iter().find(|one| one.seq == basis.record && is_yes(one.body.answer))
+    };
     let basis = yes.basis.iter().map(|basis| {
         json!({
             "party": basis.party,
@@ -145,8 +154,13 @@ fn yes(store: &Store, yes: &Yes, decision: &str, purpose: &str, records: &[Filed
     answer
 }
 
-/// Says beside an answer for call data who is in the conversation, if that is still known.
+/// Says beside an answer that the conversation is on hold, if it is, and nothing else of the hold:
+/// why is about a person, and nobody needs it to remove nothing. Beside an answer for call data it
+/// says who is in the conversation, if that is still known.
 fn placed(store: &Store, session: &str, purpose: &str, mut answer: Value) -> Outcome {
+    if answer["reasons"][0]["code"] != "not-ready" && store.is_held(session)? {
+        answer["held"] = true.into();
+    }
     if purpose == CALL_DATA {
         match store.session(session) {
             Ok(session) if !session.removed => with_places(&mut answer, &session),
@@ -198,7 +212,7 @@ impl Change<'_> {
 /// The handles of the records that a yes rests on.
 fn handles<'a>(yes: &Yes, records: &'a [Filed]) -> Vec<&'a str> {
     let numbers = rests_on(yes);
-    let rests = |one: &&Filed| numbers.contains(&one.seq);
+    let rests = |one: &&Filed| numbers.contains(&one.seq) && is_yes(one.body.answer);
     records.iter().filter(rests).map(|one| one.body.handle.as_str()).collect()
 }
 
@@ -215,7 +229,7 @@ impl Service {
         if let Err(why) = store.ready(now) {
             return Ok(Err(plain_no(store, rules, "not-ready", &why)));
         }
-        let session = store.session(session)?;
+        let session = store.current(session, now, self.settings().rules.keep)?;
         // What may be kept all the same. It is beside a no, so nobody can take it for a yes.
         let with_basis = |mut no: Value, has_objection: bool| {
             if about.purpose == CALL_DATA {
@@ -301,7 +315,8 @@ impl Service {
         };
         if ended {
             let text = "this decision has ended: ask anew";
-            return placed(&store, &session, &purpose, plain_no(&store, rules, "ended", text));
+            let no = plain_no(&store, rules, "ended", text);
+            return placed(&store, &session, &purpose, no);
         }
         let detail = crate::model::from_word(&detail)?;
         let about = About { purpose: &purpose, recipient: recipient.as_deref(), detail };
@@ -354,48 +369,75 @@ impl Service {
             recipient: asked.recipient.as_deref(),
             detail: asked.detail.unwrap_or(DetailWord::Full),
         };
-        let store = self.store();
+        let mut store = self.store();
         let settings = self.settings();
         let now = self.clock.now();
-        let answer = |state: &str, intervals: &[Value]| {
+        let answer = |store: &Store, state: &str, intervals: &[Value]| {
             json!({
                 "session": id, "purpose": asked.purpose, "now": to_text(now), "state": state,
-                "intervals": intervals, "position": position(&store),
+                "intervals": intervals, "position": position(store),
             })
         };
         if store.ready(now).is_err() {
-            return Ok(answer("not-ready", &[]));
+            return Ok(answer(&store, "not-ready", &[]));
         }
-        let session = store.session(id)?;
+        let session = store.current(id, now, settings.rules.keep)?;
+        // A recorder removes what nobody agreed to, but nothing of a conversation on hold.
+        let is_held = store.is_held(id)?;
+        let answer = |store: &Store, state: &str, intervals: &[Value]| {
+            let mut answer = answer(store, state, intervals);
+            if is_held {
+                answer["held"] = true.into();
+            }
+            answer
+        };
         if session.deleted {
-            return Ok(answer("deleted", &[]));
+            return Ok(answer(&store, "deleted", &[]));
         }
-        let records =
-            store.records(&session, Some(&settings.rules.with_sources(&asked.purpose)))?;
+        let sources = settings.rules.with_sources(&asked.purpose);
+        let mut records = store.records(&session, Some(&sources))?;
+        if records.iter().any(|one| !is_yes(one.body.answer) && one.heard.is_wrong(now)) {
+            store.settle_for(now, &session, Some(&sources))?;
+            records = store.records(&session, Some(&sources))?;
+        }
         let is_disputed = session.parties.iter().any(|party| party.disputed)
             || records.iter().any(|one| one.disputed);
         if is_disputed {
-            return Ok(answer("disputed", &[]));
+            return Ok(answer(&store, "disputed", &[]));
         }
         // Every moment at which the answer can change.
         let mut times = vec![session.began];
         times.extend(session.parties.iter().map(|party| party.joined));
+        times.extend(session.parties.iter().filter_map(|party| party.left));
+        times.extend(session.parties.iter().filter_map(|party| party.left_said));
         for one in &records {
-            times.push(one.body.time);
+            times.push(one.counts_from());
             times.extend(one.body.until);
         }
         times.retain(|time| (session.began..=now).contains(time));
         times.sort_unstable();
         times.dedup();
+        // From when somebody left until the report of it, it has to be a yes with them and without.
+        let earlier = session.parties.iter().any(|party| party.left_said.is_some()).then(|| {
+            let mut earlier = session.clone();
+            for party in &mut earlier.parties {
+                party.left = party.left_said.or(party.left);
+            }
+            earlier
+        });
         let mut intervals: Vec<(u64, Option<u64>)> = Vec::new();
         for time in times {
             let counted: Vec<Filed> =
-                records.iter().filter(|one| one.body.time <= time).cloned().collect();
-            let answer = judge(&settings.rules, &session, &counted, &about, time, true)?;
+                records.iter().filter(|one| one.counts_from() <= time).cloned().collect();
+            let mut is_agreed = true;
+            for session in std::iter::once(&session).chain(&earlier) {
+                let answer = judge(&settings.rules, session, &counted, &about, time, true)?;
+                is_agreed &= answer.is_yes();
+            }
             match intervals.last_mut() {
-                Some((_, last @ None)) if !answer.is_yes() => *last = Some(time),
+                Some((_, last @ None)) if !is_agreed => *last = Some(time),
                 Some((_, None)) => {}
-                _ if answer.is_yes() => intervals.push((time, None)),
+                _ if is_agreed => intervals.push((time, None)),
                 _ => {}
             }
         }
@@ -405,7 +447,7 @@ impl Service {
             .into_iter()
             .map(|(from, until)| json!({"from": to_text(from), "until": until.map(to_text)}))
             .collect();
-        Ok(answer("ok", &intervals))
+        Ok(answer(&store, "ok", &intervals))
     }
 }
 

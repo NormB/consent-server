@@ -34,5 +34,12 @@ for manifest in crates/*/Cargo.toml; do
   cargo "+$oldest" check -p "$(basename "$(dirname "$manifest")")" --locked
 done
 
+# The tests start a server that also checks itself. Nobody gets that part with an installation.
+cargo build -p consent-server --bin consent-server --locked
+if grep -qa CONSENT_SERVER_TEST_WITNESS "${CARGO_TARGET_DIR:-target}/debug/consent-server"; then
+  echo "check-rust: the server without its feature \"witness\" has the witness all the same" >&2
+  exit 1
+fi
+
 cargo-deny --all-features check
 echo "check-rust: ok"

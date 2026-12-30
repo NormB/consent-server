@@ -3,17 +3,18 @@
 //! The end of what is stored: a conversation whose deletion was asked for, and all that is
 //! older than the rules say. What is on hold stays.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
-use super::{Change, RECORD, Store, see_acts};
+use super::{Change, RECORD, Session, Store, heard_of, unknown_session};
 use crate::Error;
 use crate::clock::{day, to_text};
 use crate::crypto::{base64url, mac, random, random_name};
 use crate::error::Refusal;
 use crate::model::{Act, DAY_MS, HoldWord, MAX_DAYS, from_word, word};
+use crate::place::Place;
 use crate::rules_file::Keep;
 
 /// The most conversations that one change removes, so that nobody waits long for an answer.
@@ -39,13 +40,23 @@ pub(super) const OPENED: &str = "CASE WHEN x.session IS NULL THEN coalesce((
 const LAST_END: &str = "max(coalesce(s.ended, s.began),
     coalesce((SELECT max(max(e.time, coalesce(e.body ->> '$.record.time', 0),
             coalesce(e.body ->> '$.record.until', 0)))
-        FROM record r JOIN event e USING (seq) WHERE r.session = s.id), 0),
+        FROM record r JOIN event e USING (seq) WHERE r.session = s.id
+            AND e.body ->> '$.record.by' IS NOT 'name-removed'), 0),
     coalesce((SELECT max(ends) FROM receipt WHERE session = s.id), 0))";
+/// Whether the conversation `s` is one of these. Each answer asks for it, so it reads only what is
+/// stored of this one.
+pub(super) const IS_DISPUTED: &str = "(
+    EXISTS (SELECT 1 FROM dispute WHERE closed IS NULL AND session = s.id)
+    OR EXISTS (SELECT 1 FROM record r JOIN disputed d ON d.record = r.seq
+        JOIN dispute x ON x.id = d.dispute WHERE r.session = s.id AND x.closed IS NULL)
+    OR EXISTS (SELECT 1 FROM record r JOIN disputed d ON d.record = r.seq
+        JOIN dispute x ON x.id = d.dispute WHERE r.origin = s.id AND x.closed IS NULL))";
 /// The conversations on hold, and the persons in them. An answer for all conversations of such a
 /// person can be what one on hold rests on.
-const HELD: &str = "(SELECT id FROM session WHERE hold IS NOT NULL)";
+const HELD: &str = "(SELECT id FROM session WHERE hold IS NOT NULL
+    UNION ALL SELECT id FROM session WHERE stories IS NOT NULL)";
 const HELD_PERSONS: &str = "(SELECT p.person FROM session h JOIN party p ON p.session = h.id
-    WHERE h.hold IS NOT NULL AND p.person IS NOT NULL)";
+    WHERE coalesce(h.hold, h.stories) IS NOT NULL AND p.person IS NOT NULL)";
 
 /// Why the data of a conversation is still there after somebody asked for its deletion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +65,8 @@ pub(crate) enum Kept {
     Held(HoldWord),
     /// Whoever records it has to hear of the deletion first.
     NotOver,
+    /// The server is closed, and the stop log can have what has to be done before.
+    Closed,
 }
 
 impl Kept {
@@ -62,6 +75,7 @@ impl Kept {
         match self {
             Self::Held(why) => json!({"state": "held", "why": why}),
             Self::NotOver => json!({"state": "later", "why": "not-over"}),
+            Self::Closed => json!({"state": "later", "why": "closed"}),
         }
     }
 }
@@ -78,7 +92,7 @@ pub(super) fn day_text(ms: u64) -> String {
 /// What keeps the data of a conversation at `now`, if anything does.
 fn what_keeps(db: &Connection, id: &str, now: u64) -> Result<Option<Kept>, Error> {
     let sql = format!(
-        "SELECT s.hold, s.ended IS NULL AND s.began > ?2, s.id IN {DISPUTED} FROM session s
+        "SELECT coalesce(s.hold, iif(s.stories IS NULL, NULL, 'two-stories')), s.ended IS NULL AND s.began > ?2, {IS_DISPUTED} FROM session s
         WHERE s.id = ?1"
     );
     let found: Option<(Option<String>, bool, bool)> = db
@@ -96,15 +110,22 @@ fn what_keeps(db: &Connection, id: &str, now: u64) -> Result<Option<Kept>, Error
 
 impl Store {
     pub(crate) fn what_keeps(&self, id: &str, now: u64) -> Result<Option<Kept>, Refusal> {
-        Ok(what_keeps(&self.db, id, now)?)
+        let kept = what_keeps(&self.db, id, now)?;
+        Ok(kept.or_else(|| self.closed.is_some().then_some(Kept::Closed)))
+    }
+
+    /// Whether a hold or an open dispute keeps the data of a conversation. That does not depend on
+    /// the time.
+    pub(crate) fn is_held(&self, id: &str) -> Result<bool, Refusal> {
+        Ok(matches!(what_keeps(&self.db, id, 0)?, Some(Kept::Held(_))))
     }
 
     /// Why nothing about a person can go: one of their conversations is on hold, or there is an
     /// open dispute about one or about all of them.
     pub(crate) fn hold_of(&self, person: &str) -> Result<Option<HoldWord>, Refusal> {
         let sql = format!(
-            "SELECT s.hold FROM session s JOIN party p ON p.session = s.id
-                WHERE p.person = ?1 AND s.hold IS NOT NULL
+            "SELECT coalesce(s.hold, 'two-stories') FROM session s JOIN party p ON p.session = s.id
+                WHERE p.person = ?1 AND coalesce(s.hold, s.stories) IS NOT NULL
             UNION ALL SELECT 'dispute' FROM party WHERE person = ?1 AND session IN {DISPUTED}
             UNION ALL SELECT 'dispute' FROM dispute WHERE person = ?1 AND closed IS NULL LIMIT 1"
         );
@@ -114,24 +135,22 @@ impl Store {
     }
 
     /// The acts that delete these conversations. They take the others about them out of the stop
-    /// log, which is read once for all. Two kinds stay, because a copy of the database can need
-    /// them: the end of a hold, and a dispute of a person, which also reaches what was agreed to
-    /// for other calls.
+    /// log, which is read once for all.
     pub(crate) fn deletions(&self, ids: &[String]) -> Result<Vec<Act>, Refusal> {
         let mut found: HashMap<&str, Vec<u64>> =
             ids.iter().map(|id| (id.as_str(), Vec::new())).collect();
-        see_acts(&self.db, &self.keys, |number, act| {
-            let stays = matches!(act, Act::HoldEnded { .. } | Act::Dispute { person: Some(_), .. });
-            if !stays && let Some(blanks) = act.session().and_then(|id| found.get_mut(id)) {
+        self.see_acts(|number, act| {
+            if let Some(blanks) = act.session().and_then(|id| found.get_mut(id))
+                && act.session().is_some_and(|id| act.goes_with(id))
+            {
                 blanks.push(number);
                 blanks.extend(act.blanks());
             }
             true
         })?;
-        let deletion = |id: &String| Act::Delete {
-            session: id.clone(),
-            blanks: found.remove(id.as_str()).unwrap_or_default(),
-            gone: true,
+        let deletion = |id: &String| {
+            let blanks = found.remove(id.as_str()).unwrap_or_default();
+            Act::Delete { session: id.clone(), blanks, gone: true }
         };
         Ok(ids.iter().map(deletion).collect())
     }
@@ -148,7 +167,7 @@ impl Store {
     /// [`what_keeps`] judges it.
     fn waiting(&self, now: u64) -> Result<Vec<String>, Refusal> {
         let sql = format!(
-            "SELECT s.id FROM session s WHERE s.deleted AND NOT s.removed AND s.hold IS NULL
+            "SELECT s.id FROM session s WHERE s.deleted AND NOT s.removed AND coalesce(s.hold, s.stories) IS NULL
                 AND NOT (s.ended IS NULL AND s.began > ?1) AND s.id NOT IN {DISPUTED}
             ORDER BY s.id LIMIT {MAX_AT_ONCE}"
         );
@@ -212,7 +231,7 @@ impl Store {
     /// is never one of them.
     fn old_acts(&self, cut: u64) -> Result<Vec<u64>, Refusal> {
         let (mut old, mut maybe) = (Vec::new(), Vec::new());
-        see_acts(&self.db, &self.keys, |number, act| {
+        self.see_acts(|number, act| {
             // The acts are in the order of their time, and not each of them has one.
             let time = act.time();
             if time.is_some_and(|time| time > cut) {
@@ -225,8 +244,9 @@ impl Store {
             true
         })?;
         let mut blanks = Vec::new();
+        let open = if old.is_empty() { Open::default() } else { self.open_in_log()? };
         for (number, act) in old {
-            if act.ages() && !self.is_needed(&act)? {
+            if act.ages() && !open.needs(&act) && !self.is_needed(&act)? {
                 blanks.push(number);
                 blanks.extend(act.blanks());
             }
@@ -234,38 +254,129 @@ impl Store {
         Ok(blanks)
     }
 
+    /// The holds and disputes that have no end in the stop log. This database can be a copy that does
+    /// not know the call, and the next one can have it again.
+    fn open_in_log(&self) -> Result<Open, Refusal> {
+        let mut open = Open::default();
+        self.see_acts(|_, act| {
+            match act {
+                Act::Hold { session, .. } => _ = open.holds.insert(session),
+                Act::HoldEnded { session } => _ = open.holds.remove(&session),
+                Act::InDoubt { session, held: Some(_) } => _ = open.stories.insert(session),
+                Act::StoriesEnded { session } => _ = open.stories.remove(&session),
+                Act::Dispute { id, session, .. } => _ = open.disputes.insert(id, session),
+                Act::DisputeClosed { id, .. } => _ = open.disputes.remove(&id),
+                _ => {}
+            }
+            true
+        })?;
+        Ok(open)
+    }
+
+    /// Like [`session`](Self::session), but a conversation whose last yes or no ended longer ago than
+    /// the rules say is gone, also if the sweep has not been there yet. In a copy that was put back,
+    /// acts about it can be missing that were as old.
+    pub(crate) fn current(&self, id: &str, now: u64, keep: Keep) -> Result<Session, Refusal> {
+        let session = self.session(id)?;
+        if let Some(days) = keep.record_days.filter(|_| !session.deleted) {
+            let sql = format!("SELECT EXISTS (SELECT 1 {} AND s.id = ?3)", old_calls());
+            let age = days * DAY_MS;
+            let values = params![now.saturating_sub(age), age, id];
+            if self.db.prepare_cached(&sql)?.query_row(values, |row| row.get(0))? {
+                return Err(unknown_session());
+            }
+        }
+        Ok(session)
+    }
+
     /// Whether an act is about a conversation on hold or a person in one, or opened a dispute that
-    /// is still there. A closed one goes before its act, unless a hold keeps it.
+    /// is still there, or is a no for all conversations that is. A closed dispute goes before its act,
+    /// unless a hold keeps it. What came from a number waits for whoever has to be put on file again.
     fn is_needed(&self, act: &Act) -> Result<bool, Refusal> {
+        if matches!(act, Act::FromNumber { .. }) && self.has_waiting()? {
+            return Ok(true);
+        }
         let dispute = if let Act::Dispute { id, .. } = act { Some(id) } else { None };
+        let no = if let Act::No { handle, .. } = act { Some(handle) } else { None };
         let sql = "SELECT EXISTS (SELECT 1 FROM dispute WHERE id = ?1)
-            OR EXISTS (SELECT 1 FROM session WHERE id = ?2 AND hold IS NOT NULL)
+            OR EXISTS (SELECT 1 FROM session WHERE id = ?2 AND coalesce(hold, stories) IS NOT NULL)
             OR EXISTS (SELECT 1 FROM party p JOIN session s ON s.id = p.session
-                WHERE p.person = ?3 AND s.hold IS NOT NULL)";
-        let values = params![dispute, act.session(), act.person()];
+                WHERE p.person = ?3 AND coalesce(s.hold, s.stories) IS NOT NULL)
+            OR EXISTS (SELECT 1 FROM record WHERE handle = ?4 AND session IS NULL)";
+        let values = params![dispute, act.session(), act.person(), no];
         Ok(self.db.prepare_cached(sql)?.query_row(values, |row| row.get(0))?)
     }
 }
 
+/// What the stop log says is on hold or in dispute.
+#[derive(Default)]
+struct Open {
+    holds: HashSet<String>,
+    /// The calls with two stories that nobody has looked at.
+    stories: HashSet<String>,
+    /// The call of each dispute. One about all that somebody said has none: which calls it reaches is
+    /// not in the stop log.
+    disputes: HashMap<String, Option<String>>,
+}
+
+impl Open {
+    fn needs(&self, act: &Act) -> bool {
+        let is_open = |session: &str| {
+            self.holds.contains(session)
+                || self.stories.contains(session)
+                || self.disputes.values().any(|one| one.as_ref().is_none_or(|one| one == session))
+        };
+        let is_empty = self.holds.is_empty() && self.stories.is_empty() && self.disputes.is_empty();
+        match act {
+            Act::Dispute { id, .. } if self.disputes.contains_key(id) => true,
+            _ => match act.session() {
+                Some(session) => is_open(session),
+                // It can have ended a yes that one of them rests on.
+                None => act.person().is_some() && !is_empty,
+            },
+        }
+    }
+}
+
+/// The conversations whose last yes or no ended before ?1, and that nothing keeps. After a restore a
+/// dispute about all that a person said keeps none that was older than ?2 when it was opened: that was
+/// gone then, and is only there again in the copy.
+fn old_calls() -> String {
+    format!(
+        "FROM session s WHERE coalesce(s.hold, s.stories) IS NULL AND coalesce(s.ended, s.began) < ?1
+            AND {LAST_END} < ?1
+            AND (s.id NOT IN {DISPUTED} OR NOT EXISTS (SELECT 1 FROM (
+                SELECT session AS reached, 0 AS opened FROM dispute WHERE closed IS NULL
+                UNION ALL SELECT r.session, {OPENED} FROM dispute x JOIN disputed d ON d.dispute = x.id
+                    JOIN record r ON r.seq = d.record WHERE x.closed IS NULL
+                UNION ALL SELECT r.origin, {OPENED} FROM dispute x JOIN disputed d ON d.dispute = x.id
+                    JOIN record r ON r.seq = d.record WHERE x.closed IS NULL) x
+                WHERE x.reached = s.id AND {LAST_END} >= x.opened - ?2))"
+    )
+}
+
 impl Change<'_> {
     /// Nothing of a conversation is removed from now on, or with `None` it can be again.
-    pub(super) fn hold(&mut self, id: &str, reason: Option<HoldWord>) -> Result<(), Refusal> {
+    pub(super) fn hold(&mut self, id: &str, hold: Option<(HoldWord, u64)>) -> Result<(), Refusal> {
+        let (reason, since) = hold.unzip();
         let kind = if reason.is_some() { "hold" } else { "hold-ended" };
         self.event(kind, &json!({"reason": reason}))?;
-        let sql = "UPDATE session SET hold = ?2 WHERE id = ?1";
-        self.db.execute(sql, params![id, reason.as_ref().map(word)])?;
+        let sql = "UPDATE session SET hold = ?2, held_since = ?3 WHERE id = ?1";
+        self.db.execute(sql, params![id, reason.as_ref().map(word), since])?;
         Ok(())
     }
 
-    /// Marks a conversation as deleted, and removes its data if nothing keeps it. If it was `gone`
-    /// when the act was done first, the call was over, also if an older copy does not know that.
+    /// Marks a conversation as deleted. If it was `gone` when the act was done first, its data goes
+    /// too, unless a hold keeps it: the call was over, also if an older copy does not know that, and a
+    /// dispute that is open here came later. If not, something kept it, and [`sweep`](Store::sweep) looks when that has ended.
     /// There what comes later in the stop log would find the data, and could keep it.
     pub(super) fn delete(&mut self, id: &str, gone: bool) -> Result<(), Refusal> {
         self.db.execute("UPDATE session SET deleted = 1 WHERE id = ?1", [id])?;
         self.event("delete", &json!({}))?;
         self.touch(Some(id), None)?;
-        let kept = what_keeps(&self.db, id, self.now)?;
-        if kept.is_none_or(|kept| gone && kept == Kept::NotOver) {
+        // A hold can have the reason `dispute` too, so the word does not say which of the two it is.
+        let held = "SELECT 1 FROM session WHERE id = ?1 AND coalesce(hold, stories) IS NOT NULL";
+        if gone && !self.exists(held, id)? {
             self.keep_receipts(id)?;
             self.remove_call(id)?;
             self.event("removed", &json!({}))?;
@@ -283,7 +394,7 @@ impl Change<'_> {
                 (SELECT json_group_array(f.value) FROM reference f
                     WHERE f.session = p.session AND f.party = p.place)
             FROM record r JOIN event e USING (seq) JOIN party p ON p.session = r.session
-                AND p.place = coalesce(r.party, (SELECT min(o.place) FROM party o
+                AND p.place = coalesce(r.party, r.line, (SELECT min(o.place) FROM party o
                     WHERE o.session = r.session AND o.person = r.person))
             WHERE r.session = ?1 AND NOT r.void AND e.signed IS NOT NULL ORDER BY r.seq";
         let found: Vec<Found> = {
@@ -334,6 +445,42 @@ impl Change<'_> {
             self.db.execute(sql, params![seq, id, place, salt, ends])?;
         }
         Ok(())
+    }
+
+    /// The answers for all conversations that are too old, and whether these are all of them. Those of
+    /// one person go together: without the last one an earlier one would count again, and without the
+    /// one to a source nothing would say that what is made from it has ended. If a no is among them, none
+    /// is ever too old: a later yes ends it only for a line that is surely theirs.
+    fn old_for_all(&self, cut: u64, age: u64) -> Result<(Vec<u64>, bool), Error> {
+        let sql = format!(
+            "WITH theirs AS MATERIALIZED (
+                SELECT n.seq, n.person, coalesce(f.body ->> '$.record.until', f.time + ?2) AS until,
+                    f.body ->> '$.record.answer' != 'given' AND NOT n.void AS is_no
+                FROM record n JOIN event f USING (seq) WHERE n.session IS NULL
+            ), kept AS MATERIALIZED (
+                SELECT t.person FROM theirs t WHERE t.is_no OR t.until >= ?1
+                    OR EXISTS (SELECT 1 FROM party p JOIN session s ON s.id = p.session
+                        WHERE p.person = t.person
+                            AND (s.began <= t.until OR coalesce(s.hold, s.stories) IS NOT NULL))
+                    OR EXISTS (SELECT 1 FROM disputed d JOIN dispute x ON x.id = d.dispute
+                        WHERE d.record = t.seq AND x.closed IS NULL AND t.until >= {OPENED} - ?3)
+            )
+            SELECT t.seq, t.person FROM theirs t
+                WHERE NOT EXISTS (SELECT 1 FROM kept k WHERE k.person IS t.person)
+                ORDER BY t.person"
+        );
+        let mut statement = self.db.prepare(&sql)?;
+        let mut rows = statement.query(params![cut, MAX_DAYS * DAY_MS, age])?;
+        let (mut records, mut last) = (Vec::new(), None);
+        while let Some(row) = rows.next()? {
+            let person: Option<String> = row.get(1)?;
+            if records.len() as u64 >= MAX_AT_ONCE && last.as_ref() != Some(&person) {
+                return Ok((records, false));
+            }
+            records.push(row.get(0)?);
+            last = Some(person);
+        }
+        Ok((records, true))
     }
 
     /// Removes what is stored about a conversation. What is left is its random name, the day,
@@ -398,7 +545,7 @@ impl Change<'_> {
         self.db.execute(sql, [self.now.saturating_sub(REMEMBERED_MS)])?;
         let mut numbers = 0;
         if let Some(cut) = calls {
-            let old = "hold IS NULL AND coalesce(ended, began) < ?1";
+            let old = "coalesce(hold, stories) IS NULL AND coalesce(ended, began) < ?1";
             let sql = format!("UPDATE session SET calls = NULL, aged = 1 WHERE NOT aged AND {old}");
             numbers = self.db.execute(&sql, [cut])?;
             let sql = format!(
@@ -418,30 +565,32 @@ impl Change<'_> {
         Ok((is_all, numbers + ended > 0))
     }
 
+    /// Another copy can have a yes that has not ended yet, and does not know that a no of this
+    /// conversation was said again after it. No act says that.
+    fn keep_places(&mut self, id: &str) -> Result<(), Refusal> {
+        let said: Vec<(String, u64)> = {
+            let sql = "SELECT handle, said FROM record WHERE session = ?1 AND said IS NOT NULL";
+            let mut statement = self.db.prepare_cached(sql)?;
+            let rows = statement.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for (handle, number) in said {
+            let place = Place::of(&self.db, number)?;
+            self.say_elsewhere(&handle, &place, &heard_of(&self.db, &handle)?.unwrap_or_default())?;
+        }
+        Ok(())
+    }
+
     /// Removes each conversation whose last yes or no ended before `cut`, and each answer for
-    /// all conversations of a person that did, if no conversation needs it. After a restore a
-    /// dispute about all that a person said keeps none that was older than `age` when it was
-    /// opened: that was gone then, and is only there again in the copy.
+    /// all conversations of a person that did, if no conversation needs it.
     fn age_records(&mut self, cut: u64, age: u64) -> Result<(bool, usize), Refusal> {
-        let disputes = format!(
-            "SELECT session AS reached, 0 AS opened FROM dispute WHERE closed IS NULL
-            UNION ALL SELECT r.session, {OPENED} FROM dispute x JOIN disputed d ON d.dispute = x.id
-                JOIN record r ON r.seq = d.record WHERE x.closed IS NULL
-            UNION ALL SELECT r.origin, {OPENED} FROM dispute x JOIN disputed d ON d.dispute = x.id
-                JOIN record r ON r.seq = d.record WHERE x.closed IS NULL"
-        );
-        let sql = format!(
-            "SELECT s.id FROM session s WHERE s.hold IS NULL AND coalesce(s.ended, s.began) < ?1
-                AND {LAST_END} < ?1
-                AND (s.id NOT IN {DISPUTED} OR NOT EXISTS (SELECT 1 FROM ({disputes}) x
-                    WHERE x.reached = s.id AND {LAST_END} >= x.opened - ?2))
-            ORDER BY s.began LIMIT {MAX_AT_ONCE}"
-        );
+        let sql = format!("SELECT s.id {} ORDER BY s.began LIMIT {MAX_AT_ONCE}", old_calls());
         let calls: Vec<String> = {
             let mut statement = self.db.prepare(&sql)?;
             statement.query_map([cut, age], |row| row.get(0))?.collect::<Result<_, _>>()?
         };
         for id in &calls {
+            self.keep_places(id)?;
             self.remove_call(id)?;
             for sql in [
                 "UPDATE event SET salt = NULL, body = NULL, signed = NULL,
@@ -455,23 +604,7 @@ impl Change<'_> {
                 self.db.execute(sql, [id])?;
             }
         }
-        // A no for all conversations has reached every yes from before it, and none of these
-        // lives longer than MAX_DAYS.
-        let sql = format!(
-            "SELECT r.seq FROM record r JOIN event e USING (seq)
-            WHERE r.session IS NULL AND coalesce(e.body ->> '$.record.until', e.time + ?2) < ?1
-                AND NOT EXISTS (SELECT 1 FROM party p JOIN session s ON s.id = p.session
-                    WHERE p.person = r.person AND (s.began <= e.time OR s.hold IS NOT NULL))
-                AND NOT EXISTS (SELECT 1 FROM disputed d JOIN dispute x ON x.id = d.dispute
-                    WHERE d.record = r.seq AND x.closed IS NULL
-                        AND coalesce(e.body ->> '$.record.until', e.time + ?2) >= {OPENED} - ?3)
-            LIMIT {MAX_AT_ONCE}"
-        );
-        let records: Vec<u64> = {
-            let mut statement = self.db.prepare(&sql)?;
-            let rows = statement.query_map([cut, MAX_DAYS * DAY_MS, age], |row| row.get(0))?;
-            rows.collect::<Result<_, _>>()?
-        };
+        let (records, is_all_of_them) = self.old_for_all(cut, age)?;
         for seq in &records {
             for sql in [
                 "UPDATE event SET salt = NULL, body = NULL, signed = NULL,
@@ -511,7 +644,7 @@ impl Change<'_> {
         ] {
             others += self.db.execute(&sql, [cut])?;
         }
-        let is_all = calls.len().max(records.len()) as u64 != MAX_AT_ONCE;
+        let is_all = is_all_of_them && calls.len() as u64 != MAX_AT_ONCE;
         Ok((is_all, calls.len() + records.len() + others))
     }
 }

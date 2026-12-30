@@ -5,6 +5,8 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
+use serde_json::Value;
+
 /// Why the program cannot start or go on. The text is for the operator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(String);
@@ -42,11 +44,28 @@ pub(crate) struct Refusal {
     /// A fixed name, for programs.
     pub(crate) code: &'static str,
     pub(crate) detail: String,
+    /// What a good request would have got, if a stop was filed beside the refusal.
+    pub(crate) filed: Option<Value>,
 }
 
 impl Refusal {
     pub(crate) fn new(status: u16, code: &'static str, detail: impl Into<String>) -> Self {
-        Self { status, code, detail: detail.into() }
+        Self { status, code, detail: detail.into(), filed: None }
+    }
+
+    /// The same refusal beside a stop that was filed. `filed` is the answer of a good request, so
+    /// nobody has to guess whom the stop reached.
+    pub(crate) fn beside(mut self, what: &str, filed: Value) -> Self {
+        self.detail.push_str(". ");
+        self.detail.push_str(what);
+        if filed["reached"] == "conversation" {
+            self.detail.push_str(
+                ". It reaches only this call: for all calls, say it again on the line of a call \
+                 that is still on file, or tell the operator",
+            );
+        }
+        self.filed = Some(filed);
+        self
     }
 }
 

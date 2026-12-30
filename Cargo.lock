@@ -176,11 +176,11 @@ dependencies = [
 
 [[package]]
 name = "consent"
-version = "0.3.2"
+version = "0.4.0"
 
 [[package]]
 name = "consent-client"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "clap",
  "consent-server",
@@ -197,13 +197,14 @@ dependencies = [
 
 [[package]]
 name = "consent-server"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
  "clap",
  "consent",
  "consent-client",
+ "consent-server",
  "http-body-util",
  "hyper",
  "hyper-util",

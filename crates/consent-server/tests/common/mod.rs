@@ -5,11 +5,13 @@
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
 use std::collections::BTreeMap;
-use std::fs::Permissions;
-use std::net::TcpListener;
+use std::fs::{File, OpenOptions, Permissions};
+use std::io::{Read as _, Seek as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::SeqCst};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -121,6 +123,36 @@ impl Files {
         Self { place, tokens }
     }
 
+    /// The files that an earlier version made, with tokens of this one. If they have the list of what
+    /// was said to that one, the witness goes on with it.
+    pub fn made_by(name: &str, version: &str) -> Self {
+        let made =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/made-by-".to_owned() + version);
+        let rules = std::fs::read_to_string(made.join("rules.toml")).expect("the rules");
+        let files = Self::new(name, &rules);
+        // Only the content: the modes are those of the files that are there.
+        let put = |from: &str, to: &str| {
+            let content = std::fs::read(made.join(from)).expect(from);
+            std::fs::write(files.place.join(to), content).expect(to);
+        };
+        put("data/consent.sqlite", "data/consent.sqlite");
+        put("data/store-key", "data/store-key");
+        put("data/signing-public-key", "data/signing-public-key.pem");
+        for path in ["stops.log", "position", "checkpoints.log"] {
+            put(&format!("stop-log/{path}"), &format!("stop-log/{path}"));
+        }
+        // Before 0.4 there was no such file.
+        std::fs::remove_file(files.place.join("stop-log/repeated.log")).expect("removed");
+        let key = std::fs::read_to_string(made.join("data/signing-key")).expect("the key");
+        let line = |word: &str| format!("-----{word} {} KEY-----", "PRIVATE");
+        let key = format!("{}\n{key}{}\n", line("BEGIN"), line("END"));
+        std::fs::write(files.place.join("data/signing-key.pem"), key).expect("the key");
+        if made.join("witness").exists() {
+            put("witness", "witness");
+        }
+        files
+    }
+
     pub fn places(&self) -> Places {
         Places {
             data: self.place.join("data"),
@@ -130,10 +162,33 @@ impl Files {
         }
     }
 
+    /// The server as an operator starts it, on a free port.
+    pub fn serve_with(&self, program: &str) -> Command {
+        let (places, tls) = (self.places(), certificates());
+        let mut command = Command::new(program);
+        command
+            .args(["serve", "--listen", "127.0.0.1:0", "--allow-stop-log-on-same-volume"])
+            .arg("--data")
+            .arg(places.data)
+            .arg("--stop-log")
+            .arg(places.stop_log)
+            .arg("--rules")
+            .arg(places.rules)
+            .arg("--tokens")
+            .arg(places.tokens)
+            .arg("--tls-cert")
+            .arg(tls.join("cert.pem"))
+            .arg("--tls-key")
+            .arg(tls.join("key.pem"))
+            .env("CONSENT_SERVER_TEST_WITNESS", self.place.join("witness"));
+        command
+    }
+
     /// Copies the database, as a backup does.
     pub fn back_up(&self) -> PathBuf {
         let to = directory("backup").join("data");
         copy(&self.place.join("data"), &to);
+        self.tell_witness(&json!({"copy": to}));
         to
     }
 
@@ -141,6 +196,13 @@ impl Files {
     pub fn restore(&self, backup: &Path) {
         std::fs::remove_dir_all(self.place.join("data")).expect("removed");
         copy(backup, &self.place.join("data"));
+        self.tell_witness(&json!({"restore": backup}));
+    }
+
+    /// Its list is of what was said. What a test does with the files is not in it by itself.
+    pub fn tell_witness(&self, what: &Value) {
+        let list = OpenOptions::new().create(true).append(true).open(self.place.join("witness"));
+        writeln!(list.expect("the list"), "{what}").expect("written");
     }
 }
 
@@ -176,15 +238,75 @@ pub struct Server {
     pub files: Files,
     pub url: String,
     pub phones: Phones,
-    offset: Arc<AtomicI64>,
+    time: Arc<Time>,
     /// How often it makes a checkpoint, from its next start on.
     pub checkpoints: Duration,
     /// How signed numbers are checked.
     pub stir: Option<Stir>,
     /// It listens without TLS, which is faster.
     is_plain: bool,
+    /// Its list, which a test can have removed when it ends.
+    list: File,
     clients: BTreeMap<&'static str, Client>,
     running: Option<Running>,
+    /// The next request that is no question is kept back instead of sent.
+    pub is_slow: AtomicBool,
+    pub held: Mutex<Vec<Sent>>,
+    /// How many requests there were when somebody last waited after a no.
+    waited: AtomicUsize,
+    /// How many were sent.
+    sent: AtomicUsize,
+}
+
+/// The time of a server.
+struct Time {
+    /// How far it is ahead of the time of this machine, or the time itself.
+    offset: AtomicI64,
+    /// It goes on only with each request, so that the same requests always come at the same times.
+    is_own: bool,
+}
+
+impl Time {
+    fn now(&self) -> u64 {
+        let offset = self.offset.load(SeqCst);
+        if self.is_own { u64::try_from(offset).expect("a time after 1970") } else { now(offset) }
+    }
+
+    /// The next request comes up to three milliseconds later, and some come in the same one.
+    fn next(&self, count: usize) {
+        if self.is_own {
+            self.offset.fetch_add([1, 0, 2, 1, 3][count % 5], SeqCst);
+        }
+    }
+}
+
+/// A request: how, where, and with what text.
+#[derive(Debug, Clone)]
+pub struct Sent {
+    pub method: String,
+    pub path: String,
+    pub body: String,
+}
+
+impl Sent {
+    /// Whether it can be a no.
+    pub fn may_stop(&self) -> bool {
+        match self.path.as_str() {
+            "/v1/withdrawals" | "/v1/disputes" | "/v1/replies" => true,
+            path => path.ends_with("/evidence") && self.body.contains("false"),
+        }
+    }
+
+    /// Whose token can send it.
+    pub fn role(&self) -> &'static str {
+        match self.path.trim_start_matches("/v1/").split('/').collect::<Vec<_>>()[..] {
+            ["people", ..] => "customers",
+            ["replies"] => "messages",
+            ["withdrawals" | "objections" | "disputes"] => "website",
+            ["sessions", _, "hold", ..] | ["disputes", ..] | ["release"] => "staff",
+            _ => "switchboard",
+        }
+    }
 }
 
 impl Server {
@@ -203,33 +325,50 @@ impl Server {
 
     /// A server without TLS, for a test with very many requests.
     pub fn plain(name: &str, rules: &str) -> Self {
-        Self::with(Files::new(name, rules), 0, None, true)
+        Self::with(Files::new(name, rules), Time { offset: 0.into(), is_own: false }, None, true)
+    }
+
+    /// The same on these files, whose clock is so many milliseconds ahead.
+    pub fn plain_on(files: Files, ahead: i64) -> Self {
+        Self::with(files, Time { offset: ahead.into(), is_own: false }, None, true)
+    }
+
+    /// The same with a time of its own, which begins with this one.
+    pub fn plain_at(files: Files, begin: i64) -> Self {
+        Self::with(files, Time { offset: begin.into(), is_own: true }, None, true)
     }
 
     pub fn with_stir(files: Files, ahead: i64, stir: Option<Stir>) -> Self {
-        Self::with(files, ahead, stir, false)
+        Self::with(files, Time { offset: ahead.into(), is_own: false }, stir, false)
     }
 
-    fn with(files: Files, ahead: i64, stir: Option<Stir>, is_plain: bool) -> Self {
-        let offset = Arc::new(AtomicI64::new(ahead));
+    fn with(files: Files, time: Time, stir: Option<Stir>, is_plain: bool) -> Self {
+        let list = files.place.join("witness");
+        let list = OpenOptions::new().create(true).append(true).read(true).open(list);
+        let list = list.expect("the list of the witness");
         let mut server = Self {
             files,
             url: String::new(),
             phones: Phones::default(),
-            offset,
+            time: Arc::new(time),
             checkpoints: Duration::from_secs(600),
             stir,
             is_plain,
+            list,
             clients: BTreeMap::new(),
             running: None,
+            is_slow: AtomicBool::new(false),
+            held: Mutex::default(),
+            waited: AtomicUsize::new(0),
+            sent: AtomicUsize::new(0),
         };
         server.run();
         server
     }
 
     fn clock(&self) -> Clock {
-        let offset = Arc::clone(&self.offset);
-        Clock::new(move || now(offset.load(SeqCst)))
+        let time = Arc::clone(&self.time);
+        Clock::new(move || time.now())
     }
 
     fn run(&mut self) {
@@ -237,6 +376,10 @@ impl Server {
         let service =
             Service::open(&self.files.places(), Some(phones), self.clock(), self.stir.clone());
         let service = service.expect("a service");
+        // Whether it takes noes only, and why: from then on they are in no stop log.
+        self.files.tell_witness(&json!({"start": service.closed().unwrap_or_default()}));
+        // Before each yes it reads all that was said again.
+        let service = service.with_witness(self.files.place.join("witness"));
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().expect("a port").port();
         let (options, settings, scheme) = if self.is_plain {
@@ -266,6 +409,12 @@ impl Server {
             drop(stop);
             thread.join().expect("no panic").expect("a good end");
         }
+        // To a program an alarm is an error, and that is a no. A test must not take it for one.
+        let mut said = String::new();
+        self.list.rewind().expect("the start");
+        self.list.read_to_string(&mut said).expect("the list");
+        let alarm = said.lines().find(|line| line.starts_with(r#"{"alarm""#));
+        assert!(alarm.is_none() || std::thread::panicking(), "a no was lost: {alarm:?}");
     }
 
     /// Stops the server, does something to its files, and starts it again.
@@ -276,7 +425,7 @@ impl Server {
     }
 
     pub fn advance(&self, ms: i64) {
-        self.offset.fetch_add(ms, SeqCst);
+        self.time.offset.fetch_add(ms, SeqCst);
     }
 
     /// Lets more than a week pass, in which the server was silent. If what is stored has an end,
@@ -291,8 +440,31 @@ impl Server {
         self.post("staff", "/v1/release", &body).expect("the server opens");
     }
 
+    /// Opens a server whose stop log is not good. `database` is what this one is.
+    pub fn release(&self, database: &str) -> Value {
+        let body = json!({"by": "A. Clerk", "reason": "the disk broke", "database": database});
+        self.open(&body).expect("the server opens").0
+    }
+
+    /// Staff send a release, and the numbers of the two stories if the server says some. Returns the
+    /// answer with these numbers.
+    pub fn open(&self, body: &Value) -> Result<(Value, Value), (u16, String)> {
+        let refused = match self.post("staff", "/v1/release", body) {
+            Ok(answer) => return Ok((answer, Value::Null)),
+            Err(refused) => refused,
+        };
+        if refused != (409, "two-stories".to_owned()) {
+            return Err(refused);
+        }
+        let mut body = body.clone();
+        let (_, answer) = self.post_text("staff", "/v1/release", &body.to_string());
+        body["two_stories"] = answer["two_stories"].clone();
+        let answer = self.post("staff", "/v1/release", &body)?;
+        Ok((answer, body["two_stories"].take()))
+    }
+
     pub fn now(&self) -> u64 {
-        now(self.offset.load(SeqCst))
+        self.time.now()
     }
 
     /// The time of the server, as the switchboard writes it.
@@ -300,12 +472,38 @@ impl Server {
         text(self.now())
     }
 
+    /// Whoever says yes takes their time.
+    pub fn wait_before(&self, answers: &Value) {
+        if answers.as_object().is_some_and(|all| all.values().any(|one| *one == true)) {
+            self.wait_after_stop();
+        }
+    }
+
+    /// If somebody has said no a moment ago in another call, a yes needs more than 20 seconds.
+    pub fn wait_after_stop(&self) {
+        let heard = self.heard();
+        let last = &heard[self.waited.swap(heard.len(), SeqCst).min(heard.len())..];
+        if last.iter().any(|(sent, _)| sent.may_stop()) {
+            self.advance(21 * SECOND);
+        }
+    }
+
     pub fn client(&self, role: &str) -> &Client {
         &self.clients[role]
     }
 
     pub fn send(&self, role: &str, method: &str, path: &str, body: &Value) -> Outcome {
-        self.client(role).request(method, path, body).map_err(|error| match error {
+        if method != "GET" && self.is_slow.swap(false, SeqCst) {
+            let (method, path, body) = (method.to_owned(), path.to_owned(), body.to_string());
+            self.held.lock().expect("the requests").push(Sent { method, path, body });
+            return Err((0, "held".to_owned()));
+        }
+        self.time.next(self.sent.fetch_add(1, SeqCst));
+        let sent = self.count_messages();
+        let answer = self.client(role).request(method, path, body);
+        self.tell_of_messages(sent);
+        answer.map_err(|error| match error {
+            Error::Refused { code, detail, .. } if code == "no-was-lost" => panic!("{detail}"),
             Error::Refused { status, code, .. } => (status, code),
             other => panic!("{method} {path}: {other}"),
         })
@@ -313,6 +511,50 @@ impl Server {
 
     pub fn post(&self, role: &str, path: &str, body: &Value) -> Outcome {
         self.send(role, "POST", path, body)
+    }
+
+    /// Sends a text as it is to a server without TLS: no program writes a member twice.
+    pub fn post_text(&self, role: &str, path: &str, body: &str) -> (u16, Value) {
+        self.send_text(role, "POST", path, body)
+    }
+
+    pub fn send_text(&self, role: &str, method: &str, path: &str, body: &str) -> (u16, Value) {
+        self.time.next(self.sent.fetch_add(1, SeqCst));
+        let sent = self.count_messages();
+        let address = self.url.trim_start_matches("http://");
+        let mut stream = TcpStream::connect(address).expect("a connection");
+        let (token, length) = (&self.files.tokens[role], body.len());
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\
+             Content-Type: application/json\r\nContent-Length: {length}\r\n\
+             Connection: close\r\n\r\n{body}"
+        )
+        .expect("sent");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).expect("an answer");
+        let (head, body) = answer.split_once("\r\n\r\n").expect("a head");
+        let status = head.split(' ').nth(1).and_then(|status| status.parse().ok());
+        self.tell_of_messages(sent);
+        (status.expect("a status"), serde_json::from_str(body).unwrap_or_default())
+    }
+
+    /// The requests that the server got, each with its answer.
+    pub fn heard(&self) -> Vec<(Sent, Value)> {
+        let list = std::fs::read_to_string(self.files.place.join("witness")).expect("the list");
+        let mut heard: Vec<(Sent, Value)> = Vec::new();
+        for line in list.lines() {
+            let line: Value = serde_json::from_str(line).expect("a line");
+            let word = |name: &str| line[name].as_str().unwrap_or_default().to_owned();
+            if line["method"].is_string() {
+                let sent = Sent { method: word("method"), path: word("path"), body: word("body") };
+                heard.push((sent, Value::Null));
+            } else if let Some((_, answer)) = heard.last_mut().filter(|_| !line["status"].is_null())
+            {
+                *answer = line;
+            }
+        }
+        heard
     }
 
     pub fn get(&self, role: &str, path: &str) -> Value {
@@ -347,6 +589,7 @@ impl Server {
 
     /// Somebody presses 1 or 0. Returns the answer of the server.
     pub fn press(&self, session: &str, party: usize, answers: &Value) -> Outcome {
+        self.wait_before(answers);
         self.post(
             "switchboard",
             &format!("/v1/sessions/{session}/evidence"),
@@ -391,6 +634,17 @@ impl Server {
         Ok(answer["code"].as_str().expect("a code").to_owned())
     }
 
+    /// The witness hears which numbers got a message since there were so many.
+    fn tell_of_messages(&self, sent: usize) {
+        for message in self.phones.0.lock().expect("the messages").iter().skip(sent) {
+            self.files.tell_witness(&json!({"message": message.contact}));
+        }
+    }
+
+    pub fn count_messages(&self) -> usize {
+        self.phones.0.lock().expect("the messages").len()
+    }
+
     pub fn last_message(&self) -> Message {
         self.phones.0.lock().expect("the messages").last().expect("a message").clone()
     }
@@ -411,6 +665,7 @@ impl Server {
 
     /// John gets the message and sends back its word and the code of the call.
     pub fn john_confirms(&self, session: &str, body: &Value) {
+        self.wait_after_stop();
         let code = self.confirm(session, body).expect("a code");
         let text = format!("{} {code}", self.word());
         assert_eq!(self.reply(JOHNS_NUMBER, &text), "confirmed");
@@ -454,4 +709,11 @@ pub fn text(ms: u64) -> String {
     let time = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000);
     let format = &time::format_description::well_known::Rfc3339;
     time.expect("a time").format(format).expect("a text")
+}
+
+/// The other way round.
+pub fn ms(value: &Value) -> u64 {
+    let format = &time::format_description::well_known::Rfc3339;
+    let time = time::OffsetDateTime::parse(value.as_str().expect("a text"), format);
+    u64::try_from(time.expect("a time").unix_timestamp_nanos() / 1_000_000).expect("a time")
 }

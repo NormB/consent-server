@@ -16,159 +16,243 @@ where to read more.
 - **Website: the pages describe the first version instead of a plan.**
   - Effect: [Status](https://consent-server.com/docs/status/) says how to install it, what is built and what is not.
 - **Website: it says that one person's consent can be enough.**
-  - Was: The front page said that everybody has to agree, which is the default and not the law everywhere.
   - Effect: `parties` is named beside the first sentence, with both of its values.
   - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
 
+## [consent-server 0.4.0] - 2026-12-30
+
+This release contains security fixes. Install it.
+
+### Changed
+
+- **`consent-server`: the first start of 0.4.0 changes the format of the database.**
+  - Effect: It is done whole or not at all, and allows nothing by itself. Deletions asked for before 0.3 begin.
+  - Do: Stop the server, and back up the database and the stop log's directory in one go. 0.3 reads neither after the update.
+  - Limit: The way back is the backup of both. Stops since the update are not in it, so send them again.
+  - Docs: [Before an update](crates/consent-server/README.md#before-an-update-to-04)
+- **`consent-server`: the new rules end some yeses that are on file.**
+  - Effect: A no on a program's line, or on another line in the same name, now counts against them.
+  - Do: Ask those people again.
+- **`consent-server`: a yes has to be said after each no, not only filed after it.**
+  - Effect: It gets 409 `said-before`. Against a no from elsewhere, it has to be more than 10 seconds later, from another call 20.
+  - Do: Ask again after this answer. The same yes counts if it is said again.
+  - Docs: [Which came first](crates/consent-server/README.md#which-came-first-a-yes-or-a-no)
+- **`consent-server`: a release without a good stop log asks which database this is.**
+  - Effect: The answer is 409 `which-database`. With `restored`, each yes on file ends, and contacts have to be put on file again.
+  - Do: Send `database` with `current` or `restored`.
+  - Limit: If the files prove that it is a backup, `current` gets 409 `older-database`. What they cannot prove, staff have to know.
+  - Docs: [Without a good stop log](crates/consent-server/README.md#without-a-good-stop-log)
+- **`consent-server`: a closed server removes nothing.**
+  - Effect: An erasure or a change of a person gets 503 until the release. A deletion counts at once, and is done after it.
+  - Do: Send what got 503 again after the release.
+  - Docs: [Without a good stop log](crates/consent-server/README.md#without-a-good-stop-log)
+- **`consent-server`: a release says if the database and the stop log contradict each other.**
+  - Effect: The answer is 409 `two-stories` with four numbers. After that those calls are no for good, and on hold if the server has their data.
+  - Do: Stop the server, copy the database, start it, and send the numbers back in `two_stories`. Then put everybody on file again.
+  - Limit: Whoever is taken off file by it has to be asked again.
+  - Docs: [Two stories](crates/consent-server/README.md#two-stories)
+- **`consent-server`: a call is gone as soon as its `record_days` are over.**
+  - Effect: Each question about it gets 404 from that moment. A call on hold or in an open dispute keeps its answers.
+- **`consent-server`: a no for all calls does not end by its age.**
+  - Effect: It stays until the person says yes later to that purpose, or is erased.
+  - Do: Ask people again whose no for all calls is older than that, if you know of any. What was removed does not come back.
+  - Docs: [How long it is kept](crates/consent-server/README.md#how-long-it-is-kept)
+- **`consent-server`: what a person said for all calls ends together.**
+  - Effect: All answers of a person for all calls are removed together, after the last of them has ended.
+- **`consent-server`: what is said twice stands already.**
+  - Effect: The same answer has the same records. A second leaving or dispute has `already`, and a second closing gets 409.
+  - Limit: Two different yeses with the same `at` for the same calls count only for what both allow.
+- **`consent-server`: a person's yes counts for the line on which they were asked.**
+  - Effect: The first line keeps it. The second one needs a confirmation with `"link": true`.
+  - Limit: A yes from before 0.4 does not say its line, so both lines need one.
+  - Docs: [Two lines of one person](crates/consent-server/README.md#two-lines-of-one-person)
+- **`consent-server`: a stop said again counts from then on, whoever is on the line.**
+  - Effect: The old record gets the new place, also in the stop log. On the same line nothing new is filed.
+  - Do: Copy all of the stop log's directory. Without its new file `repeated.log` every answer is no until a release.
+- **`consent-server`: a dispute about one line leaves a yes given on another.**
+  - Effect: If it was somebody else, only what was said on this line ends.
+- **`consent-server`: closing a dispute asks which line it was.**
+  - Effect: The answer is 409 `which-lines` with their places, and nothing is closed yet.
+  - Do: Send `lines` too, each with `session` and `party`.
+- **`consent-server`: a deletion says that a yes for all calls still counts.**
+  - Effect: `own_data` has `all_calls` with `still-agreed`, and says in `withdraw` how to take it back.
+- **`consent-server`: a NO to a message counts after a restore too.**
+  - Effect: For a day it opens a dispute about all in this person's name. The answer has `reached`.
+  - Do: Let staff look at it and close it.
+- **`consent-server`: a stop that no copy can read closes the server.**
+  - Effect: One that only the database cannot read comes back from the stop log. Otherwise every answer is no, and `unread_acts` counts them.
+  - Do: Restore a good copy. Without one, the release has to name in `give_up` the numbers that its 409 `unread-acts` says.
+- **`consent-server`: a stop counts, whatever else is wrong with the request.**
+  - Effect: It is still refused with 400, and stops what it named, or everything. The same holds for a dispute and an objection.
+  - Do: Send each `POST /v1/withdrawals` again that got 400 before the update. `reached` in the answer says what it stopped.
+- **`consent-server`: a NO counts for each question of the last day.**
+  - Effect: Each of them gets a dispute, for everybody with this contact, also after an earlier one was closed.
+- **`consent-server`: an agreed interval ends when the no was said.**
+  - Effect: `/agreed` and the record of a no have the `at` of the request, if that is earlier. A leaving can have `at` too.
+  - Limit: An answer from before a late no came cannot be taken back.
+  - Docs: [The interface](crates/consent-server/README.md#the-interface)
+- **`consent-server`: confirming the clock puts calls of a clock ahead in doubt.**
+  - Effect: These calls have no yes and are on hold. A yes for all calls and an open question from then end.
+  - Do: Ask again. End each hold when staff have looked. `in_doubt` in the answer of the release names the calls.
+  - Limit: A clock that was behind is not found, nor one that nobody confirmed. Treat its calls as calls without a yes.
+  - Docs: [How long it is kept](crates/consent-server/README.md#how-long-it-is-kept)
+- **`consent-server`: noes are kept when copies are restored one after the other.**
+  - Effect: Each no from between the two is later than each yes of the newer copy.
+  - Do: If you restored more than one copy with an earlier version, ask again whoever said no between them.
+  - Limit: A later yes in the newer copy ends too. Nobody can tell which of the two came first.
+
+### Added
+
+- **`consent-server`: a call can go on without somebody who has left.**
+  - Effect: `POST /v1/sessions/ID/parties/PLACE/left` says so. What is recorded from then on needs no yes of theirs.
+  - Do: Let the switchboard send it. Whoever comes back is a new party.
+  - Limit: Every other use still needs their yes. Their no stays, until a contact of theirs confirms both lines.
+  - Docs: [Somebody leaves the call](crates/consent-server/README.md#somebody-leaves-the-call)
+- **`consent-server`: a report of somebody who joined can say since when, and which line.**
+  - Effect: The time from `since` on is not agreed. With the same `leg`, a second report adds nobody.
+  - Do: Let the switchboard send `since` when it reports late.
+  - Docs: [The interface](crates/consent-server/README.md#the-interface)
+- **`consent-server`: a recorder that asks about a call on hold is told so.**
+  - Effect: Each yes, each no and the answer of `/agreed` has `held: true`, and not why.
+  - Do: Let each store keep its files while it is there, and ask again.
+  - Docs: [A deletion](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
+- **`consent-server`: `GET /v1/holds` lists open disputes and holds.**
+  - Effect: The answer has their number and the oldest 1000, with since when. Each start names the numbers.
+  - Do: Let somebody of the staff look at it each day. It needs the right `audit`.
+  - Docs: [A deletion](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
+
+## [consent-client 0.4.0] - 2026-12-30
+
+This release contains security fixes. Install it.
+
+### Changed
+
+- **`consent-client`: the gate deletes and hands on nothing of a call on hold.**
+  - Effect: The recording stays in the closed folder until the hold has ended. This needs a server from 0.4.0.
+- **`consent-client`: `run` asks again soon when one question gets no answer.**
+  - Effect: With a yes of a minute, there are three tries before the command is told to end.
+- **`consent-client`: the command of `run` ends with the program that asks for it.**
+  - Effect: It ends with it, also after a `SIGKILL`. What the command leaves behind when it ends is ended too.
+  - Limit: A command that begins a process group of its own is not reached.
+- **`consent-client`: `Error::Refused` has `filed`, for a stop beside the refusal.**
+  - Effect: It says whom the stop reached, and whether the stop log has it.
+  - Do: End a pattern of this variant with `..`.
+
+### Added
+
+- **`consent-client`: `on_hold` and `MayKeep::Held` say that a call is on hold.**
+  - Effect: A program keeps what it has of the call until a later answer is without it. It allows nothing by itself.
+  - Do: Handle `Held` in each `match` on `MayKeep`. It can have other reasons, as `Fields` has.
+- **`consent-client`: `MayKeep::NotSure` says that the server is not sure of itself.**
+  - Effect: Nothing new is allowed. What is stored stays until there is another answer.
+- **`consent-client`: `renew_within` renews a yes with a time limit of your own.**
+  - Effect: A program that got no answer has time to ask again before its yes ends.
+
+## [consent 0.4.0] - 2026-12-30
+
+This release contains security fixes. Install it.
+
+### Changed
+
+- **`consent`: a yes counts for the line on which the person was asked.**
+  - Effect: With the new field `Record::line`, that participant keeps it. A yes without it counts as before.
+  - Do: Set it for each yes of a person to one conversation.
+- **`consent`: a no counts also on the line of a program.**
+  - Effect: It is a no for the conversation, as on the line of a person.
+- **`consent`: between a yes and a no with the same number, the no wins.**
+  - Effect: A no that is said again can get the number of the last record, and needs no new one.
+
+### Added
+
+- **`consent`: a participant can have left.**
+  - Effect: Set `Party::left`, and `Question::is_from_now_on` for a recording that goes on. It then needs no yes of theirs.
+  - Limit: Their no counts until they agree on another line, if both are surely theirs.
+
 ## [consent-server 0.3.3] - 2026-12-26
 
-### Security
+This release contains security fixes. Install it.
 
-- **`consent-server`: a no stays with a line when the name on it goes.**
-  - Was: With `parties = "one"`, an erasure or a dispute closed as `other-person` could end a no of a line without a yes.
-  - Effect: Each no is filed for the line too, and an erasure leaves all that reached it, with its time.
-  - Do: With `parties = "one"`, look at calls of erased people and closed disputes. A no can have two handles in `records`.
-  - Limit: What was lost with an earlier version cannot be found again. After an erasure, `record_days` begins anew for its calls.
-- **`consent-server`: a restore keeps the name of whoever joined.**
-  - Was: The stop log lacked a name given while joining, and one not on file in the copy was dropped. Their no missed the line.
-  - Effect: The name is there after a restore, with each no and each dispute of this person.
-  - Do: Make a new backup after the update. Names given while joining before it are only in the database.
-- **`consent-server`: a stop that is said again reaches a line that is named later.**
-  - Was: It was not filed if no yes of this person was known. A line named later could then count as a yes.
-  - Effect: It is filed again if a line without a name agreed in between, or somebody agreed for all of their calls.
-  - Limit: A no repeated on a named line is not filed again for another's yes. If either line later gets the other's name, that yes counts.
-- **`consent-server`: only a release opens a server that is closed.**
-  - Was: After a deletion or an erasure, the next start could open it. Stops that only the stop log had were lost.
-  - Effect: The deletion counts at once. It is written to the stop log with the release.
-- **`consent-server`: a NO to a message counts also after the call was deleted.**
-  - Was: The answer was `nothing-asked`, and a yes for all calls from that call stayed.
-  - Effect: For a day it opens a dispute about all that is in this name.
-  - Do: Close it with `other-person` and without `calls`. Then such a yes never counts again.
-- **`consent-server`: closing a dispute holds after a restore, and a wrong call is refused.**
-  - Was: A closing about a line of staff could be lost. With a mistyped call, the disputed yes counted again.
-  - Effect: The closing says whom it was about. A call without this person gives 404, and the dispute stays open.
-- **`consent-server`: a no and a name count whatever else is wrong.**
-  - Was: A wrong `by`, `scope`, answer or unknown member dropped each no beside it. A wrong `kind` or `staff_login` dropped the name.
-  - Effect: The error still comes, and the no and the name are in force.
-- **`consent-server`: an objection is filed for the line too.**
-  - Was: If the line turned out to be somebody else, the objection of whoever spoke there ended.
-  - Effect: It stays with the line. Whoever overrules the first one overrules both, as long as the line has the name.
-  - Limit: An objection from before the update has none for its line.
-- **`consent-server`: time after the end of a session is looked at too.**
-  - Was: A call with the same Call-ID that began later was not seen, although a gate can still record then.
-  - Effect: `/agreed` leaves that time out as well.
-  - Limit: If the Call-IDs are gone, by `call_days`, an erasure or a deletion, a shared time is not known.
+### Changed
 
-### Fixed
-
-- **`consent-server`: an erasure is done also beside a damaged record.**
-  - Was: It failed with 500 each time.
-  - Effect: What cannot be read is a no for its line.
-- **`consent-server`: `second_copy` is right also for what was said before.**
-  - Was: A repeated no or name said true, also if the stop log had not taken the first one.
-  - Effect: It is tried again, and the answer says whether both have it.
+- **`consent-server`: make a new backup after the update.**
+  - Effect: The stop log has more about each line, and a restore uses it.
+- **`consent-server`: one no can have two handles in `records`.**
+  - Effect: One is for the line, and one for the person.
+- **`consent-server`: `second_copy` is there for a repeated no or name too.**
+  - Effect: It says whether the stop log has it. What the stop log lacks is tried again.
 
 ## [consent-server 0.3.2] - 2026-12-26
 
-### Security
+This release contains security fixes. Install it.
 
-- **`consent-server`: an open dispute is a no also where one party is enough.**
-  - Was: With `parties = "one"`, a disputed line without an answer did not stop the yes of another line.
-  - Effect: The answer is `disputed`, and nothing of the recording is handed on, until a member of staff has closed it.
-  - Do: If you use `parties = "one"`, look at recordings of calls with a dispute.
-- **`consent-server`: a dispute about a call reaches each line of the person.**
-  - Was: Only the first line taken for the person was reached. A person named on a disputed line kept their yes.
-  - Effect: Each such line is `disputed`. If it was somebody else, what was filed for this person in the call never counts again.
-- **`consent-server`: a call with more than 64 parties stays a no.**
-  - Was: When the last party became known, the answer could be yes, although later ones were not counted.
-  - Effect: The answer is `parties-not-known`. To say what the 65th party is gives 409 with `too-many`.
-  - Limit: Whoever has left counts too. For more than 64, begin a new session.
-- **`consent-server`: a no is filed also with a wrong time or text beside it.**
-  - Was: A mistake in `at`, `prompt`, `recipient`, `detail` or `days` dropped it.
-  - Effect: The error still comes, and the no is in force. Without a good `recipient` it is a no to all.
-  - Do: Nothing. A no needs neither `at` nor `prompt` any more.
-- **`consent-server`: a time in which two sessions had one Call-ID is not agreed.**
-  - Was: If the gate had not seen both in one list, it could hand that time on.
-  - Effect: `/agreed` leaves it out, also for sessions in which somebody was erased. The gate needs no update from 0.3.1.
-  - Do: End each session when its call is over. One that nobody ended counts for a day.
-  - Limit: Of a session whose data was deleted, nobody knows the time any more.
-- **`consent-server`: a stop counts also if another record is damaged.**
-  - Was: One record that did not fit its signature made a withdrawal fail with 500, also for another purpose.
-  - Effect: The stop is filed. A yes that rests on such a record still gives an error.
-- **`consent-server`: a deletion holds after a restore, also when a dispute followed it.**
-  - Was: Since 0.3.0, that dispute kept the data in the old copy, if the call still ran at the backup. The answer stayed `deleted`.
-  - Effect: The data is removed at the start. The same holds for calls that `record_days` had removed.
-  - Do: If you restored a backup with 0.3.0 or 0.3.1, close open disputes. Then the data goes.
-  - Limit: In a restored copy, a dispute no longer keeps an old call that only a hold had kept, once the hold ends.
-- **`consent-server`: noes that change nothing add nothing to the database.**
-  - Was: Each repeated no, and each withdrawal for another recipient or an unknown purpose, added entries.
-  - Effect: A repeated no names the entry that is there. After 64 withdrawals of single things, the next one withdraws everything.
+### Changed
+
+- **`consent-server`: a call can have at most 64 parties.**
+  - Effect: With more, the answer is `parties-not-known`. To say what the 65th party is gives 409 with `too-many`.
+  - Do: For more than 64, begin a new session.
+  - Limit: Whoever has left counts too.
+- **`consent-server`: a no needs neither `at` nor `prompt`.**
+  - Effect: It is filed without them.
+- **`consent-server`: a repeated no names the entry that is there.**
+  - Effect: After 64 withdrawals of single things, the next one withdraws everything.
   - Do: Let your web page pass on only purposes and recipients that you have.
+- **`consent-server`: it works with the gate of `consent-client` 0.3.1.**
+  - Effect: The gate needs no update.
+  - Do: End each session when its call is over. One that nobody ended counts for a day.
 
 ## [consent 0.3.2] - 2026-12-26
 
-### Security
+This release contains security fixes. Install it.
 
-- **`consent`: a party can be disputed without a record.**
-  - Was: Only a record could be. With `Parties::One`, a disputed participant who had not answered stopped nothing.
-  - Effect: With the new field `Party::disputed`, every answer is no.
+### Added
+
+- **`consent`: the new field `Party::disputed` says that a dispute is open.**
+  - Effect: With it, every answer is no.
   - Do: If you use the library without the server, set it while a dispute about this participant or person is open.
 
 ## [consent-server 0.3.1] - 2026-12-25
 
-### Security
+This release contains security fixes. Install it.
 
-- **`consent-server`: one person's yes no longer counts for a second line in their name.**
-  - Was: With `about = "person"`, a yes to one call counted for each line that was taken for this person.
-  - Effect: If there is more than one such line, each needs evidence of its own. The reason is `not-linked`.
+### Changed
+
+- **`consent-server`: if one person has two lines, each needs evidence of its own.**
+  - Effect: Without it, the reason is `not-linked`.
   - Do: For each such line, ask for a confirmation with `"link": true`.
   - Limit: Somebody who was on two lines, also one after the other, confirms for each. For one that has left, that works only during the call.
   - Docs: [Two lines of one person](crates/consent-server/README.md#two-lines-of-one-person)
-- **`consent-server`: a no with `"scope": "all"` counts for all calls.**
-  - Was: It was refused on a line without evidence, and otherwise counted for this call only.
-  - Effect: It reaches what a withdrawal on this line reaches. `reached` in the answer says what that is.
-- **`consent-server`: a no is filed also beside something that is refused.**
-  - Was: An unknown purpose in the same answer, or another mistake in a report about a child, dropped it.
-  - Effect: The answer still names the mistake. What says no is in force.
-- **`consent-server`: whoever joins is in the call, even if the report is refused.**
-  - Was: With an unknown person or a wrong number, nobody was added, and the answer stayed yes.
-  - Effect: The error still comes, and names the place. With `parties = "all"`, the answer is no until they agree.
+- **`consent-server`: the answer to a no with `"scope": "all"` has `reached`.**
+  - Effect: It says what the no reached.
+- **`consent-server`: an error about who joins names the place of this party.**
+  - Effect: The party is in the call at this place.
   - Do: Do not report them again. Send what is known to `/v1/sessions/ID/parties/PLACE`.
-- **`consent-server`: an open dispute also covers what is filed after it.**
-  - Was: Without an earlier record for the purpose, a later yes counted.
-  - Effect: The answer is `disputed` until a member of staff has closed it, in every later call of this person too.
-  - Do: Close disputes soon, because they reach further now.
-- **`consent-server`: the same stop again adds nothing to the database.**
-  - Was: Each withdrawal with a valid reference added entries, and later answers became slower.
-  - Effect: Without a yes since the last one, the answer is `done` and nothing is filed.
+- **`consent-server`: a dispute reaches later calls of the person too.**
+  - Effect: The answer is `disputed` until a member of staff has closed it.
+  - Do: Close disputes soon.
 - **`consent-server`: one address can have 256 of the 1024 connections over HTTPS.**
-  - Effect: More are closed at once, so others still get through.
+  - Effect: More are closed at once.
   - Do: Behind a proxy that passes TLS on, limit each client there.
-- **`consent-server`: a Call-ID in two open sessions is listed for no recorder.**
-  - Was: A recorder could take both calls for one, and record them with the yes of one.
-  - Effect: Such a Call-ID is missing in `/v1/recordings` until only one of the sessions is open.
+- **`consent-server`: `/v1/recordings` lists a Call-ID that one open session has.**
+  - Effect: One that two open sessions have is not in the list.
   - Do: Update the gate too. End each session when its call is over.
 
 ### Added
 
 - **`consent-server`: each answer for `call-data` says how many parties the call has.**
-  - Was: With `parties = "one"`, a yes did not show that somebody had not answered.
   - Effect: `places` is the number of parties, and `programs` names the places of programs.
   - Docs: [Call data without a yes](crates/consent-server/README.md#call-data-without-a-yes)
 
 ## [consent-client 0.3.1] - 2026-12-25
 
-### Security
+This release contains security fixes. Install it.
 
-- **`consent-client`: the gate records no call whose Call-ID two sessions have.**
-  - Was: It could record both calls with the yes of one.
-  - Effect: It stops, and hands on nothing from the time in which there were two.
-  - Do: Update the server too, which also sees the sessions of other recorders.
-- **`consent-client`: `run` ends its command in time when the server does not answer.**
-  - Was: It could go on for some seconds after the yes had ended.
-  - Effect: The command is told to end up to 5 seconds before that, and is gone then.
-- **`consent-client`: the gate refuses an answer of rtpengine with very many levels.**
-  - Was: One could end the gate.
+### Changed
+
+- **`consent-client`: this gate goes with `consent-server` 0.3.1.**
+  - Effect: The server also sees the sessions of other recorders.
+  - Do: Update the server too.
+- **`consent-client`: `run` tells its command to end before the yes ends.**
+  - Effect: That is up to 5 seconds before, and the command is gone when the yes has ended.
 
 ### Added
 
@@ -180,12 +264,13 @@ where to read more.
 
 ## [consent 0.3.1] - 2026-12-25
 
-### Security
+This release contains security fixes. Install it.
 
-- **`consent`: one person's yes no longer counts for a second line in their name.**
-  - Was: With `About::Person`, a yes to one conversation counted for each participant that was linked to this person.
-  - Effect: If there is more than one, each needs evidence of its own. The reason is `NotLinked`.
-  - Do: Nothing. If you use the library without the server, put into each link what speaks for it.
+### Changed
+
+- **`consent`: if one person has two participants, each needs evidence of its own.**
+  - Effect: Without it, the reason is `NotLinked`.
+  - Do: If you use the library without the server, put into each link what speaks for it.
 
 ## [consent-server 0.3.0] - 2026-12-25
 
@@ -195,7 +280,6 @@ where to read more.
   - Effect: A database of 0.1 or 0.2 gets it at the first start. Its records still count, and can still be checked.
   - Do: Back up the data and the stop log before: 0.2 refuses the new format. That start also begins the deletions asked for earlier.
 - **`consent-server`: `cert create` writes both certificates into one pair of files.**
-  - Was: The one with ML-DSA was in `ml-dsa-cert.pem` and `ml-dsa-key.pem`.
   - Effect: `cert.pem` and `key.pem` hold both, the classical one first. With `--algorithm ml-dsa-65` they hold that one alone.
   - Do: For new files, give `--tls-cert cert.pem --tls-key key.pem` once. Files made before still work.
   - Docs: [Certificates](crates/consent-server/README.md#certificates)
@@ -204,32 +288,25 @@ where to read more.
   - Do: Of two classical ones, such as ECDSA and RSA, keep one. Take out certificates that are in no chain.
   - Docs: [Certificates](crates/consent-server/README.md#certificates)
 - **`consent-server`: `transcribe` may not be easier to get than `record`.**
-  - Was: Each had a rule of its own, and the one for the text could be weaker.
   - Effect: What was said is one thing, as sound or as text. A weaker rule, or one without `record`, stops the start.
   - Do: Make `transcribe` at least as strict as `record`, and raise `version`. `check-rules` names what is weaker.
   - Docs: [A transcript is like the recording](crates/consent-server/README.md#a-transcript-is-like-the-recording)
 - **`consent-server`: with `[keep]`, a silence of more than 7 days needs one confirmation.**
-  - Was: Every later time counted. Now a clock that is wrong could end what is stored for good.
   - Effect: The server is `not-ready`: nothing ends and no yes is given, but each stop counts. Without `[keep]` nothing changes.
   - Do: If the clock is right, a member of staff sends `POST /v1/release` once.
   - Docs: [How long it is kept](crates/consent-server/README.md#how-long-it-is-kept)
-- **`consent-server`: a dispute that was closed stays closed after a restore.**
-  - Was: The stop log had only the dispute, so a restore opened it again.
-  - Effect: The closing is in the stop log too, and the answer says so in `second_copy`.
+- **`consent-server`: the closing of a dispute is in the stop log too.**
+  - Effect: It holds after a restore, and the answer says so in `second_copy`.
 - **`consent-server`: a person with an open dispute cannot be erased.**
-  - Was: The erasure went through, and the lines stayed disputed.
   - Effect: The answer is 409 `held`, as for a hold. The open dispute is what somebody still has to look at.
   - Do: Close the dispute, then erase.
 - **`consent-server`: a rule for `voiceprint` is refused.**
-  - Was: It was a purpose like any other.
   - Effect: A yes in a call is not enough for a print of somebody's voice, so the start stops.
   - Do: Take the rule out.
 - **`consent-server`: a signed record says less about the call and the contact.**
-  - Was: It had the start of the call from which it counts, and the age of the contact in seconds.
   - Effect: It says only "at least 7 days" and "within a year". The start is in the database alone, covered by a code.
   - Limit: Records that were signed before keep what they have, and count as before. An older version cannot open the database.
 - **`consent-server`: a deletion removes the data of the call here too.**
-  - Was: It marked the call, so that every answer was no and a recorder deleted its files.
   - Effect: Call-IDs, codes, answers and signed records of the call go, in the stop log too. `own_data` says whether it is done.
   - Do: Back up before the first start. It also does 1000 of the deletions asked for before, and each checkpoint 1000 more.
   - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
@@ -237,7 +314,6 @@ where to read more.
 ### Added
 
 - **`consent-server`: one pair of files can hold an ML-DSA certificate and a classical one.**
-  - Was: Only the first certificate was served, and nothing said so.
   - Effect: Each client gets the one that it can check. The order does not matter, and a SIGHUP reads both again.
   - Limit: A client with ML-DSA has to trust the authority of that certificate.
   - Docs: [Certificates](crates/consent-server/README.md#certificates)
@@ -245,13 +321,11 @@ where to read more.
   - Effect: `--algorithm ml-dsa-87` makes one alone. `--days` takes up to 825 days, as in vcon-server.
   - Docs: [Certificates](crates/consent-server/README.md#certificates)
 - **`consent-server`: the rules can say which purposes each text names.**
-  - Was: A yes counted for each purpose that the switchboard sent, whatever the text asked for.
   - Effect: With a list of texts, a yes for another purpose is refused. A no always counts.
   - Do: Add a `[[prompt]]` with `id`, `version` and `purposes` for each text. Without any, each start warns.
   - Limit: The server cannot hear the text. It relies on your list.
   - Docs: [Which text asks for what](crates/consent-server/README.md#which-text-asks-for-what)
 - **`consent-server`: what is stored can end by age.**
-  - Was: Nothing ended by age.
   - Effect: `[keep]` has `call_days` for Call-IDs and codes of numbers, and `record_days` for all else about a call.
   - Do: Choose both. Without them everything stays, and each start warns.
   - Limit: A person's file ends with an erasure, and not by age. Backups are yours to remove.
@@ -264,7 +338,6 @@ where to read more.
   - Effect: It has the text, its version, the day and salted codes. `POST /v1/receipts` finds it by any reference or number, at most 100 at once.
   - Docs: [A deletion, and what is left of a yes](crates/consent-server/README.md#a-deletion-and-what-is-left-of-a-yes)
 - **`consent-server`: a no to the recording ends what is made from it.**
-  - Was: Each purpose stood alone. After a no to `record`, a yes to `transcribe` still counted.
   - Effect: `from` in a rule names the source. A yes also names the records of its sources.
   - Do: Add `from = "record"` to `share` and `train`. `transcribe` has it already. Each start names a rule without it.
   - Limit: Of answers before this version, a no to the recording wins over a yes to the transcript.
@@ -331,7 +404,6 @@ where to read more.
 ### Changed
 
 - **`consent-server`: a rule can ask for level 1.**
-  - Was: Only levels 0 and 2.
   - Effect: About a person it needs `allow_weak`, because whoever has the telephone of a person can agree for them.
 - **`consent-server`: the database has a new format.**
   - Effect: A database of 0.1 gets it at the first start.
@@ -340,8 +412,7 @@ where to read more.
 ### Fixed
 
 - **`consent-server`: with `parties = "one"`, `agreed_since` is when the first person agreed.**
-  - Was: It moved to when the last person joined, although nobody else had to agree.
-  - Limit: The intervals of a recording were right before.
+  - Effect: A no that a yes replaced still counts: nothing before that yes is covered.
 - **`consent-server`: the page says that one person's consent can be enough.**
   - Effect: `parties` is a setting for each purpose. All is the default, and one is for places where that is enough.
   - Docs: [The file of rules](crates/consent-server/README.md#the-file-of-rules)
@@ -358,7 +429,6 @@ where to read more.
 ### Changed
 
 - **`consent-client`: the page and the help speak of the needed consent.**
-  - Was: They said that everybody had agreed, which is so only with `parties = "all"`.
   - Effect: The program does the same as before.
 
 ## [consent 0.2.0] - 2026-12-23
@@ -366,13 +436,11 @@ where to read more.
 ### Changed
 
 - **`consent`: rules can ask for level 1.**
-  - Was: Levels 1 and 3 were refused.
   - Effect: A rule about a person at level 1 needs `allow_weak`, as at level 0, and `Rules::weak` names it.
 
 ### Fixed
 
 - **`consent`: with `Parties::One`, `agreed_since` is when the first person agreed.**
-  - Was: It moved to when the last person joined, although nobody else had to agree.
   - Effect: A no that a yes replaced still counts: nothing before that yes is covered.
 
 ## [consent-server 0.1.0] - 2026-12-23
@@ -405,7 +473,7 @@ where to read more.
 ### Changed
 
 - **`consent-server`: it needs Rust 1.89 to build, and a C compiler.**
-  - Was: Rust 1.85.
+  - Effect: An older Rust does not build it.
 
 ## [consent-client 0.1.0] - 2026-12-23
 
@@ -425,7 +493,6 @@ where to read more.
 ### Changed
 
 - **`consent-client`: `HeldYes` takes the new type `Answer`.**
-  - Was: It took a `Decision` of the crate `consent`.
   - Effect: A yes of another epoch, after the server was restored, ends every yes that is held.
 
 ## [consent 0.1.0] - 2026-12-23

@@ -1,0 +1,99 @@
+{
+  "calls": {
+    "agreed": {
+      "record": null,
+      "session": "ses_feEcUcXG_OAUwyiWnFMOyQ",
+      "train": null
+    },
+    "disputed": {
+      "record": [
+        {
+          "code": "disputed",
+          "party": 0
+        }
+      ],
+      "session": "ses_60nr74dhwzbJT8-IjxrvXQ",
+      "train": [
+        {
+          "code": "no-person",
+          "party": 0
+        }
+      ]
+    },
+    "held": {
+      "record": null,
+      "session": "ses_Z8Fz8dNjFI32YJO2ym4CVA",
+      "train": [
+        {
+          "code": "no-person",
+          "party": 0
+        }
+      ]
+    },
+    "refused": {
+      "record": [
+        {
+          "code": "refused",
+          "party": 0
+        }
+      ],
+      "session": "ses_vZc5sRYQMWGGPMHsx92bqg",
+      "train": [
+        {
+          "code": "no-person",
+          "party": 0
+        }
+      ]
+    },
+    "somebody-joined": {
+      "record": [
+        {
+          "code": "no-record",
+          "party": 2
+        }
+      ],
+      "session": "ses_rxBUe-2j0aCO4zaIOroiug",
+      "train": [
+        {
+          "code": "no-person",
+          "party": 0
+        },
+        {
+          "code": "no-person",
+          "party": 2
+        }
+      ]
+    },
+    "two-lines": {
+      "record": null,
+      "session": "ses_YZ15IABtNufhppQGvae2fQ",
+      "train": [
+        {
+          "code": "not-linked",
+          "party": 0
+        },
+        {
+          "code": "not-linked",
+          "party": 2
+        }
+      ]
+    },
+    "withdrawn": {
+      "record": [
+        {
+          "code": "withdrawn",
+          "party": 0
+        }
+      ],
+      "session": "ses_paLjv76nd_FfTI1qK7LWjA",
+      "train": [
+        {
+          "code": "withdrawn",
+          "party": 0
+        }
+      ]
+    }
+  },
+  "on_hold_since": 1800949097132,
+  "time": 1800956297468
+}

@@ -26,9 +26,8 @@ It needs Linux or another Unix, Rust 1.89 or later and a C compiler. Every file 
 by a workflow of the repository, and
 [can be checked](https://github.com/NormB/consent-server/blob/main/RELEASING.md#checking-a-release).
 
-**Update the server to 0.3.3, and `consent-client` to 0.3.1.** In earlier versions a no, a stop or a limit did not
-hold in some cases. The
-[advisories](https://github.com/NormB/consent-server/security/advisories?state=published) say who is affected and what to do.
+**Install the [latest release](https://github.com/NormB/consent-server/releases/latest). It contains the current
+security fixes.** Use the versions of all three crates that the table names.
 
 A database of 0.1 or 0.2 gets the new format at the first start of 0.3, and the deletions that were asked for
 earlier begin then. Back up the data and the stop log before.

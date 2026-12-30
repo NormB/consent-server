@@ -32,6 +32,10 @@ pub struct Yes {
     /// The moment from which the consent that the rule needs was there, as in RFC 3339.
     /// Nothing that was taken before it is covered.
     pub agreed_since: String,
+    /// Whether nothing of the conversation may be removed, as in [`No::on_hold`]. The yes counts
+    /// all the same. A call can have another conversation, with a no: then nothing of the whole
+    /// call may be removed.
+    pub on_hold: bool,
     /// How far the server was.
     pub position: Position,
     /// The whole answer, in JSON.
@@ -43,7 +47,7 @@ impl Yes {
     #[must_use]
     pub fn new(decision: impl Into<String>, max_age_s: u64, position: Position) -> Self {
         let (decision, agreed_since) = (decision.into(), String::new());
-        Self { decision, max_age_s, agreed_since, position, json: Value::Null }
+        Self { decision, max_age_s, agreed_since, on_hold: false, position, json: Value::Null }
     }
 }
 
@@ -54,6 +58,11 @@ impl Yes {
 pub struct No {
     /// The names of the reasons, the main one first.
     pub reasons: Vec<String>,
+    /// Whether the conversation is on hold, so that nothing of it may be removed. Whoever has
+    /// something of it keeps that until a later answer does not say so, and uses it for nothing.
+    /// It allows nothing new. A no with the reason `not-ready` or `test`,
+    /// and an error, say nothing about it: after them the hold is still there.
+    pub on_hold: bool,
     /// How far the server was.
     pub position: Position,
     /// The whole answer, in JSON.
@@ -64,7 +73,7 @@ impl No {
     /// A no as a server gives it.
     #[must_use]
     pub const fn new(reasons: Vec<String>, position: Position) -> Self {
-        Self { reasons, position, json: Value::Null }
+        Self { reasons, on_hold: false, position, json: Value::Null }
     }
 }
 
@@ -105,13 +114,16 @@ impl Answer {
         let is_yes = json["allow"].as_bool()?;
         let is_refused = !allow_test && is_test(&json);
         if is_yes && is_refused {
-            return Some(Self::No(No { reasons: vec!["test".to_owned()], position, json }));
+            let reasons = vec!["test".to_owned()];
+            return Some(Self::No(No { reasons, on_hold: false, position, json }));
         }
+        let on_hold = is_on_hold(&json);
         if is_yes {
             Some(Self::Yes(Yes {
                 decision: text(&json["decision"])?,
                 max_age_s: json["max_age_s"].as_u64()?,
                 agreed_since: text(&json["agreed_since"])?,
+                on_hold,
                 position,
                 json,
             }))
@@ -122,9 +134,16 @@ impl Answer {
             if is_refused {
                 reasons.push("test".to_owned());
             }
-            Some(Self::No(No { reasons, position, json }))
+            Some(Self::No(No { reasons, on_hold, position, json }))
         }
     }
+}
+
+/// Whether an answer says that its conversation is on hold: one to a question, or one with the
+/// intervals of `/agreed`. In doubt it does, so nothing is removed that has to stay.
+#[must_use]
+pub fn is_on_hold(json: &Value) -> bool {
+    !matches!(json["held"], Value::Null | Value::Bool(false))
 }
 
 /// Whether an answer comes from a server that runs with an emulation. In doubt it does.

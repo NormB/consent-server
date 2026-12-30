@@ -25,7 +25,7 @@ consent-client --help > /dev/null
 | Command | What it does |
 |---|---|
 | `ask` | Asks "may I?" and prints the answer. Exit status 0 is a yes, 1 a no, 3 no answer |
-| `run ... -- COMMAND` | Starts a command only after a yes. If the yes has an age limit, it is renewed, and the command is ended when the yes ends. It is told to end up to 5 seconds before |
+| `run ... -- COMMAND` | Starts a command only after a yes. If the yes has an age limit, it is renewed, and the command is ended when the yes ends. It is told to end up to 5 seconds before. It also ends when `consent-client` itself is ended, in whatever way, and what it leaves behind ends with it. A process that begins a process group of its own is not reached |
 | `gate` | Lets rtpengine record only while there is a yes |
 | `withdraw` | Takes back what was agreed to, for a line or with a reference |
 | `request` | Sends any request of the [interface](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#the-interface) |
@@ -70,7 +70,8 @@ consent-client gate --url https://consent.example:8445 --token-file recorder.tok
   only the packets of these intervals leave the closed folder.
 - Between a no and the end of the recording lies up to about a second. These packets do not leave the
   closed folder either.
-- A dispute keeps a stretch in the closed folder until a member of staff has closed it.
+- A dispute keeps a stretch in the closed folder until a member of staff has closed it, and a hold until
+  it has ended. Nothing of it is handed on before.
 - The rule for the purpose needs a `max_age_s` of 5 or more.
 - rtpengine knows a call by its Call-ID alone. If two sessions that have not ended have the same one,
   the gate records neither.
@@ -143,6 +144,12 @@ fn archive(
                 store(&basis.fields, Some(basis.days));
             }
         }
+        // The same, and what is stored of the call already must not be removed yet.
+        MayKeep::Held(bases) => {
+            for basis in &bases {
+                store(&basis.fields, Some(basis.days));
+            }
+        }
         // Nothing, and what a later version may add.
         _ => {}
     }
@@ -158,8 +165,13 @@ fn archive(
   `Part`.
 - Each basis has its own fields and its own days. Do not put them together: what is kept for 30 days for
   one reason is not kept for 180 days for another.
-- An error allows nothing. A server that is not ready or that emulates signed numbers allows
-  nothing either.
+- `Held` means that somebody has to keep the call: a lawsuit, a dispute or an open bill. Keep what you
+  have of it, use it for nothing, and ask again. It allows nothing new. The server does not say
+  why. Beside a yes the same is in `on_hold`. If a call has
+  more than one session and one of them is on hold, remove nothing of the whole call.
+- An error allows nothing. A server that is not ready or that emulates signed numbers gives
+  `NotSure`, which allows nothing either.
+- **An error and `NotSure` do not end a hold.** Remove nothing because of them, and ask again.
 
 ## License
 

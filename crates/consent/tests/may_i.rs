@@ -3,6 +3,7 @@
 //! The decision, rule by rule. docs/spec.md names these tests.
 
 use std::collections::BTreeMap;
+use std::slice::from_ref;
 
 use consent::{
     About, Answer, AnswerId, Attestation, Channel, Code, Contact, Conversation, ConversationId,
@@ -300,6 +301,16 @@ fn a_stop_needs_no_level_and_a_new_yes_ends_it() {
             assert!(ask(&rules(), "share", &john, &records).is_yes());
         }
     }
+}
+
+#[test]
+fn a_no_with_the_number_of_a_yes_was_said_again_after_it() {
+    let john = call(vec![as_john(CONFIRMED)]);
+    let yes = of_john(2, "share", given(), CONFIRMED);
+    let mut records = vec![yes, line(2, 0, "share", Answer::Refused)];
+    assert_eq!(codes(&ask(&rules(), "share", &john, &records)), [Code::Refused]);
+    records.push(of_john(3, "share", given(), CONFIRMED));
+    assert!(ask(&rules(), "share", &john, &records).is_yes());
 }
 
 #[test]
@@ -775,6 +786,184 @@ fn a_yes_of_a_person_counts_for_one_line_only() {
     assert!(!ask(&one, "share", &call(vec![claims(), claims()]), &yes).is_yes());
 }
 
+#[test]
+fn the_line_on_which_a_person_was_asked_keeps_their_yes() {
+    let mut yes = of_john_here(1, "share");
+    yes.line = Some(0);
+    let yes = [yes];
+    let claims = || as_john(Evidence::Claim);
+    let parties = |decision: &Decision| match decision {
+        Decision::Yes(yes) => (true, yes.basis.iter().map(|basis| Some(basis.party)).collect()),
+        Decision::No(no) => (false, no.reasons.iter().map(|one| one.party).collect::<Vec<_>>()),
+    };
+    // A second line says the name too, and only that one is not surely his.
+    let both = ask(&rules(), "share", &call(vec![claims(), claims()]), &yes);
+    assert_eq!((codes(&both), parties(&both)), (vec![Code::NotLinked], (false, vec![Some(1)])));
+    let sure = ask(&rules(), "share", &call(vec![claims(), as_john(CONFIRMED)]), &yes);
+    assert_eq!(parties(&sure), (true, vec![Some(0), Some(1)]));
+    let one = rules_with(|rule| rule.parties = Parties::One);
+    let one = ask(&one, "share", &call(vec![claims(), claims()]), &yes);
+    assert_eq!(parties(&one), (true, vec![Some(0)]));
+    // It is for no other line, also if his own one is not taken for him any more.
+    let other = ask(&rules(), "share", &call(vec![somebody(), claims()]), &yes);
+    assert_eq!(codes(&other), [Code::NoPerson, Code::NotLinked]);
+}
+
+#[test]
+fn a_yes_takes_the_place_of_another_only_where_it_counts() {
+    let on = |number: u64, place, detail| {
+        let mut yes = of_john_here(number, "share");
+        (yes.line, yes.replaces) = (Some(place), number.checked_sub(1).filter(|one| *one > 0));
+        let (from, until) = (Time::from_unix(NOW - 30), Time::from_unix(NOW + DAY));
+        yes.answer = Answer::Given { detail, from, until };
+        yes
+    };
+    let claims = || as_john(Evidence::Claim);
+    let (full, part) = (Detail::Full, Detail::Summary);
+    // What was said on the second line changes nothing for the first one, if nobody knows that it
+    // is the same person. If it surely is, the last word counts for both.
+    let records = [on(1, 0, full), on(2, 1, part)];
+    let both = ask(&rules(), "share", &call(vec![claims(), claims()]), &records);
+    assert_eq!(codes(&both), [Code::NotCovered]);
+    let Decision::No(no) = both else { panic!("a no") };
+    assert_eq!(no.reasons[0].party, Some(1));
+    let sure = || as_john(CONFIRMED);
+    let both = ask(&rules(), "share", &call(vec![sure(), sure()]), &records);
+    assert_eq!(codes(&both), [Code::NotCovered; 2]);
+    // One for all conversations from a later one on leaves this one as it was.
+    let mut before = of_john(1, "share", given(), CONFIRMED);
+    let mut later = of_john(2, "share", given(), CONFIRMED);
+    before.subject = Subject::Person { person: john(), scope: Scope::Since(Time::from_unix(0)) };
+    later.subject = Subject::Person { person: john(), scope: Scope::Since(Time::from_unix(NOW)) };
+    later.replaces = Some(1);
+    let Decision::Yes(yes) = ask(&rules(), "share", &call(vec![sure()]), &[before, later]) else {
+        panic!("a yes")
+    };
+    assert_eq!(yes.basis[0].record, 1);
+    // The last word on a line also counts if one on another line came between.
+    let records = [on(1, 0, full), on(2, 1, full), on(3, 0, part)];
+    let both = ask(&rules(), "share", &call(vec![claims(), claims()]), &records);
+    let Decision::No(no) = both else { panic!("a no") };
+    assert_eq!(no.reasons.iter().map(|one| one.party).collect::<Vec<_>>(), [Some(0)]);
+}
+
+#[test]
+fn a_no_on_a_line_of_an_unknown_kind_stays_when_it_has_left() {
+    let joined = Time::from_unix(NOW - 60);
+    let [unknown, machine] =
+        [PartyKind::Unknown, PartyKind::Machine].map(|kind| Party::new(kind, joined));
+    let agreed = line(1, 0, "record", given());
+    let refused = line(2, 1, "record", Answer::Refused);
+    for rules in [rules(), rules_with(|rule| rule.parties = Parties::One)] {
+        let on = |party: &Party, records: &[Record]| {
+            ask_from_now_on(&rules, "record", &[somebody(), party.clone()], records)
+        };
+        let gone = left(unknown.clone(), 20);
+        assert_eq!(codes(&on(&unknown, from_ref(&agreed))), [Code::PartiesNotKnown]);
+        // Without a no it is a yes, and not for the time in which nobody knew who was there.
+        assert_eq!(since(&on(&gone, from_ref(&agreed))), Some(20));
+        // Nobody asks a program, and what was said on its line counts all the same.
+        assert_eq!(since(&on(&machine, from_ref(&agreed))), Some(30));
+        for party in [gone, machine.clone(), left(machine.clone(), 20)] {
+            let answer = on(&party, &[agreed.clone(), refused.clone()]);
+            assert_eq!(codes(&answer), [Code::Refused], "{party:?}");
+        }
+    }
+}
+
+/// The same line, `ago` seconds after its end.
+fn left(mut party: Party, ago: u64) -> Party {
+    party.left = Some(Time::from_unix(NOW - ago));
+    party
+}
+
+/// Whether what comes from now on may be used.
+fn ask_from_now_on(rules: &Rules, name: &str, parties: &[Party], records: &[Record]) -> Decision {
+    let (purpose, call) = (purpose(name), call(parties.to_vec()));
+    let mut question = Question::new(&purpose, &call);
+    question.is_from_now_on = true;
+    may_i(rules, &question, records, Time::from_unix(NOW))
+}
+
+fn since(decision: &Decision) -> Option<u64> {
+    match decision {
+        Decision::Yes(yes) => Some(NOW - yes.agreed_since.unix()),
+        Decision::No(_) => None,
+    }
+}
+
+#[test]
+fn somebody_who_has_left_need_not_agree_to_what_comes_after() {
+    let yes = [line(1, 0, "record", given())];
+    let parties = [somebody(), left(somebody(), 20)];
+    let here = [somebody(), somebody()];
+    // They did not answer, and what comes now is without them.
+    assert_eq!(codes(&ask_from_now_on(&rules(), "record", &here, &yes)), [Code::NoRecord]);
+    assert_eq!(since(&ask_from_now_on(&rules(), "record", &parties, &yes)), Some(20));
+    // They are in what is there already.
+    assert_eq!(codes(&ask(&rules(), "record", &call(parties.to_vec()), &yes)), [Code::NoRecord]);
+    // If they had agreed, it goes on as it was.
+    let both = [line(1, 0, "record", given()), line(2, 1, "record", given())];
+    assert_eq!(since(&ask_from_now_on(&rules(), "record", &parties, &both)), Some(30));
+    // Nobody knew what they were, and it does not matter any more.
+    let unknown = Party::new(PartyKind::Unknown, Time::from_unix(NOW - 60));
+    let parties = [somebody(), left(unknown, 20)];
+    assert!(ask_from_now_on(&rules(), "record", &parties, &yes).is_yes());
+    // Without a person there is nobody who agrees.
+    let machine = Party::new(PartyKind::Machine, Time::from_unix(NOW - 60));
+    let nobody = ask_from_now_on(&rules(), "record", &[left(somebody(), 20), machine], &yes);
+    assert_eq!(codes(&nobody), [Code::PartiesNotKnown]);
+    // Where one is enough, it is one who is there.
+    let one = rules_with(|rule| rule.parties = Parties::One);
+    let gone = [left(somebody(), 20), somebody()];
+    assert_eq!(codes(&ask_from_now_on(&one, "record", &gone, &yes)), [Code::NoRecord]);
+    assert_eq!(since(&ask_from_now_on(&one, "record", &gone, &both)), Some(30));
+}
+
+#[test]
+fn a_no_of_somebody_who_has_left_stops_until_they_agree_on_another_line() {
+    let refused = |number| line(number, 0, "record", Answer::Refused);
+    let agreed = |number| line(number, 1, "record", given());
+    let gone = |party: Party| left(party, 40);
+    let sure = || as_john(CONFIRMED);
+    let on = |parties: &[Party], records: &[Record]| {
+        ask_from_now_on(&rules(), "record", parties, records)
+    };
+    let records = [refused(1), agreed(2)];
+    let again = on(&[gone(sure()), sure()], &records);
+    assert_eq!(since(&again), Some(30), "not from before the new yes: {again:?}");
+    let Decision::Yes(yes) = &again else { panic!("a yes") };
+    assert_eq!(yes.basis.iter().map(|basis| basis.party).collect::<Vec<_>>(), [1]);
+    // Both lines have to be surely theirs, and the yes has to be the later one.
+    let claims = || as_john(Evidence::Claim);
+    for parties in [
+        [gone(claims()), sure()],
+        [gone(sure()), claims()],
+        [gone(somebody()), somebody()],
+        [gone(sure()), somebody()],
+        [gone(sure()), somebody().taken_for(PersonId::new("per_jane"), vec![CONFIRMED])],
+        [sure(), sure()],
+    ] {
+        assert_eq!(codes(&on(&parties, &records)), [Code::Refused], "{parties:?}");
+    }
+    let parties = [gone(sure()), sure()];
+    assert_eq!(codes(&on(&parties, &[agreed(1), refused(2)])), [Code::Refused]);
+    // What was recorded with them stays a no.
+    assert_eq!(codes(&ask(&rules(), "record", &call(parties.to_vec()), &records)), [Code::Refused]);
+    // A dispute and a child are no answer of theirs.
+    let mut disputed = records.clone();
+    disputed[0].disputed = true;
+    assert_eq!(codes(&on(&parties, &disputed)), [Code::Disputed]);
+    let mut child = parties.clone();
+    child[0].stated_child = true;
+    assert_eq!(codes(&on(&child, &records)), [Code::StatedChild]);
+    // Where one is enough it is the same.
+    let one = rules_with(|rule| rule.parties = Parties::One);
+    assert_eq!(since(&ask_from_now_on(&one, "record", &parties, &records)), Some(30));
+    let strangers = [gone(somebody()), somebody()];
+    assert_eq!(codes(&ask_from_now_on(&one, "record", &strangers, &records)), [Code::Refused]);
+}
+
 /// Random numbers that are the same in each run (`SplitMix64`).
 struct Random(u64);
 
@@ -813,6 +1002,7 @@ fn nobody_who_joins_and_no_stop_ever_gives_a_yes() {
                 _ => of_john_here(number, name),
             };
             record.evidence = vec![evidence[random.below(3)]];
+            record.line = (random.below(2) == 0).then(|| random.below(parties.len()));
             records.push(record);
         }
         let place = random.below(parties.len());

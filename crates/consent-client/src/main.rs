@@ -7,19 +7,22 @@ mod gate;
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode};
+use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use consent_client::{Answer, Client, Error, HeldYes, Question, Settings, boot_time};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
 use serde_json::{Value, json};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 const STATUS: &str = "\
 Exit status: 0 yes or done, 1 no or refused, 2 a wrong command line, 3 no answer. \
@@ -28,6 +31,10 @@ not make the act lawful.";
 
 /// Between two looks at whether a command has ended.
 const POLL: Duration = Duration::from_millis(100);
+/// A server gets at least this time for its answer, however short a yes lives.
+const SHORTEST: Duration = Duration::from_millis(500);
+/// How soon a question that got no answer is asked again, or sooner if the yes is a short one.
+const AGAIN: Duration = Duration::from_secs(1);
 /// How long a command that is told to end can take.
 const END: Duration = Duration::from_secs(5);
 
@@ -48,6 +55,9 @@ enum Task {
         #[command(flatten)]
         what: What,
     },
+    /// Ends the command of `run` if that is gone.
+    #[command(hide = true)]
+    Guard,
     /// Start a command only after a yes. If the yes has an age limit, it is renewed while
     /// the command runs, and the command is ended when the yes ends.
     Run {
@@ -264,6 +274,10 @@ fn run(task: Task) -> Result<(), Failure> {
         Task::Run { server, what, command } => {
             run_command(&Arc::new(server.client()?), &what, &command)
         }
+        Task::Guard => {
+            guard();
+            Ok(())
+        }
         Task::Gate(gate) => run_gate(gate),
         Task::Withdraw { server, session, party, reference, date, delete } => {
             let body = match reference {
@@ -284,7 +298,14 @@ fn run(task: Task) -> Result<(), Failure> {
 
 #[expect(clippy::needless_pass_by_value, reason = "each caller made it for this")]
 fn send(client: &Client, method: &str, path: &str, body: Value) -> Result<(), Failure> {
-    println!("{}", client.request(method, path, &body)?);
+    let answer = client.request(method, path, &body);
+    match &answer {
+        Ok(good) => println!("{good}"),
+        // A stop in it can count all the same.
+        Err(Error::Refused { filed: Some(filed), .. }) => println!("{filed}"),
+        Err(_) => {}
+    }
+    answer?;
     Ok(())
 }
 
@@ -312,8 +333,9 @@ fn run_gate(gate: Gate) -> Result<(), Failure> {
     done.map_err(Failure::Wrong)
 }
 
-/// Asks again and again, and gives each answer with the time at which the question was sent. The
-/// server can take its time: whoever holds the yes does not wait for this.
+/// Asks again and again, and gives each answer with the time at which the question was sent.
+/// Whoever holds the yes does not wait for this. One question without an answer leaves time for
+/// others before the yes ends.
 fn renewals(
     client: &Arc<Client>,
     decision: &str,
@@ -321,10 +343,16 @@ fn renewals(
 ) -> mpsc::Receiver<Result<(Answer, Duration), Error>> {
     let (sender, answers) = mpsc::channel();
     let (client, decision) = (Arc::clone(client), decision.to_owned());
+    let within = (max_age / 8).max(SHORTEST);
     thread::spawn(move || {
         thread::sleep(max_age / 2);
-        while sender.send(client.renew(&decision)).is_ok() {
-            thread::sleep(max_age / 4);
+        loop {
+            let answer = client.renew_within(&decision, within);
+            let pause = if answer.is_ok() { max_age / 4 } else { AGAIN.min(max_age / 16) };
+            if sender.send(answer).is_err() {
+                break;
+            }
+            thread::sleep(pause);
         }
     });
     answers
@@ -346,6 +374,9 @@ fn run_command(client: &Arc<Client>, what: &What, command: &[OsString]) -> Resul
     if !yes.may_use(boot_time()) {
         return Err(ended());
     }
+    let wrong = |error: std::io::Error| Failure::Wrong(format!("the guard: {error}"));
+    let is_told = told_to_end(&[SIGINT, SIGTERM, SIGHUP]).map_err(Failure::Wrong)?;
+    let mut guard = Guard::start().map_err(wrong)?;
     let mut child = Command::new(&command[0])
         .args(&command[1..])
         // What the command starts is ended with it.
@@ -353,15 +384,29 @@ fn run_command(client: &Arc<Client>, what: &What, command: &[OsString]) -> Resul
         .spawn()
         .map_err(|error| Failure::Wrong(format!("{}: {error}", command[0].to_string_lossy())))?;
     let failed = |error: std::io::Error| Failure::Refused(error.to_string());
+    if let Err(error) = guard.watch(&child) {
+        end_command(&mut child, boot_time() + END);
+        return Err(wrong(error));
+    }
     let max_age = Duration::from_secs(given.max_age_s);
     // A yes for one act was for its start.
     let answers = (!max_age.is_zero()).then(|| renewals(client, &given.decision, max_age));
     // The command gets this time to end by itself, before the yes has ended.
     let grace = END.min(max_age / 8);
     let mut limit = boot_time() + yes.left(boot_time());
+    // A yes for one act has no end.
+    let latest = |limit: Duration| {
+        let at = boot_time() + END;
+        if max_age.is_zero() { at } else { at.min(limit) }
+    };
     let status = loop {
         if let Some(status) = child.try_wait().map_err(failed)? {
             break status;
+        }
+        if is_told.load(SeqCst) {
+            end_command(&mut child, latest(limit));
+            guard.end();
+            return Err(Failure::Refused("told to end, and the command was ended".to_owned()));
         }
         if let Some(answers) = &answers {
             for answer in answers.try_iter() {
@@ -379,12 +424,16 @@ fn run_command(client: &Arc<Client>, what: &What, command: &[OsString]) -> Resul
             }
             if left <= grace {
                 end_command(&mut child, limit.min(now + END));
+                guard.end();
                 let text = "the yes has ended, and the command was ended";
                 return Err(Failure::Refused(text.to_owned()));
             }
         }
         thread::sleep(POLL);
     };
+    // What it left behind has no yes of its own.
+    end_command(&mut child, latest(limit));
+    guard.end();
     let _ = client.end(&given.decision);
     if status.success() {
         Ok(())
@@ -393,14 +442,70 @@ fn run_command(client: &Arc<Client>, what: &What, command: &[OsString]) -> Resul
     }
 }
 
-/// Tells a command to end, and ends it `at` this time if it is still there.
+/// Set when the process is told to end by one of these signals.
+fn told_to_end(signals: &[i32]) -> Result<Arc<AtomicBool>, String> {
+    let flag = Arc::new(AtomicBool::new(false));
+    for signal in signals {
+        signal_hook::flag::register(*signal, Arc::clone(&flag)).map_err(|e| e.to_string())?;
+    }
+    Ok(flag)
+}
+
+/// Tells a command and all that it started to end, and ends what is still there `at` this time.
 fn end_command(child: &mut Child, at: Duration) {
     let group = Pid::from_child(child);
+    end_group(group, at, || matches!(child.try_wait(), Ok(None)));
+    let _ = child.wait();
+}
+
+fn end_group(group: Pid, at: Duration, mut is_running: impl FnMut() -> bool) {
     let _ = kill_process_group(group, Signal::TERM);
-    while boot_time() < at && matches!(child.try_wait(), Ok(None)) {
+    while boot_time() < at && (is_running() || test_kill_process_group(group).is_ok()) {
         thread::sleep(POLL.min(at.saturating_sub(boot_time())));
     }
-    // Also what the command left behind.
     let _ = kill_process_group(group, Signal::KILL);
-    let _ = child.wait();
+}
+
+/// A second process that ends the command if this one is gone and could not do it.
+struct Guard {
+    process: Child,
+    input: ChildStdin,
+}
+
+impl Guard {
+    fn start() -> std::io::Result<Self> {
+        let mut process = Command::new(std::env::current_exe()?)
+            .arg("guard")
+            .stdin(Stdio::piped())
+            // A signal of the terminal is for the first one.
+            .process_group(0)
+            .spawn()?;
+        let input = process.stdin.take().ok_or_else(|| std::io::Error::other("no pipe"))?;
+        Ok(Self { process, input })
+    }
+
+    fn watch(&mut self, child: &Child) -> std::io::Result<()> {
+        writeln!(self.input, "{}", child.id())
+    }
+
+    /// The command and all that it started has ended.
+    fn end(mut self) {
+        let _ = writeln!(self.input, "{DONE}");
+        drop(self.input);
+        let _ = self.process.wait();
+    }
+}
+
+/// What the guard reads when it has nothing more to do.
+const DONE: &str = "done";
+
+/// Reads the group of a command, and ends that when nobody can write any more.
+fn guard() {
+    let mut text = String::new();
+    let _ = std::io::stdin().read_to_string(&mut text);
+    let mut lines = text.lines();
+    let group = lines.next().and_then(|line| line.parse().ok()).and_then(Pid::from_raw);
+    if let Some(group) = group.filter(|_| lines.next() != Some(DONE)) {
+        end_group(group, boot_time() + END, || false);
+    }
 }

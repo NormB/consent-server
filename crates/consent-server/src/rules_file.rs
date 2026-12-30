@@ -288,6 +288,11 @@ impl RulesFile {
     }
 
     /// A purpose, and all that it is made from.
+    /// The purposes that the rules name.
+    pub(crate) fn purposes(&self) -> Vec<String> {
+        self.rules.iter().map(|(purpose, _)| purpose.to_string()).collect()
+    }
+
     pub(crate) fn with_sources<'a>(&'a self, purpose: &'a str) -> Vec<&'a str> {
         let mut all = vec![purpose];
         if let Ok(purpose) = purpose.parse::<Purpose>() {
@@ -326,7 +331,7 @@ impl RulesFile {
 /// What was said is one thing, as sound or as text. So a transcript is always made from the
 /// recording, and its rule cannot be the weaker one.
 const TRANSCRIBE: &str = "transcribe";
-const RECORD: &str = "record";
+pub(crate) const RECORD: &str = "record";
 
 impl Entry {
     fn rule(&self, name: &str) -> Result<PurposeRule, String> {

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # SPDX-FileCopyrightText: The consent-server contributors
 """Whether a tagged commit may be released: its tree passed every check, and no
-nightly check of main is red.
+nightly check of it is red.
 
     release_gate.py REPO SHA [--max-wait SECONDS]
 
@@ -11,8 +11,8 @@ hand. While one of them still runs, it waits.
 
 The nightly checks are too slow to run for each change, or find what changed
 elsewhere: the workflows in NIGHTS. The newest run of each on main has to be a
-success, and no older than MAX_AGE_DAYS, because GitHub stops the timetable of a
-quiet repository.
+success on the tree that is released, and no older than MAX_AGE_DAYS, because
+what it looks up changes.
 
 Exits 0, or 1 with what is missing and the command that runs it.
 """
@@ -52,7 +52,7 @@ def checks(github, sha):
     return ("fail" if has_ended else "wait"), why
 
 
-def night_problem(workflow, runs, now):
+def night_problem(workflow, runs, tree, now):
     """Why the runs of a nightly workflow allow no release, or None. One that
     still runs says nothing yet, and the one before it counts."""
     ended = [run for run in runs if run["status"] == "completed"]
@@ -61,17 +61,24 @@ def night_problem(workflow, runs, now):
     newest = max(ended, key=lambda run: (run["run_started_at"], run["id"]))
     if newest["conclusion"] != "success":
         return f"the newest run of {workflow} on main ended with {newest['conclusion']}: {newest['html_url']}"
+    if newest["head_commit"]["tree_id"] != tree:
+        return f"the newest run of {workflow} on main was not on what is released: {newest['html_url']}"
     age = now - datetime.datetime.fromisoformat(newest["run_started_at"].replace("Z", "+00:00"))
     if age > datetime.timedelta(days=MAX_AGE_DAYS):
         return f"{workflow} last ran on main {age.days} days ago"
     return None
 
 
-def nights(github, now):
+def nights(github, sha, now):
     """A line for each nightly workflow that allows no release."""
+    try:
+        tree = github.commit(sha)["tree"]["oid"]
+    except (proven_tree.Unreadable, KeyError, TypeError) as error:
+        yield f"the tree of {sha} could not be read: {error}"
+        return
     for workflow in NIGHTS:
         try:
-            problem = night_problem(workflow, github.nights(workflow), now)
+            problem = night_problem(workflow, github.nights(workflow), tree, now)
         except (proven_tree.Unreadable, KeyError, TypeError, ValueError) as error:
             problem = f"the runs of {workflow} could not be read: {error}"
         if problem:
@@ -92,14 +99,14 @@ def main(arguments, github=proven_tree.GitHub, clock=time.monotonic, now=None, o
             break
         print(f"waiting: {why}", file=out, flush=True)
         github.sleep(POLL_S)
-    problems = list(nights(github, now or datetime.datetime.now(datetime.timezone.utc)))
+    problems = list(nights(github, options.sha, now or datetime.datetime.now(datetime.timezone.utc)))
     if word != "pass":
         problems.insert(0, f"{options.sha}: {why}. If it is the newest commit of main, run it: gh workflow run ci.yml --ref main")
     for problem in problems:
         print(f"::error::{problem}", file=err)
     if problems:
         return 1
-    print(f"{options.sha} can be released: {why}, and no nightly check is red", file=out)
+    print(f"{options.sha} can be released: {why}, and each nightly check of it is green", file=out)
     return 0
 
 

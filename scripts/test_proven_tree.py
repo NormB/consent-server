@@ -56,13 +56,14 @@ def green(*more, without=()):
     return [one for one in usual if one["name"] not in without] + list(more)
 
 
-def night(conclusion="success", day=10, number=1):
+def night(conclusion="success", day=10, number=1, tree=TREE):
     status = "completed" if conclusion else "in_progress"
     return {
         "id": number,
         "status": status,
         "conclusion": conclusion,
         "run_started_at": f"2027-01-{day:02}T02:00:00Z",
+        "head_commit": {"tree_id": tree},
         "html_url": f"https://example.com/{number}",
     }
 
@@ -259,12 +260,20 @@ class Gate(unittest.TestCase):
             ([], "has not run"),
             ([night(None)], "has not run"),
             ([night(day=1)], "9 days ago"),
+            ([night(tree=OTHER)], "was not on what is released"),
+            ([night("success", 9, 1), night("success", 10, 2, tree=OTHER)], "was not on what is released"),
+            ([{**night(), "head_commit": None}], "could not be read"),
             (proven_tree.Unreadable("HTTP 502"), "HTTP 502"),
         ]:
             done, said = self.gate(FakeGitHub(nights={"recorder.yml": runs}))
             self.assertEqual(done, 1, said)
             self.assertIn(why, said)
             self.assertIn("gh workflow run recorder.yml --ref main", said)
+
+    def test_without_the_tree_of_the_commit_nothing_is_released(self):
+        done, said = self.gate(FakeGitHub(commits=[proven_tree.Unreadable("HTTP 502")], main=green()))
+        self.assertEqual(done, 1, said)
+        self.assertIn("could not be read: HTTP 502", said)
 
     def test_a_later_run_by_hand_clears_a_red_night(self):
         runs = [night("failure", 9, 1), night("success", 10, 2), night(None, 10, 3)]

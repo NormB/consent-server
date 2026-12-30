@@ -31,6 +31,8 @@ pub(crate) struct Hold {
 #[serde(deny_unknown_fields)]
 pub(crate) struct EndHold {
     by: String,
+    /// `two-stories` ends the hold that a release made. Another one can be beside it.
+    reason: Option<HoldWord>,
     note: Option<String>,
 }
 
@@ -52,35 +54,74 @@ enum Kind {
 impl Service {
     /// Nothing of this conversation is removed until the hold ends. It changes no answer.
     pub(crate) fn hold(&self, id: &str, new: &Hold) -> Outcome {
-        let act = Act::Hold { session: id.to_owned(), reason: new.reason };
-        self.set_hold(id, &new.by, new.note.as_deref(), act)
+        self.set_hold(id, &new.by, new.note.as_deref(), Some(new.reason))
     }
 
     /// The hold is over. What waited for that is removed at the next checkpoint.
     pub(crate) fn end_hold(&self, id: &str, new: &EndHold) -> Outcome {
-        let act = Act::HoldEnded { session: id.to_owned() };
-        self.set_hold(id, &new.by, new.note.as_deref(), act)
+        if new.reason == Some(HoldWord::TwoStories) {
+            return self.end_stories(id, new);
+        }
+        self.set_hold(id, &new.by, new.note.as_deref(), None)
     }
 
-    fn set_hold(&self, id: &str, by: &str, note: Option<&str>, act: Act) -> Outcome {
+    /// Staff have looked at a call of which there are two stories.
+    fn end_stories(&self, id: &str, new: &EndHold) -> Outcome {
+        name("by", &new.by, 128)?;
+        new.note.as_ref().map_or(Ok(()), |note| name("note", note, 1000))?;
+        let mut store = self.store();
+        store.can_remove()?;
+        store.session(id)?;
+        let sql = "SELECT stories IS NOT NULL FROM session WHERE id = ?1";
+        if !store.db().query_row(sql, [id], |row| row.get(0))? {
+            let text = "this conversation has no hold with the reason two-stories";
+            return Err(Refusal::new(409, "not-held", text));
+        }
+        let act = Act::StoriesEnded { session: id.to_owned() };
+        let ((), copied) = store.stop(self.clock.now(), &[act], |change| {
+            change.staff_act(&json!({"by": new.by, "note": new.note}), Some(id), None)
+        })?;
+        Ok(json!({"held": store.is_held(id)?, "second_copy": copied}))
+    }
+
+    fn set_hold(
+        &self,
+        id: &str,
+        by: &str,
+        note: Option<&str>,
+        reason: Option<HoldWord>,
+    ) -> Outcome {
         name("by", by, 128)?;
         note.map_or(Ok(()), |note| name("note", note, 1000))?;
-        let is_on = matches!(act, Act::Hold { .. });
+        let is_on = reason.is_some();
+        if reason == Some(HoldWord::TwoStories) {
+            let text = "reason: only a release sets a hold with the reason two-stories";
+            return Err(Refusal::new(400, "bad-request", text));
+        }
         let mut store = self.store();
+        if !is_on {
+            store.can_remove()?;
+        }
         if store.session(id)?.removed {
             let text = "the data of this conversation was removed already";
             return Err(Refusal::new(409, "removed", text));
         }
         let sql = "SELECT hold IS NOT NULL FROM session WHERE id = ?1";
         let is_held: bool = store.db().query_row(sql, [id], |row| row.get(0))?;
-        if is_held == is_on {
+        // The stop log can have the end of the one that is there.
+        if is_held == is_on && !(is_on && store.closed.is_some()) {
             return Err(if is_on {
                 Refusal::new(409, "held", "this conversation is on hold already")
             } else {
                 Refusal::new(409, "not-held", "this conversation is not on hold")
             });
         }
-        let ((), copied) = store.stop(self.clock.now(), &[act], |change| {
+        let (now, session) = (self.clock.now(), id.to_owned());
+        let act = match reason {
+            Some(reason) => Act::Hold { session, reason, since: Some(store.act_time(now)) },
+            None => Act::HoldEnded { session },
+        };
+        let ((), copied) = store.stop(now, &[act], |change| {
             change.staff_act(&json!({"by": by, "note": note}), Some(id), None)
         })?;
         Ok(json!({"held": is_on, "second_copy": copied}))

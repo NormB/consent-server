@@ -49,7 +49,7 @@ pub(crate) struct Passport {
     pub(crate) attestation: Attestation,
     pub(super) orig: String,
     pub(super) dest: Vec<String>,
-    pub(super) iat: u64,
+    pub(crate) iat: u64,
     pub(super) x5u: String,
     /// What was signed. It names a token better than the signature: of one with ECDSA
     /// anybody can make a second one that is good too.

@@ -1,6 +1,6 @@
 # Design of consent-server
 
-State: 25 December 2026. **Version 0.3 is built**: levels 0, 1 and 2, and one recorder. What is
+State: 25 December 2026. **Version 0.4 is built**: levels 0, 1 and 2, and one recorder. What is
 for later is a plan, and says so. This document says how it works and why. The exact
 rules are in [spec.md](spec.md); where the two differ, the specification holds.
 
@@ -141,6 +141,9 @@ The parts can be mapped to the consent record of ISO/IEC TS 27560 with the
 - **One no is a no for the whole.** A mixed recording cannot be split safely.
 - **Somebody joins:** with `parties = "all"` the answer changes to no until they have agreed. With
   `"one"` it stays as it is, unless they say no.
+- **Somebody leaves:** what is recorded from then on is without them, so it needs no yes of theirs. They
+  are in what was recorded before, so every other use still does. Their no stays a no for the call,
+  until the same person says yes on another line and a contact of theirs has confirmed both.
 - **Staff** are a party too. A standing record of theirs counts when the switchboard reports
   that they are logged in on that line.
 - **A program** is marked `machine`. It needs no consent and can give none.
@@ -344,15 +347,20 @@ An old copy of the database brings back withdrawn yeses, closed disputes, old co
 erased people, and the server cannot see from the file that it is old. So:
 
 1. **A stop log.** Each act that ends a yes is also written to a second file, on another volume
-   that is not part of the backup: a refusal, a withdrawal, a dispute, an erasure, a change of a
-   contact, somebody who joins, and whom a line is taken for. It is sealed. An erasure
+   that is not part of the backup: a refusal, a withdrawal, a dispute, a change of a contact,
+   somebody who joins or leaves, a stated child, a yes for less than the one before, and whom a line
+   is taken for. An erasure and a hold are there too, and end no yes. It is sealed. An erasure
    blanks the acts that name the person, and the chain over their hashes still holds. "Done" is
-   said when both are on disk. Beside it is a mark that says how far the database had come.
+   said when both are on disk. Beside it is a mark that says how far the database had come, and
+   a file that says which no was said again, and when.
 2. **At each start** the database is compared with the stop log, the mark and the last checkpoint.
    If it is behind, the missing acts are done again before the first answer. A yes that was lost
-   stays lost, which is safe.
+   stays lost, which is safe. If it was for less than an earlier one, that is an act, and the
+   earlier one ends too.
 3. **If the stop log is missing or too short**, the server stays closed until a named member of
-   staff releases it. The release is an entry of its own.
+   staff releases it. The release is an entry of its own. First it does what the good part of the
+   stop log has. If that is not enough, staff say whether this is the database that was in use or a
+   backup, and of a backup each yes ends.
 4. **A position is an epoch and a number.** Each restore begins a new random epoch, and a client
    that sees a new epoch drops every yes that it holds.
 
@@ -513,18 +521,21 @@ something was written, not whether it was true.
 | **0.1**, built | The server with levels 0 and 2, messages through a program of the operator, withdrawal, dispute and the withdrawal reference, "who relied on it", journal and stop log, and one recorder that really stops |
 | **0.2**, built | Level 1: the check of signed numbers, with the lists of the United States, and an emulation for tests |
 | **0.3**, built | What is made from a recording ends with it; what a text asks for; the end of stored data by age, deletion with a receipt, and holds; what is kept of a call without a yes, and objections |
-| After that | Questions from vcon-server and sipnab; a page where people see and stop their consents; tools for AI agents that may ask and stop; level 3; representatives; a second server |
+| **0.4**, built | A yes of a person says on which line it was asked, and a call can go on without somebody who has left |
+| After that | Questions from vcon-server and sipnab; what a store reports after a deletion ([SRV-171](spec.md#9-what-a-store-reports-after-a-deletion)); a page where people see and stop their consents; tools for AI agents that may ask and stop; level 3; representatives; a second server |
 
 No dates are promised. Shape: a library without network, files or clock (`consent`), one
-server program with one encrypted SQLite file, and a client library that holds the rule on the
+server program with one SQLite file in which what names a person is encrypted, and a client library that holds the rule on the
 age of a yes, so that nobody has to write it again.
 
 ## 11. Open
 
 - The gate, the stop log and the journal have been tested by us and used by nobody. Each can turn out
   differently in use.
-- Somebody who has left a conversation still has to have agreed: the server does not know which part
-  of it is without them.
+- For every use but the recording, somebody who has left a conversation still has to have agreed: the
+  server does not know which part of it is without them.
+- Somebody who says no, is cut off, dials in again and says yes is not recorded in that call, unless a
+  contact of theirs confirms both lines. Without that nobody knows that it is the same person.
 - One database, one writer: how many calls at a time it can serve was not measured.
 - The split between participant and person at level 0 is our own idea. Whether a law accepts
   consent for a line without a name, and whether 90 days are right, are questions for a lawyer.

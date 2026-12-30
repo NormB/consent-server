@@ -1,0 +1,451 @@
+{"start": ""}
+{"method": "PUT", "path": "/v1/people/per_john", "now": 1798483346147, "body": "{\"contacts\": [{\"kind\": \"personal-mobile\", \"value\": \"+12025550123\"}]}"}
+{"status": 200, "answer": {"second_copy": true}}
+{"method": "PUT", "path": "/v1/people/clerk", "now": 1798483346163, "body": "{\"contacts\": [], \"staff\": true}"}
+{"status": 200, "answer": {"second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483346169, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:26.173Z", "session": "ses_7gUVlv_-wYV7h4lcuNC8FQ"}}
+{"method": "POST", "path": "/v1/sessions/ses_7gUVlv_-wYV7h4lcuNC8FQ/evidence", "now": 1798483346174, "body": "{\"party\": 0, \"answers\": {\"transcribe\": true, \"record\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:26.174Z\", \"days\": 60, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_LH0QIgXnCTAzdaakypkYKA", "purpose": "record"}, {"handle": "rec_EtQVrN13fFzh1GvW_uwz2A", "purpose": "transcribe"}], "reference": "3505998544", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483346180, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": null, \"number\": \"+12025550199\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:26.183Z", "session": "ses_XvOMqASS60QMVmUBeXvaKg"}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483346184, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": \"clerk\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:26.187Z", "session": "ses_FxOCfWJA-ZPlA5le-tDc4g"}}
+{"method": "POST", "path": "/v1/sessions/ses_FxOCfWJA-ZPlA5le-tDc4g/evidence", "now": 1798483346188, "body": "{\"party\": 0, \"answers\": {\"train\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:26.188Z\", \"days\": 200, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_9kCWZLEEbkyxTcI4qqaH9w", "purpose": "train"}], "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_FxOCfWJA-ZPlA5le-tDc4g/evidence", "now": 1798483346192, "body": "{\"party\": 2, \"answers\": {\"transcribe\": true, \"record\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:26.192Z\", \"days\": 1, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_yBZyGmbbmb3xv3xyOp9ydQ", "purpose": "record"}, {"handle": "rec_qbcy0EaewUZq0rlTtbqUGQ", "purpose": "transcribe"}], "reference": "9326746026", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483346198, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": \"clerk\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:26.202Z", "session": "ses_JR0ZrExhuhOxxTH4tHqhuQ"}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483346204, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:26.21Z", "session": "ses_46jriudjwLmR8cDFXNw_yA"}}
+{"method": "POST", "path": "/v1/sessions/ses_46jriudjwLmR8cDFXNw_yA/evidence", "now": 1798483346212, "body": "{\"party\": 0, \"answers\": {\"record\": true, \"transcribe\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:26.212Z\", \"days\": 60, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_fk5qefDYpMBacjZsVtVxsA", "purpose": "record"}, {"handle": "rec_0i1lPFH7Dh-RBSSbsfbjJA", "purpose": "transcribe"}], "reference": "1371670791", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483346219, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": \"clerk\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:26.225Z", "session": "ses_KzvvfcmxV2WI36iXmSrukQ"}}
+{"method": "POST", "path": "/v1/sessions/ses_KzvvfcmxV2WI36iXmSrukQ/evidence", "now": 1798483346226, "body": "{\"party\": 0, \"answers\": {\"record\": true, \"train\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:26.226Z\", \"days\": 1, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_YT2gdrUKxOEaP4WXaq7Plw", "purpose": "record"}, {"handle": "rec_EvJ3e2bSujN7Y0dgS0bztQ", "purpose": "train"}], "reference": "6037471136", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_KzvvfcmxV2WI36iXmSrukQ/evidence", "now": 1798483346234, "body": "{\"party\": 2, \"answers\": {\"train\": true, \"record\": true, \"transcribe\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:26.234Z\", \"days\": 20, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_SobCYJhn68-TAC_YNJKRaQ", "purpose": "record"}, {"handle": "rec_DD33Wy4Emdt25IRV6yFCww", "purpose": "train"}, {"handle": "rec_DffAwEB8130-VGwdzcB70g", "purpose": "transcribe"}], "reference": "4670057395", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483346241, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": \"clerk\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:26.247Z", "session": "ses_Jis8oxslc58OJyRswu5pBg"}}
+{"method": "POST", "path": "/v1/sessions/ses_Jis8oxslc58OJyRswu5pBg/evidence", "now": 1798483346248, "body": "{\"party\": 0, \"answers\": {\"transcribe\": true, \"train\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:26.248Z\", \"days\": 20, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_Xms_pE_OuddlY81dQOWbyQ", "purpose": "train"}, {"handle": "rec_1kIKyL1-YPQgu3UJXyaPCg", "purpose": "transcribe"}], "reference": "3628276999", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483346255, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": null, \"number\": \"+12025550199\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:26.259Z", "session": "ses_ylR3iVYnw3fX_Ww-1sNioQ"}}
+{"method": "POST", "path": "/v1/sessions/ses_ylR3iVYnw3fX_Ww-1sNioQ/evidence", "now": 1798483346260, "body": "{\"party\": 0, \"answers\": {\"train\": true, \"transcribe\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:26.260Z\", \"days\": 60, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_9ll_MK99domVdHItQhGLLw", "purpose": "train"}, {"handle": "rec_CIXSubzxWNzYaLldHEUfvw", "purpose": "transcribe"}], "reference": "9334745665", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483346266, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:26.27Z", "session": "ses_gzQrtkEcwXSQIwfsjaIrIg"}}
+{"method": "POST", "path": "/v1/sessions/ses_gzQrtkEcwXSQIwfsjaIrIg/evidence", "now": 1798483346271, "body": "{\"party\": 0, \"answers\": {\"record\": true, \"train\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:26.271Z\", \"days\": 1, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_HeNOEI5cvuSy8swydfLqlA", "purpose": "record"}, {"handle": "rec_acycaKs0BKYtroL8oqE60A", "purpose": "train"}], "reference": "9188739097", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_ylR3iVYnw3fX_Ww-1sNioQ/hold", "now": 1798483347278, "body": "{\"by\": \"x\", \"reason\": \"billing\"}"}
+{"status": 200, "answer": {"held": true, "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483348584, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:28.588Z", "session": "ses_gEJy8MccWsWz9qidhC0cmg"}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483348890, "body": "{\"session\": \"ses_ylR3iVYnw3fX_Ww-1sNioQ\", \"party\": 0, \"purpose\": \"transcribe\"}"}
+{"status": 200, "answer": {"done": true, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/disputes", "now": 1798483350196, "body": "{\"session\": \"ses_ylR3iVYnw3fX_Ww-1sNioQ\", \"party\": 0, \"about\": \"ses_ylR3iVYnw3fX_Ww-1sNioQ\"}"}
+{"status": 404, "code": "unknown-party", "detail": "nobody in that call was taken for this person", "filed": null}
+{"method": "POST", "path": "/v1/sessions/ses_Jis8oxslc58OJyRswu5pBg/end", "now": 1798483350499, "body": "{}"}
+{"status": 200, "answer": {}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483350503, "body": "{\"reference\": \"3628276999\", \"call_date\": \"2026-12-28\", \"delete\": true}"}
+{"status": 200, "answer": {"done": true, "own_data": {"state": "removed"}, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_KzvvfcmxV2WI36iXmSrukQ/parties/2", "now": 1798483350543, "body": "{\"taken_for\": \"per_john\"}"}
+{"status": 409, "code": "known", "detail": "this line was taken for another person already", "filed": null}
+{"method": "POST", "path": "/v1/sessions/ses_Jis8oxslc58OJyRswu5pBg/end", "now": 1798483351547, "body": "{}"}
+{"status": 200, "answer": {}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483351551, "body": "{\"reference\": \"3628276999\", \"call_date\": \"2026-12-28\", \"delete\": false}"}
+{"status": 200, "answer": {"done": true, "own_data": {"state": "removed"}, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/objections", "now": 1798483351855, "body": "{\"session\": \"ses_KzvvfcmxV2WI36iXmSrukQ\", \"party\": 0}"}
+{"status": 200, "answer": {"done": true, "objection": "obj_PbooJTuEw0aN-1T5qzZteg", "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "reached": "person", "second_copy": true}}
+{"method": "POST", "path": "/v1/objections", "now": 1798483352161, "body": "{\"session\": \"ses_gEJy8MccWsWz9qidhC0cmg\", \"party\": 0}"}
+{"status": 200, "answer": {"done": true, "objection": "obj_PbooJTuEw0aN-1T5qzZteg", "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "reached": "person", "second_copy": true}}
+{"method": "DELETE", "path": "/v1/people/per_john", "now": 1798483353165, "body": ""}
+{"status": 200, "answer": {"second_copy": true}}
+{"method": "PUT", "path": "/v1/people/per_john", "now": 1798483353188, "body": "{\"contacts\": [{\"kind\": \"personal-mobile\", \"value\": \"+12025550123\"}]}"}
+{"status": 200, "answer": {"second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483354196, "body": "{\"session\": \"ses_7gUVlv_-wYV7h4lcuNC8FQ\", \"party\": 0, \"purpose\": null}"}
+{"status": 200, "answer": {"done": true, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483354502, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": null}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:34.508Z", "session": "ses_h0qpuH8bK5azZYj-EmYafA"}}
+{"method": "POST", "path": "/v1/sessions/ses_h0qpuH8bK5azZYj-EmYafA/evidence", "now": 1798483354509, "body": "{\"party\": 0, \"answers\": {\"record\": true, \"train\": true, \"transcribe\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:34.509Z\", \"days\": 200, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_FjqkqnJ9vL_jN13Mgo7w5A", "purpose": "record"}, {"handle": "rec_3rAvcHoFhQ0DRuUGvQQO1w", "purpose": "train"}, {"handle": "rec_VhY_H8frGP2MboarEFB8VQ", "purpose": "transcribe"}], "reference": "9143942349", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483355516, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:35.519Z", "session": "ses_ZN_2gFKKbwvk_NK9-mmtpQ"}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483355530, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:35.534Z", "session": "ses_PaSU179Zd4zMft_qLsrgag"}}
+{"method": "POST", "path": "/v1/sessions/ses_PaSU179Zd4zMft_qLsrgag/evidence", "now": 1798483355536, "body": "{\"party\": 0, \"answers\": {\"record\": true, \"train\": true, \"transcribe\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:35.536Z\", \"days\": 60, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_36CDM7iSr_-PbCRMKbRdIg", "purpose": "record"}, {"handle": "rec_o6_T5osEAnPqSRLSoG-oGQ", "purpose": "train"}, {"handle": "rec_VmcycI9hYYpaJzCrFr0YNQ", "purpose": "transcribe"}], "reference": "4846072455", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_PaSU179Zd4zMft_qLsrgag/hold", "now": 1798483355553, "body": "{\"by\": \"x\", \"reason\": \"billing\"}"}
+{"status": 200, "answer": {"held": true, "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483355858, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:35.865Z", "session": "ses_wMadV0S9WJDiORsE5H3hBg"}}
+{"method": "POST", "path": "/v1/sessions/ses_wMadV0S9WJDiORsE5H3hBg/evidence", "now": 1798483355866, "body": "{\"party\": 0, \"answers\": {\"train\": true, \"transcribe\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:35.866Z\", \"days\": 60, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_KD3K2oQ-pgoF0BOnasjkDg", "purpose": "train"}, {"handle": "rec_VDeRUU0H-87smS1-6mD1qg", "purpose": "transcribe"}], "reference": "0359990958", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_FxOCfWJA-ZPlA5le-tDc4g/hold", "now": 1798483356879, "body": "{\"by\": \"x\", \"reason\": \"billing\"}"}
+{"status": 200, "answer": {"held": true, "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_XvOMqASS60QMVmUBeXvaKg/evidence", "now": 1798483357185, "body": "{\"party\": 0, \"answers\": {\"record\": false}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:37.185Z\", \"scope\": \"all\", \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"reached": "conversation", "records": [{"handle": "rec_qtF3bt4EcsOf3qsxvoK5Ew", "purpose": "record"}], "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483357804, "body": "{\"session\": \"ses_gzQrtkEcwXSQIwfsjaIrIg\", \"party\": 0, \"purpose\": \"record\"}"}
+{"status": 200, "answer": {"done": true, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/disputes", "now": 1798483357819, "body": "{\"session\": \"ses_FxOCfWJA-ZPlA5le-tDc4g\", \"party\": 0}"}
+{"status": 200, "answer": {"dispute": "dis_r-asbPO-YAHsK7duBn5wpw", "second_copy": true}}
+{"method": "POST", "path": "/v1/disputes/dis_r-asbPO-YAHsK7duBn5wpw/close", "now": 1798483357836, "body": "{\"by\": \"x\", \"reason\": \"x\", \"outcome\": \"other-person\", \"calls\": []}"}
+{"status": 200, "answer": {"second_copy": true}}
+{"method": "POST", "path": "/v1/objections", "now": 1798483358144, "body": "{\"session\": \"ses_KzvvfcmxV2WI36iXmSrukQ\", \"party\": 0}"}
+{"status": 200, "answer": {"done": true, "objection": "obj_PbooJTuEw0aN-1T5qzZteg.8OZ7Dt0cfIzpQ7n-BiYENw", "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483359150, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": null}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:39.155Z", "session": "ses_y0JgYpzgKfkhMIWl8_OwIg"}}
+{"method": "POST", "path": "/v1/sessions/ses_y0JgYpzgKfkhMIWl8_OwIg/evidence", "now": 1798483359156, "body": "{\"party\": 0, \"answers\": {\"train\": true, \"transcribe\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:39.156Z\", \"days\": 20, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_z5mQ74DjyzEu7co_OiDtMQ", "purpose": "train"}, {"handle": "rec_hYYrpySSSpLPfGFMnIVhjg", "purpose": "transcribe"}], "reference": "2301552856", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_y0JgYpzgKfkhMIWl8_OwIg/evidence", "now": 1798483359161, "body": "{\"party\": 2, \"answers\": {\"transcribe\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:39.161Z\", \"days\": 200, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_NBqJQHy4cY0NaOUD_-0uTA", "purpose": "transcribe"}], "reference": "8985636403", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_Jis8oxslc58OJyRswu5pBg/parties/2", "now": 1798483360169, "body": "{\"taken_for\": \"per_john\"}"}
+{"status": 404, "code": "unknown-party", "detail": "the session has no such party", "filed": null}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483361177, "body": "{\"session\": \"ses_46jriudjwLmR8cDFXNw_yA\", \"party\": 0, \"purpose\": \"record\"}"}
+{"status": 200, "answer": {"done": true, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483361193, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"clerk\", \"number\": \"+12025550199\", \"staff_login\": true}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:41.197Z", "session": "ses_3ZYsuaa6SvkFtakytQ5JBw"}}
+{"method": "POST", "path": "/v1/sessions/ses_3ZYsuaa6SvkFtakytQ5JBw/evidence", "now": 1798483361197, "body": "{\"party\": 0, \"answers\": {\"transcribe\": true, \"record\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:41.197Z\", \"days\": 200, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_x3NNpdj_I1DPqx4yX3Z57A", "purpose": "record"}, {"handle": "rec_LczTchGW9kfRDW7v5mCrdQ", "purpose": "transcribe"}], "reference": "0197077063", "second_copy": true}}
+{"method": "POST", "path": "/v1/objections", "now": 1798483361212, "body": "{\"session\": \"ses_ylR3iVYnw3fX_Ww-1sNioQ\", \"party\": 0}"}
+{"status": 200, "answer": {"done": true, "objection": "obj_JkuvzUv7ICDTCU2gDqIojw", "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_ylR3iVYnw3fX_Ww-1sNioQ/end", "now": 1798483361231, "body": "{}"}
+{"status": 200, "answer": {}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483361235, "body": "{\"reference\": \"9334745665\", \"call_date\": \"2026-12-28\", \"delete\": false}"}
+{"status": 200, "answer": {"done": true, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483361251, "body": "{\"session\": \"ses_3ZYsuaa6SvkFtakytQ5JBw\", \"party\": 0, \"purpose\": \"record\"}"}
+{"status": 200, "answer": {"done": true, "reached": "person", "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483362258, "body": "{\"session\": \"ses_gEJy8MccWsWz9qidhC0cmg\", \"party\": 2, \"purpose\": \"record\"}"}
+{"status": 404, "code": "unknown-party", "detail": "the session has no such party", "filed": null}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483362563, "body": "{\"session\": \"ses_wMadV0S9WJDiORsE5H3hBg\", \"party\": 2, \"purpose\": \"transcribe\"}"}
+{"status": 404, "code": "unknown-party", "detail": "the session has no such party", "filed": null}
+{"method": "POST", "path": "/v1/sessions/ses_gzQrtkEcwXSQIwfsjaIrIg/end", "now": 1798483363568, "body": "{}"}
+{"status": 200, "answer": {}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483363572, "body": "{\"reference\": \"9188739097\", \"call_date\": \"2026-12-28\", \"delete\": true}"}
+{"status": 200, "answer": {"done": true, "own_data": {"state": "removed"}, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_JR0ZrExhuhOxxTH4tHqhuQ/evidence", "now": 1798483363878, "body": "{\"party\": 0, \"answers\": {\"record\": false}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:43.878Z\", \"scope\": \"all\", \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"reached": "conversation", "records": [{"handle": "rec_MyP6El29h1aip8WYoQ009Q", "purpose": "record"}], "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483363893, "body": "{\"session\": \"ses_gzQrtkEcwXSQIwfsjaIrIg\", \"party\": 0, \"purpose\": null}"}
+{"status": 200, "answer": {"done": true, "own_data": {"state": "removed"}, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/disputes", "now": 1798483363907, "body": "{\"session\": \"ses_KzvvfcmxV2WI36iXmSrukQ\", \"party\": 0, \"about\": \"ses_KzvvfcmxV2WI36iXmSrukQ\"}"}
+{"status": 404, "code": "unknown-party", "detail": "nobody in that call was taken for this person", "filed": null}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483363921, "body": "{\"session\": \"ses_wMadV0S9WJDiORsE5H3hBg\", \"party\": 0, \"purpose\": null}"}
+{"status": 200, "answer": {"done": true, "reached": "person", "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483363940, "body": "{\"session\": \"ses_wMadV0S9WJDiORsE5H3hBg\", \"party\": 2, \"purpose\": \"transcribe\"}"}
+{"status": 404, "code": "unknown-party", "detail": "the session has no such party", "filed": null}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483363953, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": null, \"number\": \"+12025550199\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": null}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:43.957Z", "session": "ses_oKX12--2TTkDy2ttXVMsdQ"}}
+{"method": "POST", "path": "/v1/sessions/ses_oKX12--2TTkDy2ttXVMsdQ/evidence", "now": 1798483363958, "body": "{\"party\": 0, \"answers\": {\"transcribe\": true, \"record\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:43.958Z\", \"days\": 60, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_F_xfjrvTmDPAltN1F1svQg", "purpose": "record"}, {"handle": "rec_eLNxMO1a-6AawnpqHZDXRg", "purpose": "transcribe"}], "reference": "3354297577", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_oKX12--2TTkDy2ttXVMsdQ/evidence", "now": 1798483363962, "body": "{\"party\": 2, \"answers\": {\"transcribe\": true, \"train\": true, \"record\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:43.962Z\", \"days\": 20, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_Ir2x3JZluMwuPVE3831U0w", "purpose": "record"}, {"handle": "rec_tDtSPG0FvgjT3pSJp9k7CQ", "purpose": "train"}, {"handle": "rec_HTdDzfeZz4mMZ44YjE9MSQ", "purpose": "transcribe"}], "reference": "8041661478", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483364268, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"clerk\", \"number\": \"+12025550199\", \"staff_login\": true}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:44.271Z", "session": "ses_zQVouvBDaM5YQWnSKVuv4w"}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483364282, "body": "{\"session\": \"ses_gEJy8MccWsWz9qidhC0cmg\", \"party\": 2, \"purpose\": null}"}
+{"status": 404, "code": "unknown-party", "detail": "the session has no such party", "filed": null}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483364586, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": \"clerk\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:44.589Z", "session": "ses_w76ZgUkSIv35TOVGhq_-8A"}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483364890, "body": "{\"session\": \"ses_JR0ZrExhuhOxxTH4tHqhuQ\", \"party\": 0, \"purpose\": \"record\"}"}
+{"status": 200, "answer": {"done": true, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_ylR3iVYnw3fX_Ww-1sNioQ/parties", "now": 1798483365195, "body": "{\"kind\": \"human\", \"taken_for\": null}"}
+{"status": 200, "answer": {"party": 2, "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_w76ZgUkSIv35TOVGhq_-8A/evidence", "now": 1798483365499, "body": "{\"party\": 0, \"answers\": {\"record\": false}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:45.499Z\", \"scope\": \"all\", \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"reached": "person", "records": [{"handle": "rec_m3EnKgzaoErFCN5DA77VrQ", "purpose": "record"}, {"handle": "rec_kechXZym65VQvpCXXVsZpg", "purpose": "record"}], "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483365804, "body": "{\"session\": \"ses_7gUVlv_-wYV7h4lcuNC8FQ\", \"party\": 0, \"purpose\": null}"}
+{"status": 200, "answer": {"done": true, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483366809, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"clerk\", \"number\": \"+12025550199\", \"staff_login\": true}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:46.812Z", "session": "ses_rgkVVaEsVtf9gwGn5_Vzrw"}}
+{"method": "POST", "path": "/v1/sessions/ses_rgkVVaEsVtf9gwGn5_Vzrw/evidence", "now": 1798483366813, "body": "{\"party\": 0, \"answers\": {\"transcribe\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:46.813Z\", \"days\": 60, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_gSYd91fiKsX6tCqlkON2ZQ", "purpose": "transcribe"}], "reference": "2412426333", "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483367118, "body": "{\"session\": \"ses_ZN_2gFKKbwvk_NK9-mmtpQ\", \"party\": 0, \"purpose\": \"transcribe\"}"}
+{"status": 200, "answer": {"done": true, "reached": "person", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_zQVouvBDaM5YQWnSKVuv4w/parties", "now": 1798483367133, "body": "{\"kind\": \"human\", \"taken_for\": \"clerk\"}"}
+{"status": 200, "answer": {"party": 2, "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483368137, "body": "{\"session\": \"ses_FxOCfWJA-ZPlA5le-tDc4g\", \"party\": 0, \"purpose\": \"record\"}"}
+{"status": 200, "answer": {"done": true, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/disputes", "now": 1798483368151, "body": "{\"session\": \"ses_h0qpuH8bK5azZYj-EmYafA\", \"party\": 0}"}
+{"status": 200, "answer": {"dispute": "dis_7SPYBAmiR_BrTk7uh4JSjg", "second_copy": true}}
+{"method": "POST", "path": "/v1/disputes", "now": 1798483369157, "body": "{\"session\": \"ses_KzvvfcmxV2WI36iXmSrukQ\", \"party\": 0}"}
+{"status": 200, "answer": {"dispute": "dis_22kQswOYXXbkggp53Dbkng", "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483370161, "body": "{\"session\": \"ses_gEJy8MccWsWz9qidhC0cmg\", \"party\": 2, \"purpose\": null}"}
+{"status": 404, "code": "unknown-party", "detail": "the session has no such party", "filed": null}
+{"method": "POST", "path": "/v1/sessions/ses_ZN_2gFKKbwvk_NK9-mmtpQ/evidence", "now": 1798483370465, "body": "{\"party\": 0, \"answers\": {\"record\": false}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:50.465Z\", \"scope\": \"all\", \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"reached": "person", "records": [{"handle": "rec_1kvH4kAgbd7JlL60aKrCdQ", "purpose": "record"}, {"handle": "rec_kechXZym65VQvpCXXVsZpg", "purpose": "record"}], "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_gEJy8MccWsWz9qidhC0cmg/evidence", "now": 1798483370775, "body": "{\"party\": 0, \"answers\": {\"record\": false}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:50.775Z\", \"scope\": \"this\", \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_YXkf1zGh82z28XqxjStHBg", "purpose": "record"}], "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_KzvvfcmxV2WI36iXmSrukQ/parties/0", "now": 1798483371079, "body": "{\"taken_for\": \"per_john\"}"}
+{"status": 200, "answer": {"party": 0, "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_zQVouvBDaM5YQWnSKVuv4w/hold", "now": 1798483371384, "body": "{\"by\": \"x\", \"reason\": \"billing\"}"}
+{"status": 200, "answer": {"held": true, "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483372389, "body": "{\"session\": \"ses_h0qpuH8bK5azZYj-EmYafA\", \"party\": 0, \"purpose\": \"record\"}"}
+{"status": 200, "answer": {"done": true, "reached": "person", "second_copy": true}}
+{"method": "POST", "path": "/v1/disputes", "now": 1798483373395, "body": "{\"session\": \"ses_46jriudjwLmR8cDFXNw_yA\", \"party\": 0, \"about\": \"ses_46jriudjwLmR8cDFXNw_yA\"}"}
+{"status": 404, "code": "unknown-party", "detail": "nobody in that call was taken for this person", "filed": null}
+{"method": "POST", "path": "/v1/sessions/ses_gEJy8MccWsWz9qidhC0cmg/parties/0", "now": 1798483374417, "body": "{\"taken_for\": \"per_john\"}"}
+{"status": 200, "answer": {"party": 0, "second_copy": true}}
+{"method": "POST", "path": "/v1/withdrawals", "now": 1798483374721, "body": "{\"session\": \"ses_zQVouvBDaM5YQWnSKVuv4w\", \"party\": 2, \"purpose\": \"transcribe\"}"}
+{"status": 200, "answer": {"done": true, "reached": "conversation", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483375025, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": \"clerk\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:55.027Z", "session": "ses_opFi9V_R2E_UccIHvX3RZA"}}
+{"method": "POST", "path": "/v1/sessions/ses_opFi9V_R2E_UccIHvX3RZA/evidence", "now": 1798483375028, "body": "{\"party\": 2, \"answers\": {\"transcribe\": true, \"record\": true, \"train\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:42:55.028Z\", \"days\": 20, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_TaONQtvvVgCPE_9vAvhzrg", "purpose": "record"}, {"handle": "rec_fvr2-OzPyFAqmE5Z8wq3DA", "purpose": "train"}, {"handle": "rec_o9grvok1ltnCoWdbTs-0ng", "purpose": "transcribe"}], "reference": "5133191615", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483376033, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:42:56.037Z", "session": "ses_c_PwlxtIwRoHQZK9aaAphQ"}}
+{"method": "POST", "path": "/v1/objections", "now": 1798483376048, "body": "{\"session\": \"ses_zQVouvBDaM5YQWnSKVuv4w\", \"party\": 0}"}
+{"status": 200, "answer": {"done": true, "objection": "obj_pTIFLNzfigVe71Zh9EsyCw", "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "reached": "person", "second_copy": true}}
+{"method": "POST", "path": "/v1/objections", "now": 1798483376352, "body": "{\"session\": \"ses_zQVouvBDaM5YQWnSKVuv4w\", \"party\": 0}"}
+{"status": 200, "answer": {"done": true, "objection": "obj_pTIFLNzfigVe71Zh9EsyCw", "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "reached": "person", "second_copy": true}}
+{"method": "POST", "path": "/v1/disputes/dis_22kQswOYXXbkggp53Dbkng/close", "now": 1798483376365, "body": "{\"by\": \"x\", \"reason\": \"x\", \"outcome\": \"same-person\", \"calls\": []}"}
+{"status": 200, "answer": {"second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483398369, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:43:18.372Z", "session": "ses_z1WVTffJNEceQETGbFnFyw"}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483398373, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": null, \"number\": \"+12025550199\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": \"clerk\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:43:18.375Z", "session": "ses_Q27-kXG1qBRHEvjwbPCvCQ"}}
+{"method": "POST", "path": "/v1/sessions/ses_Q27-kXG1qBRHEvjwbPCvCQ/evidence", "now": 1798483398376, "body": "{\"party\": 0, \"answers\": {\"record\": true, \"train\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:43:18.376Z\", \"days\": 20, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_qqq8C8mO-oVz5vkx8SKdcw", "purpose": "record"}, {"handle": "rec_SWFQQ_lCQKK25j4HrYgdqw", "purpose": "train"}], "reference": "8251825805", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_Q27-kXG1qBRHEvjwbPCvCQ/evidence", "now": 1798483398381, "body": "{\"party\": 2, \"answers\": {\"train\": true, \"transcribe\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:43:18.381Z\", \"days\": 60, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_CDGPhbLvL4AGjcVcnr0RBQ", "purpose": "train"}, {"handle": "rec_2qJOUla1uUZ_mF4ogKkv-g", "purpose": "transcribe"}], "reference": "5007197396", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483398385, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"clerk\", \"number\": \"+12025550199\", \"staff_login\": false}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:43:18.388Z", "session": "ses_xR5HzO28nATeWxoj1ataZA"}}
+{"method": "POST", "path": "/v1/sessions/ses_xR5HzO28nATeWxoj1ataZA/evidence", "now": 1798483398389, "body": "{\"party\": 0, \"answers\": {\"record\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:43:18.389Z\", \"days\": 20, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_BsNfSJ1Oh0M-UNbmijlGaA", "purpose": "record"}], "reference": "6569490313", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483398392, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"per_john\", \"number\": \"+12025550123\"}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": null}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:43:18.395Z", "session": "ses_HyjP2FoJuz0X5y-eb3Enzw"}}
+{"method": "POST", "path": "/v1/sessions/ses_HyjP2FoJuz0X5y-eb3Enzw/evidence", "now": 1798483398396, "body": "{\"party\": 2, \"answers\": {\"record\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:43:18.396Z\", \"days\": 20, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_AnVnkMDlx0YniD7aTAXyEQ", "purpose": "record"}], "reference": "8975054367", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483398399, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": null, \"number\": \"+12025550199\"}, {\"kind\": \"machine\"}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:43:18.402Z", "session": "ses_g-1VAmfaZTxOuFf9mQkfdg"}}
+{"method": "POST", "path": "/v1/sessions/ses_g-1VAmfaZTxOuFf9mQkfdg/evidence", "now": 1798483398402, "body": "{\"party\": 0, \"answers\": {\"train\": true, \"transcribe\": true, \"record\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:43:18.402Z\", \"days\": 200, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_EkYVzCtVljCHLcFvViMTNw", "purpose": "record"}, {"handle": "rec_wpCTBaUGLoZjW9lVYNDjdg", "purpose": "train"}, {"handle": "rec_s2dLpzClcKTQk8PR_xGJuw", "purpose": "transcribe"}], "reference": "6538594199", "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions", "now": 1798483398406, "body": "{\"parties\": [{\"kind\": \"human\", \"taken_for\": \"clerk\", \"number\": \"+12025550199\", \"staff_login\": true}, {\"kind\": \"machine\"}, {\"kind\": \"human\", \"taken_for\": null}]}"}
+{"status": 200, "answer": {"began": "2026-12-28T18:43:18.408Z", "session": "ses_c6KCP9QIQDqAlDwtkEZkTg"}}
+{"method": "POST", "path": "/v1/sessions/ses_c6KCP9QIQDqAlDwtkEZkTg/evidence", "now": 1798483398409, "body": "{\"party\": 0, \"answers\": {\"train\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:43:18.409Z\", \"days\": 60, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_yzq_eQTe1Zisw0DscTCSvQ", "purpose": "train"}], "second_copy": true}}
+{"method": "POST", "path": "/v1/sessions/ses_c6KCP9QIQDqAlDwtkEZkTg/evidence", "now": 1798483398413, "body": "{\"party\": 2, \"answers\": {\"record\": true}, \"by\": \"key-press\", \"at\": \"2026-12-28T18:43:18.413Z\", \"days\": 1, \"prompt\": {\"id\": \"p\", \"version\": 1, \"language\": \"en\"}}"}
+{"status": 200, "answer": {"records": [{"handle": "rec_oxJaXUaEsNG17Yf_cPIZ6w", "purpose": "record"}], "reference": "3508409054", "second_copy": true}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398416, "body": "{\"purpose\": \"record\", \"session\": \"ses_7gUVlv_-wYV7h4lcuNC8FQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "withdrawn", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398419, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_7gUVlv_-wYV7h4lcuNC8FQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "withdrawn", "party": 0}, {"code": "source-withdrawn", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398422, "body": "{\"purpose\": \"train\", \"session\": \"ses_7gUVlv_-wYV7h4lcuNC8FQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "withdrawn", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398426, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_7gUVlv_-wYV7h4lcuNC8FQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "withdrawn", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398429, "body": "{\"purpose\": \"record\", \"session\": \"ses_XvOMqASS60QMVmUBeXvaKg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "refused", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398432, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_XvOMqASS60QMVmUBeXvaKg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "source-refused", "party": 0}, {"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398435, "body": "{\"purpose\": \"train\", \"session\": \"ses_XvOMqASS60QMVmUBeXvaKg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "no-person", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398438, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_XvOMqASS60QMVmUBeXvaKg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398441, "body": "{\"purpose\": \"record\", \"session\": \"ses_FxOCfWJA-ZPlA5le-tDc4g\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "withdrawn", "party": 0}, {"code": "withdrawn", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398444, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_FxOCfWJA-ZPlA5le-tDc4g\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "source-withdrawn", "party": 0}, {"code": "source-withdrawn", "party": 2}, {"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398448, "body": "{\"purpose\": \"train\", \"session\": \"ses_FxOCfWJA-ZPlA5le-tDc4g\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "no-person", "party": 0}, {"code": "not-covered", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398451, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_FxOCfWJA-ZPlA5le-tDc4g\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398454, "body": "{\"purpose\": \"record\", \"session\": \"ses_JR0ZrExhuhOxxTH4tHqhuQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "refused", "party": 0}, {"code": "withdrawn", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398458, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_JR0ZrExhuhOxxTH4tHqhuQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "source-refused", "party": 0}, {"code": "source-withdrawn", "party": 2}, {"code": "no-record", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398461, "body": "{\"purpose\": \"train\", \"session\": \"ses_JR0ZrExhuhOxxTH4tHqhuQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "no-person", "party": 0}, {"code": "not-covered", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398464, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_JR0ZrExhuhOxxTH4tHqhuQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398467, "body": "{\"purpose\": \"record\", \"session\": \"ses_46jriudjwLmR8cDFXNw_yA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "withdrawn", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398470, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_46jriudjwLmR8cDFXNw_yA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "source-withdrawn", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398472, "body": "{\"purpose\": \"train\", \"session\": \"ses_46jriudjwLmR8cDFXNw_yA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "no-person", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398475, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_46jriudjwLmR8cDFXNw_yA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398478, "body": "{\"purpose\": \"record\", \"session\": \"ses_KzvvfcmxV2WI36iXmSrukQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "withdrawn", "party": 2}, {"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398482, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_KzvvfcmxV2WI36iXmSrukQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}, {"code": "source-withdrawn", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398485, "body": "{\"purpose\": \"train\", \"session\": \"ses_KzvvfcmxV2WI36iXmSrukQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398489, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_KzvvfcmxV2WI36iXmSrukQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398493, "body": "{\"purpose\": \"record\", \"session\": \"ses_Jis8oxslc58OJyRswu5pBg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "deleted", "detail": "somebody of this conversation asked for its deletion"}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398496, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_Jis8oxslc58OJyRswu5pBg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "deleted", "detail": "somebody of this conversation asked for its deletion"}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398498, "body": "{\"purpose\": \"train\", \"session\": \"ses_Jis8oxslc58OJyRswu5pBg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "deleted", "detail": "somebody of this conversation asked for its deletion"}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398501, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_Jis8oxslc58OJyRswu5pBg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "deleted", "detail": "somebody of this conversation asked for its deletion"}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398504, "body": "{\"purpose\": \"record\", \"session\": \"ses_ylR3iVYnw3fX_Ww-1sNioQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "withdrawn", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398507, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_ylR3iVYnw3fX_Ww-1sNioQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "withdrawn", "party": 0}, {"code": "source-withdrawn", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398510, "body": "{\"purpose\": \"train\", \"session\": \"ses_ylR3iVYnw3fX_Ww-1sNioQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "withdrawn", "party": 0}, {"code": "no-person", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398513, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_ylR3iVYnw3fX_Ww-1sNioQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "withdrawn", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398516, "body": "{\"purpose\": \"record\", \"session\": \"ses_gzQrtkEcwXSQIwfsjaIrIg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "deleted", "detail": "somebody of this conversation asked for its deletion"}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398519, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_gzQrtkEcwXSQIwfsjaIrIg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "deleted", "detail": "somebody of this conversation asked for its deletion"}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398521, "body": "{\"purpose\": \"train\", \"session\": \"ses_gzQrtkEcwXSQIwfsjaIrIg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "deleted", "detail": "somebody of this conversation asked for its deletion"}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398524, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_gzQrtkEcwXSQIwfsjaIrIg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "deleted", "detail": "somebody of this conversation asked for its deletion"}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398527, "body": "{\"purpose\": \"record\", \"session\": \"ses_gEJy8MccWsWz9qidhC0cmg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398530, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_gEJy8MccWsWz9qidhC0cmg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398534, "body": "{\"purpose\": \"train\", \"session\": \"ses_gEJy8MccWsWz9qidhC0cmg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398537, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_gEJy8MccWsWz9qidhC0cmg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398540, "body": "{\"purpose\": \"record\", \"session\": \"ses_h0qpuH8bK5azZYj-EmYafA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398543, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_h0qpuH8bK5azZYj-EmYafA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398547, "body": "{\"purpose\": \"train\", \"session\": \"ses_h0qpuH8bK5azZYj-EmYafA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}, {"code": "no-person", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398550, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_h0qpuH8bK5azZYj-EmYafA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398553, "body": "{\"purpose\": \"record\", \"session\": \"ses_ZN_2gFKKbwvk_NK9-mmtpQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398557, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_ZN_2gFKKbwvk_NK9-mmtpQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398560, "body": "{\"purpose\": \"train\", \"session\": \"ses_ZN_2gFKKbwvk_NK9-mmtpQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398564, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_ZN_2gFKKbwvk_NK9-mmtpQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398567, "body": "{\"purpose\": \"record\", \"session\": \"ses_PaSU179Zd4zMft_qLsrgag\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398570, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_PaSU179Zd4zMft_qLsrgag\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398573, "body": "{\"purpose\": \"train\", \"session\": \"ses_PaSU179Zd4zMft_qLsrgag\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398577, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_PaSU179Zd4zMft_qLsrgag\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398581, "body": "{\"purpose\": \"record\", \"session\": \"ses_wMadV0S9WJDiORsE5H3hBg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398585, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_wMadV0S9WJDiORsE5H3hBg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398589, "body": "{\"purpose\": \"train\", \"session\": \"ses_wMadV0S9WJDiORsE5H3hBg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398593, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_wMadV0S9WJDiORsE5H3hBg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398596, "body": "{\"purpose\": \"record\", \"session\": \"ses_y0JgYpzgKfkhMIWl8_OwIg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398600, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_y0JgYpzgKfkhMIWl8_OwIg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398603, "body": "{\"purpose\": \"train\", \"session\": \"ses_y0JgYpzgKfkhMIWl8_OwIg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "disputed", "party": 0}, {"code": "no-person", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398607, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_y0JgYpzgKfkhMIWl8_OwIg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398610, "body": "{\"purpose\": \"record\", \"session\": \"ses_3ZYsuaa6SvkFtakytQ5JBw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "withdrawn", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398613, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_3ZYsuaa6SvkFtakytQ5JBw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "source-withdrawn", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398617, "body": "{\"purpose\": \"train\", \"session\": \"ses_3ZYsuaa6SvkFtakytQ5JBw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "reasons": [{"code": "not-covered", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398620, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_3ZYsuaa6SvkFtakytQ5JBw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 149}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398623, "body": "{\"purpose\": \"record\", \"session\": \"ses_oKX12--2TTkDy2ttXVMsdQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"agreed_since": "2026-12-28T18:42:44Z", "allow": true, "basis": [{"level": 0, "method": "claim", "party": 0, "record": "rec_F_xfjrvTmDPAltN1F1svQg"}, {"level": 0, "method": "claim", "party": 2, "record": "rec_Ir2x3JZluMwuPVE3831U0w"}], "decision": "dec_Je-8_9GFTklJ8TggLbXpTg", "max_age_s": 60, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 150}, "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398626, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_oKX12--2TTkDy2ttXVMsdQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"agreed_since": "2026-12-28T18:42:44Z", "allow": true, "basis": [{"level": 0, "method": "claim", "party": 0, "record": "rec_eLNxMO1a-6AawnpqHZDXRg"}, {"level": 0, "method": "claim", "party": 2, "record": "rec_HTdDzfeZz4mMZ44YjE9MSQ"}], "decision": "dec_JG7M5jHkEs4wmW6twKtp9A", "max_age_s": 60, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "rules": 1, "sources": [{"party": 0, "purpose": "record", "record": "rec_F_xfjrvTmDPAltN1F1svQg"}, {"party": 2, "purpose": "record", "record": "rec_Ir2x3JZluMwuPVE3831U0w"}]}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398629, "body": "{\"purpose\": \"train\", \"session\": \"ses_oKX12--2TTkDy2ttXVMsdQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "reasons": [{"code": "no-person", "party": 0}, {"code": "no-person", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398632, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_oKX12--2TTkDy2ttXVMsdQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398635, "body": "{\"purpose\": \"record\", \"session\": \"ses_zQVouvBDaM5YQWnSKVuv4w\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "reasons": [{"code": "withdrawn", "party": 0}, {"code": "withdrawn", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398638, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_zQVouvBDaM5YQWnSKVuv4w\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "reasons": [{"code": "withdrawn", "party": 2}, {"code": "source-withdrawn", "party": 0}, {"code": "source-withdrawn", "party": 2}, {"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398641, "body": "{\"purpose\": \"train\", \"session\": \"ses_zQVouvBDaM5YQWnSKVuv4w\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "reasons": [{"code": "not-covered", "party": 0}, {"code": "not-covered", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398645, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_zQVouvBDaM5YQWnSKVuv4w\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398648, "body": "{\"purpose\": \"record\", \"session\": \"ses_w76ZgUkSIv35TOVGhq_-8A\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "reasons": [{"code": "withdrawn", "party": 2}, {"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398651, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_w76ZgUkSIv35TOVGhq_-8A\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "reasons": [{"code": "disputed", "party": 0}, {"code": "source-withdrawn", "party": 2}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398654, "body": "{\"purpose\": \"train\", \"session\": \"ses_w76ZgUkSIv35TOVGhq_-8A\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "reasons": [{"code": "disputed", "party": 0}, {"code": "not-covered", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398659, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_w76ZgUkSIv35TOVGhq_-8A\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398662, "body": "{\"purpose\": \"record\", \"session\": \"ses_rgkVVaEsVtf9gwGn5_Vzrw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 151}, "reasons": [{"code": "withdrawn", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398665, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_rgkVVaEsVtf9gwGn5_Vzrw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"agreed_since": "2026-12-28T18:42:47Z", "allow": true, "basis": [{"level": 2, "method": "staff-login", "party": 0, "record": "rec_gSYd91fiKsX6tCqlkON2ZQ"}], "decision": "dec_sHXXxu7V0CKeitgFLcazBw", "max_age_s": 60, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398668, "body": "{\"purpose\": \"train\", \"session\": \"ses_rgkVVaEsVtf9gwGn5_Vzrw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "not-covered", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398672, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_rgkVVaEsVtf9gwGn5_Vzrw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398675, "body": "{\"purpose\": \"record\", \"session\": \"ses_opFi9V_R2E_UccIHvX3RZA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398678, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_opFi9V_R2E_UccIHvX3RZA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398682, "body": "{\"purpose\": \"train\", \"session\": \"ses_opFi9V_R2E_UccIHvX3RZA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398685, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_opFi9V_R2E_UccIHvX3RZA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398689, "body": "{\"purpose\": \"record\", \"session\": \"ses_c_PwlxtIwRoHQZK9aaAphQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398691, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_c_PwlxtIwRoHQZK9aaAphQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398695, "body": "{\"purpose\": \"train\", \"session\": \"ses_c_PwlxtIwRoHQZK9aaAphQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398698, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_c_PwlxtIwRoHQZK9aaAphQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398701, "body": "{\"purpose\": \"record\", \"session\": \"ses_z1WVTffJNEceQETGbFnFyw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398705, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_z1WVTffJNEceQETGbFnFyw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398708, "body": "{\"purpose\": \"train\", \"session\": \"ses_z1WVTffJNEceQETGbFnFyw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398712, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_z1WVTffJNEceQETGbFnFyw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398715, "body": "{\"purpose\": \"record\", \"session\": \"ses_Q27-kXG1qBRHEvjwbPCvCQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "withdrawn", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398718, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_Q27-kXG1qBRHEvjwbPCvCQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398722, "body": "{\"purpose\": \"train\", \"session\": \"ses_Q27-kXG1qBRHEvjwbPCvCQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "reasons": [{"code": "no-person", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398725, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_Q27-kXG1qBRHEvjwbPCvCQ\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 152}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398729, "body": "{\"purpose\": \"record\", \"session\": \"ses_xR5HzO28nATeWxoj1ataZA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"agreed_since": "2026-12-28T18:43:19Z", "allow": true, "basis": [{"level": 0, "method": "claim", "party": 0, "record": "rec_BsNfSJ1Oh0M-UNbmijlGaA"}], "decision": "dec_VePJGb-uXh9QiOKX5mAnQg", "max_age_s": 60, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 153}, "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398732, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_xR5HzO28nATeWxoj1ataZA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 153}, "reasons": [{"code": "source-withdrawn", "party": 0}, {"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398736, "body": "{\"purpose\": \"train\", \"session\": \"ses_xR5HzO28nATeWxoj1ataZA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 153}, "reasons": [{"code": "not-covered", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398741, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_xR5HzO28nATeWxoj1ataZA\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 153}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398744, "body": "{\"purpose\": \"record\", \"session\": \"ses_HyjP2FoJuz0X5y-eb3Enzw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 153}, "reasons": [{"code": "disputed", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398748, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_HyjP2FoJuz0X5y-eb3Enzw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 153}, "reasons": [{"code": "disputed", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398752, "body": "{\"purpose\": \"train\", \"session\": \"ses_HyjP2FoJuz0X5y-eb3Enzw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 153}, "reasons": [{"code": "disputed", "party": 0}, {"code": "no-person", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398756, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_HyjP2FoJuz0X5y-eb3Enzw\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 153}, "programs": [1], "reasons": [{"code": "disputed", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398760, "body": "{\"purpose\": \"record\", \"session\": \"ses_g-1VAmfaZTxOuFf9mQkfdg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"agreed_since": "2026-12-28T18:43:19Z", "allow": true, "basis": [{"level": 0, "method": "claim", "party": 0, "record": "rec_EkYVzCtVljCHLcFvViMTNw"}], "decision": "dec_Zr7WQmid5PmG8HKGu91FVA", "max_age_s": 60, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 154}, "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398764, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_g-1VAmfaZTxOuFf9mQkfdg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"agreed_since": "2026-12-28T18:43:19Z", "allow": true, "basis": [{"level": 0, "method": "claim", "party": 0, "record": "rec_s2dLpzClcKTQk8PR_xGJuw"}], "decision": "dec_Y266u-0zXFX1HHeQMrUjsw", "max_age_s": 60, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 155}, "rules": 1, "sources": [{"party": 0, "purpose": "record", "record": "rec_EkYVzCtVljCHLcFvViMTNw"}]}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398769, "body": "{\"purpose\": \"train\", \"session\": \"ses_g-1VAmfaZTxOuFf9mQkfdg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 155}, "reasons": [{"code": "no-person", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398773, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_g-1VAmfaZTxOuFf9mQkfdg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}, {"days": 30, "fields": ["ip"], "lawful_basis": "legitimate_interests", "name": "fraud"}], "places": 2, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 155}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398776, "body": "{\"purpose\": \"record\", \"session\": \"ses_c6KCP9QIQDqAlDwtkEZkTg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 155}, "reasons": [{"code": "withdrawn", "party": 0}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398779, "body": "{\"purpose\": \"transcribe\", \"session\": \"ses_c6KCP9QIQDqAlDwtkEZkTg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 155}, "reasons": [{"code": "source-withdrawn", "party": 0}, {"code": "no-record", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398783, "body": "{\"purpose\": \"train\", \"session\": \"ses_c6KCP9QIQDqAlDwtkEZkTg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 155}, "reasons": [{"code": "no-person", "party": 2}], "rules": 1}}
+{"method": "POST", "path": "/v1/decisions", "now": 1798483398787, "body": "{\"purpose\": \"call-data\", \"session\": \"ses_c6KCP9QIQDqAlDwtkEZkTg\", \"used_by\": \"x\"}"}
+{"status": 200, "answer": {"allow": false, "other_basis": [{"days": 100, "fields": ["start"], "lawful_basis": "contract", "name": "billing"}], "places": 3, "position": {"epoch": "ajlXWlYNU4Cp8EAxauiKHQ", "seq": 155}, "programs": [1], "reasons": [{"code": "no-record", "party": 0}, {"code": "no-record", "party": 2}], "rules": 1}}

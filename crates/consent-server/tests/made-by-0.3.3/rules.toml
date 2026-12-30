@@ -1,0 +1,29 @@
+version = 1
+operator = 'Example Bank'
+[purpose.record]
+about = 'participant'
+[purpose.transcribe]
+about = 'participant'
+[purpose.train]
+about = 'person'
+level = 0
+allow_weak = true
+[purpose.call-data]
+about = 'participant'
+[basis.billing]
+lawful_basis = 'contract'
+fields = ['start']
+days = 100
+document = 'section 2'
+responsible = 'role:billing'
+review = 9999-12-31
+[basis.fraud]
+lawful_basis = 'legitimate_interests'
+fields = ['ip']
+days = 30
+document = 'assessment 7'
+responsible = 'role:security'
+review = 9999-12-31
+[keep]
+call_days = 5
+record_days = 10

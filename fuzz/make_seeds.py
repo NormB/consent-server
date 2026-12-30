@@ -173,6 +173,10 @@ def stop_logs():
     position = f"epoch {3:020}\n"
     save("stop_log", "three-acts", f"{lines}\0header.payload.signature\n\0{position}")
     save("stop_log", "new", f"\0\0{position}")
+    place = f"epoch {2:020}"
+    code = hmac.new(b"\x07" * 48, b"said again" + place.encode() + b"rec_a", hashlib.sha384).digest()
+    again = f"rec_a {text(code)} {place}\n"
+    save("stop_log", "said-again", f"{lines}\0\0{position}\0{again}{again}")
     save("stop_log", "unfinished-line", f"{lines}4 dGhy\0one\ntwo\0{position}")
     save("stop_log", "damaged-line", f"{lines.replace('3 ', '4 ')}\0\0{position}")
 

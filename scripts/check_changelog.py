@@ -8,7 +8,8 @@
       - Limit: what it does not do.
       - Docs: [page](link).
 
-CONTRIBUTING.md, "Changelog entries", states the rules for people. Exits 0, or
+A release with security fixes says only NOTICE about them, before its first
+heading. CONTRIBUTING.md, "Changelog entries", states the rules for people. Exits 0, or
 1 with one line for each thing that is wrong.
 """
 
@@ -17,7 +18,8 @@ import re
 import sys
 
 HEADINGS = ("Added", "Changed", "Deprecated", "Removed", "Fixed", "Security")
-LABELS = ("Was", "Effect", "Do", "Limit", "Docs")
+LABELS = ("Effect", "Do", "Limit", "Docs")
+NOTICE = "This release contains security fixes. Install it."
 LEAD_WORDS = 15
 BULLET_WORDS = 25
 
@@ -57,8 +59,8 @@ def problems_of(lines):
     heading, lead, labels = False, None, []
 
     def end():
-        if lead is not None and not {"Effect", "Was"} & set(labels):
-            yield f"{lead}: neither Effect: nor Was:"
+        if lead is not None and "Effect" not in labels:
+            yield f"{lead}: no Effect:"
 
     for indent, text in items(lines):
         if indent == 2 and lead is not None:
@@ -83,7 +85,7 @@ def problems_of(lines):
                 yield f"{text[:40]!r} is not one bold sentence"
             elif words(text) > LEAD_WORDS:
                 yield f"{text[:40]!r} has {words(text)} words, at most {LEAD_WORDS}"
-        else:
+        elif heading or text != NOTICE:
             yield f"{text[:40]!r} is not part of an entry"
     yield from end()
 

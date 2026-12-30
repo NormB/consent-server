@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use consent_client::{Client, Error, boot_time};
+use consent_client::{Client, Error, boot_time, is_on_hold};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -315,6 +315,10 @@ impl Places {
         }
         if !client.takes(&answer) {
             // An emulation can hand nothing on.
+            return Ok(Handed::Later);
+        }
+        if is_on_hold(&answer) {
+            // Nothing is removed. What was agreed to is handed on when the hold has ended.
             return Ok(Handed::Later);
         }
         match answer["state"].as_str() {

@@ -56,9 +56,14 @@ impl Scene {
 
     /// The program, with how to reach the server.
     fn command(&self, name: &str) -> Command {
+        self.command_as("recorder", name)
+    }
+
+    fn command_as(&self, role: &str, name: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_consent-client"));
         command.args([name, "--url", &self.server.url]);
-        command.arg("--token-file").arg(self.server.files.place.join("recorder.token"));
+        let token = self.server.files.place.join(format!("{role}.token"));
+        command.arg("--token-file").arg(token);
         command.arg("--ca").arg(common::certificates().join("ca.pem"));
         command
     }
@@ -376,6 +381,56 @@ fn only_what_everybody_agreed_to_leaves_the_closed_folder() {
     assert_eq!(scene.handed_on().len(), 1);
 }
 
+/// The yes was there all the time. Nobody knew who else was.
+#[test]
+fn nothing_of_the_time_with_an_unknown_line_leaves_the_closed_folder() {
+    let mut scene = Scene::new("gate-unknown");
+    scene.start_gate();
+    let call = scene.call("unknown");
+    scene.press(&call, true);
+    scene.recorded();
+    let path = format!("/v1/sessions/{call}/parties");
+    let robot = json!({"kind": "robot"});
+    scene.server.post("switchboard", &path, &robot).expect_err("no such kind");
+    let joined = scene.server.now();
+    let handed_on = |count: usize| move |scene: &Scene| scene.handed_on().len() == count;
+    scene.until("it stops", Duration::from_secs(4), |scene| !scene.is_recording());
+    scene.until("it is handed on", Duration::from_secs(4), handed_on(1));
+    std::thread::sleep(Duration::from_millis(1100));
+    let left = scene.server.now();
+    scene.server.post("switchboard", &format!("{path}/2/left"), &json!({})).expect("it has left");
+    scene.recorded();
+    scene.press(&call, false);
+    scene.until("it stops", Duration::from_secs(4), |scene| !scene.is_recording());
+    scene.until("it is handed on", Duration::from_secs(4), handed_on(2));
+    let files = scene.handed_on();
+    let (before, after) = (times(&files[0]), times(&files[1]));
+    assert!(before.len() > 10 && before.iter().all(|time| *time <= joined), "{joined} {before:?}");
+    assert!(after.len() > 10 && after.iter().all(|time| *time >= left), "{left} {after:?}");
+}
+
+#[test]
+fn nothing_of_a_call_on_hold_leaves_the_closed_folder_or_is_deleted() {
+    let mut scene = Scene::new("gate-held");
+    scene.start_gate();
+    let call = scene.call("held");
+    let filed = scene.server.press(&call, 0, &json!({"record": true})).expect("filed");
+    scene.recorded();
+    let path = format!("/v1/sessions/{call}/hold");
+    let hold = json!({"by": "A. Clerk", "reason": "legal-hold"});
+    scene.server.post("staff", &path, &hold).expect("on hold");
+    let day = &scene.server.time()[..10];
+    let body = json!({"reference": filed["reference"], "call_date": day, "delete": true});
+    scene.server.post("website", "/v1/withdrawals", &body).expect("done");
+    scene.until("it stops", Duration::from_secs(4), |scene| !scene.is_recording());
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!((scene.closed(), scene.handed_on().len()), (1, 0));
+    // The deletion is done when nothing keeps it any more.
+    scene.server.post("staff", &format!("{path}/end"), &json!({"by": "A. Clerk"})).expect("over");
+    scene.until("it is deleted", Duration::from_secs(15), |scene| scene.closed() == 0);
+    assert_eq!(scene.handed_on().len(), 0);
+}
+
 #[test]
 fn a_recording_begins_when_the_relay_has_the_call() {
     let mut scene = Scene::new("gate-early");
@@ -428,45 +483,137 @@ fn without_the_server_a_yes_lives_to_its_end_and_no_longer() {
     assert_eq!((done.status.code(), done.stdout.len()), (Some(3), 0));
 }
 
-/// A server that says yes once, for 4 seconds. After that it takes each connection and says
-/// nothing.
-fn server_that_falls_silent() -> String {
+/// A server that says yes for this time. It takes each connection, and says nothing on those that
+/// `is_silent` names. Returns its address, and when each question came that got the yes.
+fn server_with_silence(
+    max_age_s: u64,
+    is_silent: fn(usize) -> bool,
+) -> (String, std::sync::mpsc::Receiver<Instant>) {
+    let (sender, asked) = std::sync::mpsc::channel();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let url = format!("http://{}", listener.local_addr().expect("an address"));
     std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("a connection");
-        let mut request = [0; 4096];
-        let mut len = 0;
-        while !request[..len].ends_with(b"}") {
-            len += stream.read(&mut request[len..]).expect("a request");
-        }
-        let body = json!({
-            "allow": true, "decision": "dec_1", "max_age_s": 4,
-            "agreed_since": "2026-12-25T10:00:00Z", "position": {"epoch": "e", "seq": 1},
-        });
-        let body = body.to_string();
-        let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
-        write!(stream, "{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len()).expect("sent");
-        drop(stream);
         // They stay open until the test ends.
-        let _silent: Vec<_> = listener.incoming().collect();
+        let mut silent = Vec::new();
+        for (number, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.expect("a connection");
+            if is_silent(number) {
+                silent.push(stream);
+                continue;
+            }
+            let mut request = [0; 4096];
+            let mut len = 0;
+            while !request[..len].ends_with(b"}") {
+                len += stream.read(&mut request[len..]).expect("a request");
+            }
+            let _ = sender.send(Instant::now());
+            let body = json!({
+                "allow": true, "decision": "dec_1", "max_age_s": max_age_s,
+                "agreed_since": "2026-12-25T10:00:00Z", "position": {"epoch": "e", "seq": 1},
+            });
+            let body = body.to_string();
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+            write!(stream, "{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len()).expect("sent");
+        }
     });
-    url
+    (url, asked)
+}
+
+/// The program that asks this server, and starts `sh` with this script after a yes.
+fn run_with(url: &str, place: &std::path::Path, script: &str) -> Command {
+    let token = place.join("token");
+    fs::write(&token, "cst_test").expect("a token");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    fs::set_permissions(&token, mode).expect("the rights");
+    let mut run = Command::new(env!("CARGO_BIN_EXE_consent-client"));
+    run.args(["run", "--url", url, "--allow-http"]).arg("--token-file").arg(&token);
+    run.args(["--purpose", "record", "--session", "ses_1", "--", "sh", "-c", script]);
+    run
+}
+
+#[test]
+fn a_refusal_beside_a_stop_says_whether_the_stop_log_has_it() {
+    let mut scene = Scene::new("beside");
+    let call = scene.call("beside");
+    let withdraw = |scene: &Scene| {
+        let mut request = scene.command_as("website", "request");
+        let body = json!({"session": call, "party": 0, "mood": "bad"});
+        request.args(["POST", "/v1/withdrawals", &body.to_string()]);
+        let output = request.output().expect("the program runs");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("400 bad-request"));
+        serde_json::from_slice::<Value>(&output.stdout).expect("what counts")
+    };
+    let filed = withdraw(&scene);
+    assert_eq!((&filed["reached"], &filed["second_copy"]), (&json!("conversation"), &json!(true)));
+    assert_eq!((&filed["code"], &filed["detail"]), (&Value::Null, &Value::Null), "{filed}");
+
+    // A server that is closed writes nothing there.
+    scene.server.restart(|files| {
+        fs::remove_file(files.place.join("stop-log/repeated.log")).expect("removed");
+    });
+    assert_eq!(withdraw(&scene)["second_copy"], false);
+}
+
+/// Whether this process is still there and does something.
+fn is_running(id: &str) -> bool {
+    let state = fs::read_to_string(format!("/proc/{id}/stat")).unwrap_or_default();
+    state.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z'))
+}
+
+/// However the one that asks ends, and also what the command left behind when it ended itself.
+#[test]
+fn a_command_ends_with_the_program_that_asks_for_it() {
+    let place = common::directory("asker-gone");
+    let ids = place.join("ids");
+    let read = || fs::read_to_string(&ids).unwrap_or_default();
+    let list = ids.display();
+    let waits = format!("sleep 61 & echo $$ $! > {list}; wait");
+    let leaves = format!("sleep 62 & echo $! > {list}");
+    let signals = ["TERM", "INT", "HUP", "KILL"].map(|signal| (Some(signal), waits.as_str()));
+    for (signal, script) in signals.into_iter().chain([(None, leaves.as_str())]) {
+        let _ = fs::remove_file(&ids);
+        // The yes lives longer than the test.
+        let (url, _) = server_with_silence(60, |_| false);
+        let mut run = run_with(&url, &place, script).spawn().expect("the program runs");
+        let start = Instant::now();
+        let wait = |what: &str, is_so: &mut dyn FnMut() -> bool| {
+            while !is_so() {
+                assert!(start.elapsed() < Duration::from_secs(20), "{signal:?}: {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait("it does not begin", &mut || read().ends_with('\n'));
+        if let Some(signal) = signal {
+            let kill = format!("kill -{signal} {}", run.id());
+            assert!(Command::new("sh").args(["-c", &kill]).status().expect("sent").success());
+        }
+        let ids = read();
+        let is_there = || ids.split_whitespace().any(is_running);
+        wait("it is still there", &mut || !is_there());
+        let status = run.wait().expect("known");
+        assert_eq!(status.success(), signal.is_none(), "{signal:?}: {status}");
+    }
+    fs::remove_dir_all(&place).expect("removed");
+}
+
+#[test]
+fn one_question_without_an_answer_does_not_end_a_command() {
+    let place = common::directory("silent-once");
+    // The yes lives 8 seconds, and the first question after it gets no answer.
+    let (url, _) = server_with_silence(8, |number| number == 1);
+    let status = run_with(&url, &place, "sleep 9").status().expect("the program runs");
+    assert!(status.success(), "{status}");
+    fs::remove_dir_all(&place).expect("removed");
 }
 
 #[test]
 fn a_command_ends_in_time_when_the_server_accepts_and_does_not_answer() {
     let place = common::directory("silent-server");
-    let token = place.join("token");
-    fs::write(&token, "cst_test").expect("a token");
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
-    fs::set_permissions(&token, mode).expect("the rights");
     // One command ends when it is told to, and the other one does not listen.
     for script in ["exec sleep 60", "trap '' TERM; while :; do sleep 0.05; done"] {
-        let mut run = Command::new(env!("CARGO_BIN_EXE_consent-client"));
-        run.args(["run", "--url", &server_that_falls_silent(), "--allow-http"]);
-        run.arg("--token-file").arg(&token);
-        run.args(["--purpose", "record", "--session", "ses_1", "--", "sh", "-c", script]);
+        let (url, asked) = server_with_silence(4, |number| number > 0);
+        let mut run = run_with(&url, &place, script);
         let start = Instant::now();
         let mut run = run.spawn().expect("the program runs");
         let status = loop {
@@ -479,7 +626,8 @@ fn a_command_ends_in_time_when_the_server_accepts_and_does_not_answer() {
         let took = start.elapsed();
         assert_eq!(status.code(), Some(1), "{script}");
         assert!(took > Duration::from_secs(3), "{script}: it had more time: {took:?}");
-        // The start of the program and a busy machine take some of it.
+        // The yes lives from its question on, and a busy machine takes some of it.
+        let took = asked.recv().expect("a question").elapsed();
         assert!(took < Duration::from_millis(4800), "{script}: {took:?}");
     }
     fs::remove_dir_all(&place).expect("removed");
@@ -535,14 +683,15 @@ fn shared_time_is_not_handed_on_when_no_gate_saw_it() {
     scene.gate.take().expect("a gate").wait().expect("it ends");
     let id = format!("unseen-{}@192.0.2.1", std::process::id());
     let body = json!({"call_ids": [id], "parties": [{"kind": "human"}]});
-    let shared_at = SystemTime::now().duration_since(UNIX_EPOCH).expect("a time").as_millis();
     let second = scene.server.post("switchboard", "/v1/sessions", &body).expect("a session");
+    // It began before the answer came, and it is over after that is asked for.
+    let shared_at = SystemTime::now().duration_since(UNIX_EPOCH).expect("a time").as_millis();
     std::thread::sleep(Duration::from_secs(1));
     assert!(scene.is_recording(), "nobody is left who could stop it");
     // It is over before another gate begins, which so sees the first session alone.
     let path = format!("/v1/sessions/{}/end", second["session"].as_str().expect("a name"));
-    scene.server.post("switchboard", &path, &json!({})).expect("over");
     let over_at = SystemTime::now().duration_since(UNIX_EPOCH).expect("a time").as_millis();
+    scene.server.post("switchboard", &path, &json!({})).expect("over");
     scene.start_gate();
     scene.until("handed on", Duration::from_secs(10), |scene| !scene.handed_on().is_empty());
     std::thread::sleep(Duration::from_secs(1));

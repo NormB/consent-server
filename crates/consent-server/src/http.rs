@@ -323,9 +323,12 @@ fn respond(status: u16, kind: &'static str, body: &Value) -> Answer {
 
 /// A problem document of RFC 9457.
 fn problem(refusal: &Refusal, is_test: bool) -> Answer {
-    let Refusal { status, code, detail } = refusal;
+    let Refusal { status, code, detail, filed } = refusal;
     let title = StatusCode::from_u16(*status).ok().and_then(|status| status.canonical_reason());
-    let body = json!({"title": title, "status": status, "code": code, "detail": detail});
+    let mut body = json!({"title": title, "status": status, "code": code, "detail": detail});
+    for (name, value) in filed.iter().filter_map(Value::as_object).flatten() {
+        body[name] = value.clone();
+    }
     respond(*status, "application/problem+json", &marked(body, is_test))
 }
 
@@ -363,7 +366,15 @@ async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
                 body: &body,
                 caller: token.and_then(|token| service.caller(&token)),
             };
-            asked.route(head.uri.path())
+            let path = head.uri.path();
+            #[cfg(feature = "witness")]
+            if let Some(witness) = service.witness() {
+                let (method, rules) =
+                    (head.method.as_str(), || (service.rules(), service.has_end()));
+                let now = service.now();
+                return witness.around(method, path, &body, now, rules, || asked.route(path));
+            }
+            asked.route(path)
         };
         tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| {
             Err(Refusal::new(500, "failed", "the server could not finish this request"))
@@ -391,12 +402,20 @@ impl Asked<'_> {
     /// The caller, if the token has this right.
     fn by(&self, right: Right) -> Result<&Caller, Refusal> {
         let Some(caller) = &self.caller else {
-            return Err(Refusal::new(401, "no-token", "this needs a token that is known"));
+            return Err(Refusal::new(
+                401,
+                "no-token",
+                "the request has no token, or one that this server does not know",
+            ));
         };
         if caller.may(right) {
             Ok(caller)
         } else {
-            Err(Refusal::new(403, "no-right", format!("the token has not the right {right:?}")))
+            Err(Refusal::new(
+                403,
+                "no-right",
+                format!("the token does not have the right {right:?}"),
+            ))
         }
     }
 
@@ -431,6 +450,11 @@ impl Asked<'_> {
             ["v1", "sessions", id, "parties", place] if post => {
                 self.by(Right::Evidence)?;
                 service.change_party(id, number(place)?, &self.read()?)
+            }
+            ["v1", "sessions", id, "parties", place, "left"] if post => {
+                self.by(Right::Evidence)?;
+                let new = (!self.body.is_empty()).then(|| self.read());
+                service.leave(id, number(place)?, new)
             }
             ["v1", "sessions", id, "evidence"] if post => {
                 self.by(Right::Evidence)?;
@@ -498,6 +522,10 @@ impl Asked<'_> {
             ["v1", "disputes"] if post => {
                 self.by(Right::Stop)?;
                 service.dispute(&self.read()?)
+            }
+            ["v1", "holds"] if get => {
+                self.by(Right::Audit)?;
+                service.holds()
             }
             ["v1", "disputes", id] if get => {
                 self.by(Right::Audit)?;
