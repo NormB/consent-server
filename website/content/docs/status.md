@@ -14,9 +14,9 @@ nobody outside the project has used it, and no independent audit has been made.
 
 | Crate | On crates.io |
 |---|---|
-| consent-server | [0.4.0](https://crates.io/crates/consent-server/0.4.0) |
+| consent-server | [0.4.1](https://crates.io/crates/consent-server/0.4.1) |
 | consent-client | [0.4.0](https://crates.io/crates/consent-client/0.4.0) |
-| consent | [0.4.0](https://crates.io/crates/consent/0.4.0) |
+| consent | [0.4.1](https://crates.io/crates/consent/0.4.1) |
 
 ```bash
 cargo install --locked consent-server
