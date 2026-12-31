@@ -845,12 +845,19 @@ fn rewritten(one: Named, here: &[(u64, Act)], numbers: &HashMap<u64, u64>) -> To
 }
 
 /// The holds and the open disputes of the stop log about calls that were deleted here.
-fn left_out(here: &[(u64, Act)], there: &[Named]) -> Vec<Value> {
+pub(super) fn left_out(here: &[(u64, Act)], there: &[Named]) -> Vec<Value> {
     let deleted = deleted(here);
     let mut left_out = Vec::new();
     for (at, Named { act, .. }) in there.iter().enumerate() {
         let is_over = there[at + 1..].iter().any(|later| match (act, &later.act) {
-            (Act::Hold { session, .. }, Act::HoldEnded { session: other, .. }) => session == other,
+            // One that can be lost has its own end.
+            (
+                Act::Hold { session, reason, .. },
+                Act::HoldEnded { session: other, reason: ended },
+            ) => {
+                session == other
+                    && (*reason == HoldWord::CanBeLost) == (*ended == Some(HoldWord::CanBeLost))
+            }
             (Act::Dispute { id, .. }, Act::DisputeClosed { id: other, .. }) => id == other,
             _ => false,
         });

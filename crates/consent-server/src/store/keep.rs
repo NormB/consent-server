@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
-use super::{Change, RECORD, Session, Store, heard_of, unknown_session};
+use super::{Change, LostPart, RECORD, Session, Store, heard_of, unknown_session};
 use crate::Error;
 use crate::clock::{day, to_text};
 use crate::crypto::{base64url, mac, random, random_name};
@@ -161,20 +161,30 @@ impl Store {
         ids.iter().map(deletion).collect()
     }
 
-    /// A hold for each call that was deleted and whose recording can still be there, `since` a release
-    /// that gives up acts: one of them can have been a hold of it. Staff end it like any other one.
-    pub(super) fn can_be_held(&self, since: Option<u64>) -> Result<Vec<Act>, Error> {
-        if since.is_none() {
-            return Ok(Vec::new());
-        }
+    /// A hold for each call whose recording can still be there and that was deleted after the first act
+    /// which is lost: that can have been a hold of it. Nobody can put a deleted call on hold. Staff end
+    /// it like any other one.
+    pub(super) fn can_be_held(&self, lost: &LostPart) -> Result<Vec<Act>, Error> {
+        let mut deleted: HashMap<String, u64> = HashMap::new();
+        self.see_acts(|number, act| {
+            if let Act::Delete { session, .. } = act {
+                deleted.entry(session).or_insert(number);
+            }
+            true
+        })?;
         let sql = "SELECT session FROM recording
             WHERE deleted AND confirmed IS NULL AND can_be_lost IS NULL ORDER BY session";
         let mut statement = self.db.prepare(sql)?;
-        let calls = statement.query_map([], |row| {
-            let (session, reason) = (row.get(0)?, HoldWord::CanBeLost);
-            Ok(Act::Hold { session, reason, since })
-        })?;
-        Ok(calls.collect::<Result<_, _>>()?)
+        let calls: Vec<String> =
+            statement.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        // The deletion that the stop log no longer has can only be one that was here.
+        let is_after =
+            |call: &String| deleted.get(call).map_or(lost.is_here, |number| *number >= lost.first);
+        let hold = |session| {
+            let (reason, since) = (HoldWord::CanBeLost, Some(lost.since));
+            Act::Hold { session, reason, since }
+        };
+        Ok(calls.into_iter().filter(is_after).map(hold).collect())
     }
 
     /// The program that records this conversation, also when its data is gone.

@@ -238,8 +238,8 @@ backup can be open again. Close it again.
 - **Until all are on file again,** a STOP or a NO is also kept for whoever is put on file with this number next. From an
   unknown number the answer is `kept`.
 - **A hold with the reason `can-be-lost` is about a call that was deleted.** The release gave up a part of the stop log,
-  and a hold of this call can have been in it. Look whether its recording has to be kept, and end the hold with
-  `"reason": "can-be-lost"`.
+  or opened the server with a backup, and a hold of this call can have been in the lost part. If its recording has to be
+  kept, leave this hold on: a deleted call gets no other one. If not, end it with `"reason": "can-be-lost"`.
 - **A hold with the reason `two-stories` can also come from the clock.** [The clock](@/docs/service.md#clock) says when.
 
 ## Afterwards: a new backup

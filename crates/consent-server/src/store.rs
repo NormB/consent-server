@@ -828,12 +828,24 @@ pub(crate) struct Released {
 #[derive(Default)]
 struct Lacking {
     merge: merge::Merge,
+    /// Up to this number the files and the database have the same acts.
+    common: u64,
     again: Vec<Again>,
     unread: BTreeSet<u64>,
     /// Something was removed here, and these acts are from before it.
     is_late: bool,
     /// What the acts that only the files have say is blank, by the numbers of here.
     listed: HashSet<u64>,
+}
+
+/// Where the acts that a release gives up can stand.
+struct LostPart {
+    /// No earlier than at this number.
+    first: u64,
+    /// Whether the database had acts from there on.
+    is_here: bool,
+    /// When they were given up.
+    since: u64,
 }
 
 /// Whether the file of what was said again has to be there, and is not.
@@ -1167,7 +1179,7 @@ impl Store {
         // files is an older one.
         let sql = "SELECT count(*) FROM stop WHERE number > ?1 AND copied";
         let lost: u64 = self.db.query_row(sql, [common], |row| row.get(0))?;
-        let mut lacking = Lacking::default();
+        let mut lacking = Lacking { common: common as u64, ..Lacking::default() };
         let (mut there, mut both) = (Vec::new(), Vec::new());
         for line in &*lines {
             // If only the file has one that cannot be read, the database has it.
@@ -1930,17 +1942,7 @@ impl Store {
                         that is gone, so say \"restored\"";
             return Err(Refusal::new(409, "older-database", text));
         }
-        let stories = self.stories(&lacking.merge)?;
-        if stories != Stories::default() && two_stories != Some(&stories) {
-            let text = "this server and the stop log contradict each other. two_stories says \
-                        about how many calls and people that is. After the release these calls \
-                        are no for good, and on hold if their data is here. Whoever goes off file \
-                        has to be put on file again. If you want that: stop the server, copy its \
-                        database, start it, and send the same release with these numbers in \
-                        two_stories";
-            let refusal = Refusal::new(409, "two-stories", text);
-            return Err(refusal.beside("Nothing was done", json!({"two_stories": stories})));
-        }
+        self.say_stories(&lacking.merge, two_stories)?;
         let lost: Vec<_> = self.unread.take().into_iter().collect();
         // A line that only the file has gets another number, or none.
         let mut blanks: Vec<_> = here.into_iter().collect();
@@ -1949,6 +1951,10 @@ impl Store {
         let is_backup = database == Some(DatabaseWord::Restored);
         let is_other_time = self.act_time(now) != now;
         let time = if is_other_time { now } else { self.act_time(now) };
+        let part = (is_backup || !lost.is_empty()).then(|| {
+            let first = lost.iter().copied().fold(lacking.common + 1, u64::min);
+            LostPart { first, is_here: self.head.stops >= first, since: time }
+        });
         let left_out = lacking.merge.left_out.clone();
         let mut in_doubt: Vec<_> = lacking.merge.calls.iter().cloned().collect();
         let listed = std::mem::take(&mut lacking.listed);
@@ -1956,7 +1962,9 @@ impl Store {
         self.say_marks(now, rules)?;
         let mut done = self.done_for_numbers((was_closed && is_other_time).then_some(time))?;
         in_doubt.extend(self.still_to_come(now, &mut done)?);
-        done.extend(self.can_be_held((is_backup || !lost.is_empty()).then_some(time))?);
+        if let Some(part) = part {
+            done.extend(self.can_be_held(&part)?);
+        }
         self.do_acts(now, &done, Vec::new(), |change| change.cut_all_down(&done))?;
         let not_listed = unlisted(&self.keys, &read_lines(&self.db, "")?);
         let blank: Vec<_> =
@@ -2004,6 +2012,22 @@ impl Store {
         self.rewrite_stops();
         self.say_format()?;
         Ok(Released { gave_up: lost, database, left_out, in_doubt, blank })
+    }
+
+    /// Refuses a release that finds two stories, unless staff said that they know what it does.
+    fn say_stories(&self, merge: &merge::Merge, known: Option<&Stories>) -> Result<(), Refusal> {
+        let stories = self.stories(merge)?;
+        if stories != Stories::default() && known != Some(&stories) {
+            let text = "this server and the stop log contradict each other. two_stories says \
+                        about how many calls and people that is. After the release these calls \
+                        are no for good, and on hold if their data is here. Whoever goes off file \
+                        has to be put on file again. If you want that: stop the server, copy its \
+                        database, start it, and send the same release with these numbers in \
+                        two_stories";
+            let refusal = Refusal::new(409, "two-stories", text);
+            return Err(refusal.beside("Nothing was done", json!({"two_stories": stories})));
+        }
+        Ok(())
     }
 
     /// Does what only the stop log has, and what two stories come to, whole or not at all. Returns how
@@ -4072,10 +4096,15 @@ mod tests {
             recorder: Some("gate".to_owned()),
         };
         store.stop(1000, &[delete], |_| Ok(())).expect("deleted");
-        let holds = store.can_be_held(Some(3000)).expect("a list");
+        let held_from = |store: &Store, first, is_here| {
+            store.can_be_held(&LostPart { first, is_here, since: 3000 }).expect("a list")
+        };
+        let last = store.head.stops;
+        assert_eq!(held_from(&store, last + 1, false), Vec::<Act>::new(), "it was deleted before");
+        let holds = held_from(&store, last, true);
         assert_eq!(holds.len(), 1, "that of the call which was deleted: {holds:?}");
         store.stop(3000, &holds, |_| Ok(())).expect("held");
-        assert_eq!(store.can_be_held(Some(4000)).expect("a list"), Vec::<Act>::new());
+        assert_eq!(held_from(&store, last, true), Vec::<Act>::new());
         for (reason, since) in [(None, Some(3000)), (Some(HoldWord::CanBeLost), None)] {
             let end = Act::HoldEnded { session: "gone".to_owned(), reason };
             store.stop(4000, &[end], |_| Ok(())).expect("filed");
@@ -4083,6 +4112,26 @@ mod tests {
         }
         drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// The end of a hold that can be lost does not end the usual one of the same call.
+    #[test]
+    fn each_hold_of_a_deleted_call_has_its_own_end() {
+        let named =
+            |act: Act| merge::Named { name: String::new(), filed: None, act, sealed: Vec::new() };
+        let session = "call".to_owned();
+        let delete = Act::Delete {
+            session: session.clone(),
+            blanks: Vec::new(),
+            gone: true,
+            recorder: None,
+        };
+        let hold = Act::Hold { session: session.clone(), reason: HoldWord::Dispute, since: None };
+        for (reason, left) in [(Some(HoldWord::CanBeLost), 1), (None, 0)] {
+            let end = Act::HoldEnded { session: session.clone(), reason };
+            let there = [named(hold.clone()), named(end)];
+            assert_eq!(merge::left_out(&[(1, delete.clone())], &there).len(), left, "{reason:?}");
+        }
     }
 
     /// An act says where it was filed first, and keeps that wherever it is filed again.

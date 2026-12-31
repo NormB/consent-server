@@ -1096,9 +1096,9 @@ impl Act {
         }
     }
 
-    /// Whether the deletion of this conversation takes the act out of the stop log. Three kinds
-    /// stay, because a copy of the database can need them: the end of a hold, what a recorder did, and
-    /// a dispute of a person, which also reaches what was agreed to for other calls.
+    /// Whether the deletion of this conversation takes the act out of the stop log. Four kinds
+    /// stay, because a copy of the database can need them: a hold that can be lost, the end of a hold,
+    /// what a recorder did, and a dispute of a person, which also reaches what was agreed to for other calls.
     pub(crate) fn goes_with(&self, session: &str) -> bool {
         let stays = matches!(
             self,
