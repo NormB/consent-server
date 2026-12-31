@@ -63,6 +63,9 @@ This release contains security fixes. Install it.
 - **`consent-server`: a release keeps the data that a dispute or a hold needs.**
   - Effect: A deletion that waits for the end of one takes nothing away, whatever the closed server heard about the call.
   - Docs: [Restore](https://consent-server.com/docs/restore/)
+- **`consent-server`: a yes that nobody can place still says for how much.**
+  - Effect: It was given in a deleted call, and staff then found somebody else. It is no yes, and a longer one ends no later.
+  - Limit: For a dispute that staff close from this version on.
 
 ### Added
 

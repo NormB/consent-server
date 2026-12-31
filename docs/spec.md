@@ -351,6 +351,8 @@ decision that got a no before.
 | SRV-352 | An error about a member MUST name it and what is expected, and MUST NOT repeat a value, or a name that does not look like one of the interface. | `an_error_names_the_member_and_never_repeats_what_was_sent` |
 | SRV-353 | From 30 days before a certificate or one of its chain ends, the server MUST say so at each start, at each reload and once a day. | `a_certificate_is_named_from_30_days_before_the_first_end_of_its_chain` |
 | SRV-364 | Acts that are done again MUST NOT give a line a no twice that it got when a name went (SRV-363). | `a_line_gets_no_no_twice_when_an_erasure_is_done_again` |
+| SRV-408 | A yes for all calls whose own call is deleted MUST be no yes any more when staff find somebody else in a dispute about all calls, and MUST go on limiting the other ones (LIB-433). | `a_yes_that_nobody_can_place_is_no_yes_and_still_limits` |
+| SRV-409 | A release MUST NOT remove the data of a call whose deletion waits for a hold or a dispute, whatever the closed server heard about it. | `a_release_removes_no_data_that_a_dispute_keeps` |
 | SRV-363 | When a name goes, a line MUST get each no that was filed again after a restore or a release, and the first one after them: another copy can have a yes that is not here (SRV-244). | `a_no_beside_a_yes_that_is_only_in_another_copy_stays_when_the_name_goes` |
 | SRV-356 | `/alive`, at the address of the numbers, MUST answer without waiting for the database. | `whether_the_server_is_alive_waits_for_nothing` |
 | SRV-355 | While every answer is no, `/ready` MUST have the status 503 with the reason, `/health` MUST have 200, and a stop MUST count. | `a_closed_server_is_healthy_and_not_ready_and_takes_a_stop` |
@@ -411,7 +413,6 @@ whether they are gone.
 | No. | Rule | Test |
 |---|---|---|
 | SRV-171 | A person who asked for a deletion MUST be told that all is gone only if each store has said so. | *0.5* |
-| SRV-409 | A release MUST NOT remove the data of a call whose deletion waits for a hold or a dispute, whatever the closed server heard about it. | `a_release_removes_no_data_that_a_dispute_keeps` |
 
 - **The server calls nobody.** A store fetches the orders that wait for it, with a token that has the
   right `store` and no other. An order has the random name of the session and nothing about a person.

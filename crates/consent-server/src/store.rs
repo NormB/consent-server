@@ -2345,7 +2345,8 @@ const IS_ABOUT: &str = "(
 )";
 
 /// The yeses for all calls in the dispute `?1` that were given in a call that is deleted. If it
-/// was somebody else, nobody can say of these who gave them.
+/// was somebody else, nobody can say of these who gave them. So they are no yes any more, and still
+/// limit the other ones.
 pub(crate) const LOST_CALL: &str = "SELECT r.seq FROM record r
     JOIN disputed d ON d.record = r.seq JOIN event e ON e.seq = r.seq
     WHERE d.dispute = ?1 AND r.session IS NULL AND r.origin IS NULL
@@ -3304,7 +3305,7 @@ impl Change<'_> {
         }
         self.db.execute("UPDATE dispute SET closed = ?2 WHERE id = ?1", params![id, time])?;
         if outcome == Found::OtherPerson {
-            let sql = format!("UPDATE record SET void = 1 WHERE seq IN ({LOST_CALL})");
+            let sql = format!("UPDATE record SET ends_for = 0 WHERE seq IN ({LOST_CALL})");
             self.db.execute(&sql, [id])?;
         }
         for call in calls {
