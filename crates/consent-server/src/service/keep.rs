@@ -31,7 +31,7 @@ pub(crate) struct Hold {
 #[serde(deny_unknown_fields)]
 pub(crate) struct EndHold {
     by: String,
-    /// `two-stories` ends the hold that a release made. Another one can be beside it.
+    /// `two-stories` or `can-be-lost` ends the hold that a release made. Another one can be beside it.
     reason: Option<HoldWord>,
     note: Option<String>,
 }
@@ -62,6 +62,9 @@ impl Service {
         if new.reason == Some(HoldWord::TwoStories) {
             return self.end_stories(id, new);
         }
+        if new.reason == Some(HoldWord::CanBeLost) {
+            return self.end_lost(id, new);
+        }
         self.set_hold(id, &new.by, new.note.as_deref(), None)
     }
 
@@ -84,6 +87,26 @@ impl Service {
         Ok(json!({"held": store.is_held(id)?, "second_copy": copied}))
     }
 
+    /// Staff have looked whether a call that was deleted has to be kept. Its data is gone, so only its
+    /// recorder hears of it.
+    fn end_lost(&self, id: &str, new: &EndHold) -> Outcome {
+        name("by", &new.by, 128)?;
+        new.note.as_ref().map_or(Ok(()), |note| name("note", note, 1000))?;
+        let mut store = self.store();
+        store.can_remove()?;
+        let sql = "SELECT EXISTS (SELECT 1 FROM recording
+            WHERE session = ?1 AND can_be_lost IS NOT NULL)";
+        if !store.db().query_row(sql, [id], |row| row.get(0))? {
+            let text = "this conversation has no hold with the reason can-be-lost";
+            return Err(Refusal::new(409, "not-held", text));
+        }
+        let act = Act::HoldEnded { session: id.to_owned(), reason: new.reason };
+        let ((), copied) = store.stop(self.clock.now(), &[act], |change| {
+            change.staff_act(&json!({"by": new.by, "note": new.note}), Some(id), None)
+        })?;
+        Ok(json!({"held": false, "second_copy": copied}))
+    }
+
     fn set_hold(
         &self,
         id: &str,
@@ -94,8 +117,8 @@ impl Service {
         name("by", by, 128)?;
         note.map_or(Ok(()), |note| name("note", note, 1000))?;
         let is_on = reason.is_some();
-        if reason == Some(HoldWord::TwoStories) {
-            let text = "reason: only a release sets a hold with the reason two-stories";
+        if matches!(reason, Some(HoldWord::TwoStories | HoldWord::CanBeLost)) {
+            let text = "reason: only a release sets a hold with this reason";
             return Err(Refusal::new(400, "bad-request", text));
         }
         let mut store = self.store();
@@ -119,7 +142,7 @@ impl Service {
         let (now, session) = (self.clock.now(), id.to_owned());
         let act = match reason {
             Some(reason) => Act::Hold { session, reason, since: Some(store.act_time(now)) },
-            None => Act::HoldEnded { session },
+            None => Act::HoldEnded { session, reason: None },
         };
         let ((), copied) = store.stop(now, &[act], |change| {
             change.staff_act(&json!({"by": by, "note": note}), Some(id), None)

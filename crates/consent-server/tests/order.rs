@@ -2514,7 +2514,8 @@ fn a_stop_holds_for_a_number_until_a_start_comes_from_it() {
 }
 
 /// In the lost part START came from the number, and Jane got it. Nobody can tell whether the STOP to
-/// the closed server came after that.
+/// the closed server came after that. Two places of the merge leave the START out, and this sees them
+/// only together.
 #[test]
 fn a_start_that_only_the_stop_log_has_ends_no_stop() {
     let mut server = server("start-in-the-log");

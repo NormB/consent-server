@@ -1771,7 +1771,8 @@
                               "legal-hold",
                               "dispute",
                               "billing",
-                              "two-stories"
+                              "two-stories",
+                              "can-be-lost"
                             ]
                           },
                           "by": {
@@ -2608,7 +2609,8 @@
                       "legal-hold",
                       "dispute",
                       "billing",
-                      "two-stories"
+                      "two-stories",
+                      "can-be-lost"
                     ]
                   },
                   "note": {

@@ -738,7 +738,24 @@ fn an_act_that_no_copy_can_read_closes_the_server_and_stays() {
         assert_eq!(number(&server, &is_there), 0);
         server.restart(|_| ());
         assert!(is_ready(&server) && server.is_yes(&other, "record"));
+        assert_that_staff_look_at(&server, &call);
     }
+}
+
+/// What was given up can have been a hold of a call that was deleted. Staff end it by its reason.
+fn assert_that_staff_look_at(server: &Server, call: &str) {
+    let holds = || server.send("staff", "GET", "/v1/holds", &Value::Null).expect("a list");
+    let list = holds();
+    assert_eq!(list["count"], 1, "{list}");
+    let hold = &list["holds"][0];
+    assert_eq!((&hold["reason"], &hold["session"]), (&json!("can-be-lost"), &json!(call)));
+    let path = format!("/v1/sessions/{call}/hold/end");
+    let mut end = json!({"by": "A. Clerk", "reason": "two-stories"});
+    assert_eq!(server.post("staff", &path, &end), refused("not-held", 409));
+    end["reason"] = "can-be-lost".into();
+    assert_eq!(server.post("staff", &path, &end).expect("over")["held"], false);
+    assert_eq!(holds()["count"], 0);
+    assert_eq!(server.post("staff", &path, &end), refused("not-held", 409));
 }
 
 /// One release is enough, also if no line of the file can be read.

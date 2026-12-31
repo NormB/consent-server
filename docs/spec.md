@@ -364,6 +364,7 @@ decision that got a no before.
 | SRV-360 | A release MUST NOT take over a START that only the stop log has. | `a_start_that_only_the_stop_log_has_ends_no_stop` |
 | SRV-361 | The update from 0.4 MUST keep each STOP for its number, also if the contact was removed by its age, and each deletion for the recorder. | `what_0_4_1_wrote_gets_its_place_in_the_new_format` |
 | SRV-362 | What a recorder says that it did MUST count only for the entry that it saw. | `what_a_recorder_did_counts_for_the_entry_that_it_saw` |
+| SRV-363 | A release that gives up acts MUST put each deleted call whose recording can still be there on hold, until staff end this hold by its reason. An erasure MUST say each line of the person and who recorded the call, so that a copy without the call can tell its recorder. | `a_copy_without_the_call_hears_of_a_hold_and_an_erasure` |
 | SRV-338 | A call whose data was removed MUST get nobody and no answer by a release. | `nobody_joins_a_call_that_was_removed` |
 | SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |
 | SRV-166 | A basis MUST NOT be offered after the day of its review. | `a_basis_ends_with_its_review` |

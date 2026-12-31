@@ -19,8 +19,8 @@ use crate::crypto::{
 use crate::error::Refusal;
 use crate::metrics::Waiting;
 use crate::model::{
-    About, Act, AnswerWord, Body, DAY_MS, DetailWord, Found, Heard, Hearings, KindWord, LessWord,
-    Mark, Proof, Refused, from_word, word,
+    About, Act, AnswerWord, Body, DAY_MS, DetailWord, Found, Heard, Hearings, HoldWord, KindWord,
+    LessWord, Mark, Proof, Refused, TheirCall, from_word, word,
 };
 use crate::place::Place;
 use crate::rules_file::{Keep, RulesFile};
@@ -37,8 +37,8 @@ mod less;
 mod merge;
 mod names;
 
-use keep::TWO_STORIES;
 pub(crate) use keep::{REMEMBERED_MS, receipt_code};
+use keep::{TWO_STORIES, WAITS};
 pub(crate) use less::CUT_DOWN;
 pub(crate) use merge::Stories;
 pub(crate) use names::{NAME_REMOVED, Taken, lines_of, lines_to_keep, noes_of_line};
@@ -62,7 +62,9 @@ pub(crate) const HOLDS: &str = "(SELECT 1 AS is_dispute, id AS name, time AS sin
         FROM dispute WHERE closed IS NULL
     UNION ALL SELECT 0, hold, coalesce(held_since, began), id FROM session
         WHERE hold IS NOT NULL
-    UNION ALL SELECT 0, 'two-stories', stories, id FROM session WHERE stories IS NOT NULL)";
+    UNION ALL SELECT 0, 'two-stories', stories, id FROM session WHERE stories IS NOT NULL
+    UNION ALL SELECT 0, 'can-be-lost', can_be_lost, session FROM recording
+        WHERE can_be_lost IS NOT NULL)";
 const RECORD: &str = "consent-record+json";
 const CHECKPOINT: &str = "consent-checkpoint+json";
 
@@ -303,12 +305,13 @@ const FORMAT_5: &str = "
     -- What the recorder of a call has to hear, or staff if nobody knows who recorded it: that the
     -- recording has to go (deleted), or that somebody in it was erased and on which lines. It stays when
     -- the call is gone, and can be about one that this copy never had. The number is that of its
-    -- last change, as in session. The bits of held: 1 a hold, 2 two stories, 4 a hold can be lost.
+    -- last change, as in session. The bits of held: 1 a hold, 2 two stories. can_be_lost is since when
+    -- a hold of a deleted call can be lost.
     CREATE TABLE recording (
         session TEXT PRIMARY KEY, recorder TEXT, number INTEGER NOT NULL, day INTEGER NOT NULL,
         deleted INTEGER NOT NULL DEFAULT 0, confirmed INTEGER,
-        erased INTEGER NOT NULL DEFAULT 0, lines TEXT NOT NULL DEFAULT '[]',
-        held INTEGER NOT NULL DEFAULT 0
+        erased INTEGER NOT NULL DEFAULT 0, erased_confirmed INTEGER,
+        lines TEXT NOT NULL DEFAULT '[]', held INTEGER NOT NULL DEFAULT 0, can_be_lost INTEGER
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX recording_recorder ON recording (recorder, number, session);
     INSERT INTO recording (session, recorder, number, day, deleted)
@@ -1178,7 +1181,8 @@ impl Store {
                 Ok(Some(act)) if known.contains_key(&name) => both.push((name, act)),
                 Ok(Some(act)) => {
                     let sealed = line.act.unwrap_or_default();
-                    there.push(merge::Named { name, act, sealed });
+                    let filed = merge::filed_of(&self.keys, &sealed);
+                    there.push(merge::Named { name, filed, act, sealed });
                 }
                 Ok(None) => {}
                 Err(_) => _ = lacking.unread.insert(line.number),
@@ -1593,13 +1597,21 @@ impl Store {
         }
         let mut lines: Vec<Line> = Vec::with_capacity(acts.len());
         let (mut number, mut before) = (self.head.stops, self.head.stop_mac);
+        // The first entry of this change. What was filed before it was there when this was said.
+        let place = Place::new(self.head.epoch.clone(), self.head.seq + 1);
         for ToFile { act, sealed, first } in acts {
             let act = if let Some(sealed) = sealed {
                 sealed.clone()
             } else {
                 let mut text = serde_json::to_value(act).map_err(|e| Error::new(e.to_string()))?;
-                if let Some(first) = first {
-                    text["first"] = first.as_str().into();
+                let filed = if let Some(first) = first {
+                    text["first"] = first.name.as_str().into();
+                    first.filed.clone()
+                } else {
+                    Some(place.clone())
+                };
+                if let Some(filed) = filed {
+                    text["filed"] = json!(filed);
                 }
                 seal(&self.keys.fields, "stop", text.to_string().as_bytes())?
             };
@@ -1944,6 +1956,7 @@ impl Store {
         self.say_marks(now, rules)?;
         let mut done = self.done_for_numbers((was_closed && is_other_time).then_some(time))?;
         in_doubt.extend(self.still_to_come(now, &mut done)?);
+        done.extend(self.can_be_held((is_backup || !lost.is_empty()).then_some(time))?);
         self.do_acts(now, &done, Vec::new(), |change| change.cut_all_down(&done))?;
         let not_listed = unlisted(&self.keys, &read_lines(&self.db, "")?);
         let blank: Vec<_> =
@@ -2863,8 +2876,7 @@ impl Change<'_> {
         let text = json!({"epoch": self.head.epoch, "why": why, "replayed": replayed});
         self.event("epoch", &text)?;
         // Whoever records is to ask at once.
-        self.db.execute("UPDATE session SET changed = ?1", [self.head.seq])?;
-        Ok(())
+        self.touch_all()
     }
 
     /// Who of the staff did what the last entry of the journal says, and about which
@@ -2929,6 +2941,14 @@ impl Change<'_> {
         self.touch(about.session(), about.person())
     }
 
+    /// The same for each conversation.
+    fn touch_all(&self) -> Result<(), Refusal> {
+        self.db.execute("UPDATE session SET changed = ?1", [self.head.seq])?;
+        let sql = format!("UPDATE recording SET number = ?1 WHERE {WAITS}");
+        self.db.execute(&sql, [self.head.seq])?;
+        Ok(())
+    }
+
     /// Marks the conversations that a change can concern, so that whoever records them
     /// asks at once.
     pub(crate) fn touch(&self, session: Option<&str>, person: Option<&str>) -> Result<(), Refusal> {
@@ -2936,9 +2956,11 @@ impl Change<'_> {
             OR id IN (SELECT session FROM party WHERE person = ?3)";
         self.db.prepare_cached(sql)?.execute(params![self.head.seq, session, person])?;
         // What waits for a recorder has the same number.
-        let sql = "UPDATE recording SET number = ?1 WHERE (confirmed IS NULL OR erased)
-            AND (session = ?2 OR session IN (SELECT session FROM party WHERE person = ?3))";
-        self.db.prepare_cached(sql)?.execute(params![self.head.seq, session, person])?;
+        let sql = format!(
+            "UPDATE recording SET number = ?1 WHERE {WAITS}
+                AND (session = ?2 OR session IN (SELECT session FROM party WHERE person = ?3))"
+        );
+        self.db.prepare_cached(&sql)?.execute(params![self.head.seq, session, person])?;
         Ok(())
     }
 
@@ -3062,8 +3084,7 @@ impl Change<'_> {
             self.db.execute(sql, [])?;
         }
         self.event("restored", &json!({}))?;
-        self.db.execute("UPDATE session SET changed = ?1", [self.head.seq])?;
-        Ok(())
+        self.touch_all()
     }
 
     fn add_stop(&mut self, line: &Line) -> Result<(), Refusal> {
@@ -3175,10 +3196,16 @@ impl Change<'_> {
             Act::RecordingRemoved { session, time, what, place } => {
                 self.recording_removed((session, *time), *what, place)
             }
+            Act::Hold { session, reason: HoldWord::CanBeLost, since } => {
+                self.can_be_lost(session, Some(since.unwrap_or(self.now)))
+            }
             Act::Hold { session, reason, since } => {
                 self.hold(session, Some((*reason, since.unwrap_or(self.now))))
             }
-            Act::HoldEnded { session } => self.hold(session, None),
+            Act::HoldEnded { session, reason: Some(HoldWord::CanBeLost) } => {
+                self.can_be_lost(session, None)
+            }
+            Act::HoldEnded { session, .. } => self.hold(session, None),
             Act::InDoubt { session, held } => {
                 // Of one whose data is gone there is nothing to hold.
                 if held.is_some() {
@@ -3198,19 +3225,22 @@ impl Change<'_> {
             }
             Act::Mark { person, mark } => self.mark(person, mark),
             Act::Aged { blanks } => self.blank_stops(blanks),
-            Act::Erase { person, keep, blanks, lines, noes, objects } => {
+            Act::Erase { person, keep, blanks, lines, noes, calls, objects } => {
                 self.blank_stops(blanks)?;
                 // If only an act that is blank now would have named the person here, the code can
                 // stand for the name as long as this takes.
                 let id = self.find_person(person)?;
-                if id.is_none() && lines.is_empty() {
+                if id.is_none() && lines.is_empty() && calls.is_empty() {
                     return Ok(());
                 }
                 let id = id.unwrap_or_else(|| person.clone());
                 self.keep_noes(&id, lines, noes, *objects)?;
                 self.erase(&id, *keep)?;
                 for (session, place) in lines {
-                    self.await_erasure(session, *place)?;
+                    self.await_erasure(session, &[*place], None)?;
+                }
+                for TheirCall { session, lines, recorder } in calls {
+                    self.await_erasure(session, lines, recorder.as_deref())?;
                 }
                 Ok(())
             }
@@ -3322,10 +3352,13 @@ impl Change<'_> {
             VALUES (?1, '', ?2, 1) ON CONFLICT (value) DO UPDATE SET replayed = 1";
         self.db.execute(sql, params![token, self.now])?;
         self.event("replayed", &json!({}))?;
-        let sql = "UPDATE session SET changed = ?1
-            WHERE id IN (SELECT session FROM party WHERE token = ?2)";
-        self.db.execute(sql, params![self.head.seq, token])?;
-        Ok(())
+        let calls: Vec<String> = {
+            let sql = "SELECT DISTINCT session FROM party WHERE token = ?1";
+            let mut statement = self.db.prepare_cached(sql)?;
+            let calls = statement.query_map([token], |row| row.get(0))?;
+            calls.collect::<Result<_, _>>()?
+        };
+        calls.iter().try_for_each(|call| self.touch(Some(call), None))
     }
 
     /// Files a no, if it is not there and its conversation is.
@@ -3510,8 +3543,7 @@ impl Change<'_> {
         self.event("erased", &json!({}))?;
         // After the entry: whoever has read the list up to it has to hear of this.
         for (session, place) in &theirs {
-            self.await_erasure(session, *place)?;
-            self.touch(Some(session), None)?;
+            self.await_erasure(session, &[*place], None)?;
         }
         Ok(())
     }
@@ -3975,9 +4007,118 @@ mod tests {
         store.stop(1000, &[delete("held", None)], |_| Ok(())).expect("deleted");
         let (bits, before) = kept(&store).expect("the recording");
         assert_eq!(bits, 1);
-        store.stop(1000, &[Act::HoldEnded { session }], |_| Ok(())).expect("over");
+        store.stop(1000, &[Act::HoldEnded { session, reason: None }], |_| Ok(())).expect("over");
         let (bits, after) = kept(&store).expect("it still has to go");
         assert!(bits == 0 && after > before, "{bits} {before} {after}");
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// What a release and an erasure say about calls that this copy does not have, and one number for
+    /// all that a recorder has to hear.
+    #[test]
+    fn a_copy_without_the_call_hears_of_a_hold_and_an_erasure() {
+        let place = std::env::temp_dir().join(format!("consent-recording-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        let kept = |store: &Store, id: &str| {
+            let sql = "SELECT recorder, lines, erased, erased_confirmed, can_be_lost, number
+                FROM recording WHERE session = ?1";
+            let found = store.db.query_row(sql, [id], |row| {
+                let text: (Option<String>, String) = (row.get(0)?, row.get(1)?);
+                let times: (bool, Option<u64>, Option<u64>) =
+                    (row.get(2)?, row.get(3)?, row.get(4)?);
+                Ok((text, times, row.get::<_, u64>(5)?))
+            });
+            found.optional().expect("a row")
+        };
+        let calls = vec![TheirCall {
+            session: "call".to_owned(),
+            lines: vec![0, 2],
+            recorder: Some("gate".to_owned()),
+        }];
+        let erase = Act::Erase {
+            person: person_code(&store.keys, "per_john"),
+            keep: false,
+            blanks: Vec::new(),
+            lines: Vec::new(),
+            noes: Vec::new(),
+            calls,
+            objects: false,
+        };
+        store.stop(1000, &[erase], |_| Ok(())).expect("erased");
+        let (text, times, number) = kept(&store, "call").expect("its recorder has to hear of it");
+        assert_eq!(text, (Some("gate".to_owned()), "[0,2]".to_owned()));
+        assert_eq!(times, (true, None, None));
+        store.change_at(1000, |change| change.new_epoch("release", None)).expect("a new epoch");
+        let (_, _, later) = kept(&store, "call").expect("still there");
+        assert!(later > number && later == store.head.seq, "{number} {later}");
+        let done = Act::RecordingRemoved {
+            session: "call".to_owned(),
+            time: 2000,
+            what: DoneWord::Erased,
+            place: Place::new(store.head.epoch.clone(), later),
+        };
+        store.stop(2000, &[done], |_| Ok(())).expect("filed");
+        assert_eq!(kept(&store, "call").expect("still there").1, (false, Some(2000), None));
+        // A hold that can be lost is one of its own, and ends only by its name.
+        let delete = Act::Delete {
+            session: "gone".to_owned(),
+            blanks: Vec::new(),
+            gone: true,
+            recorder: Some("gate".to_owned()),
+        };
+        store.stop(1000, &[delete], |_| Ok(())).expect("deleted");
+        let holds = store.can_be_held(Some(3000)).expect("a list");
+        assert_eq!(holds.len(), 1, "that of the call which was deleted: {holds:?}");
+        store.stop(3000, &holds, |_| Ok(())).expect("held");
+        assert_eq!(store.can_be_held(Some(4000)).expect("a list"), Vec::<Act>::new());
+        for (reason, since) in [(None, Some(3000)), (Some(HoldWord::CanBeLost), None)] {
+            let end = Act::HoldEnded { session: "gone".to_owned(), reason };
+            store.stop(4000, &[end], |_| Ok(())).expect("filed");
+            assert_eq!(kept(&store, "gone").expect("it has to go").1.2, since, "{reason:?}");
+        }
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// An act says where it was filed first, and keeps that wherever it is filed again.
+    #[test]
+    fn an_act_that_is_filed_again_keeps_its_first_place() {
+        let place = std::env::temp_dir().join(format!("consent-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        let filed = |store: &Store| {
+            let sql = "SELECT act FROM stop ORDER BY number DESC LIMIT 1";
+            let act: Vec<u8> = store.db.query_row(sql, [], |row| row.get(0)).expect("an act");
+            merge::filed_of(&store.keys, &act)
+        };
+        let delete = |id: &str| Act::Delete {
+            session: id.to_owned(),
+            blanks: Vec::new(),
+            gone: true,
+            recorder: None,
+        };
+        let first = Place::new(store.head.epoch.clone(), store.head.seq + 1);
+        store.stop(1000, &[delete("one")], |_| Ok(())).expect("deleted");
+        assert_eq!(filed(&store), Some(first.clone()));
+        // A release writes this one anew, because the numbers in it are other ones here.
+        store.change_at(1000, |change| change.new_epoch("release", None)).expect("a new epoch");
+        let first_name = merge::First { name: "name".to_owned(), filed: Some(first.clone()) };
+        let again = merge::ToFile { act: delete("one"), sealed: None, first: Some(first_name) };
+        store.file(2000, &[again], &[], |_| Ok(())).expect("filed again");
+        assert_eq!(filed(&store), Some(first));
+        // One of 0.4 has no place, and gets none.
+        let first_name = merge::First { name: "name".to_owned(), filed: None };
+        let old = merge::ToFile { act: delete("two"), sealed: None, first: Some(first_name) };
+        store.file(2000, &[old], &[], |_| Ok(())).expect("filed again");
+        assert_eq!(filed(&store), None);
         drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
     }

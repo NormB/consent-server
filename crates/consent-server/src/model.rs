@@ -110,6 +110,8 @@ pub(crate) enum HoldWord {
     Billing,
     /// A release found two stories about this call.
     TwoStories,
+    /// The call was deleted, and a release gave up acts: one of them can have been a hold of it.
+    CanBeLost,
 }
 
 /// What a member of staff found about a dispute.
@@ -678,6 +680,15 @@ pub(crate) struct TheirNo {
     pub(crate) said: Option<Place>,
 }
 
+/// The lines of a person in one call, as an erasure says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TheirCall {
+    pub(crate) session: String,
+    pub(crate) lines: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recorder: Option<String>,
+}
+
 /// What waits for a person whom a release took off file, or of whom it could not tell what is
 /// theirs. They said no to each of these purposes, and to those of the rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -844,6 +855,9 @@ pub(crate) enum Act {
     },
     HoldEnded {
         session: String,
+        /// Only for one that can be lost: another hold can be beside it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<HoldWord>,
     },
     /// These acts are older than any yes that a copy of the database from before them can have,
     /// and are blank now.
@@ -864,6 +878,10 @@ pub(crate) enum Act {
         /// What the person said no to in all calls, or in one of those.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         noes: Vec<TheirNo>,
+        /// The calls that the database of then had, for whoever recorded them. An older copy can lack
+        /// them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        calls: Vec<TheirCall>,
         /// The person objected to that call data is kept.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         objects: bool,
@@ -1038,7 +1056,7 @@ impl Act {
             Self::Dispute { session, .. } => session.as_deref(),
             Self::Delete { session, .. }
             | Self::Hold { session, .. }
-            | Self::HoldEnded { session }
+            | Self::HoldEnded { session, .. }
             | Self::InDoubt { session, .. }
             | Self::StoriesEnded { session }
             | Self::RecordingRemoved { session, .. }
@@ -1085,6 +1103,7 @@ impl Act {
         let stays = matches!(
             self,
             Self::HoldEnded { .. }
+                | Self::Hold { reason: HoldWord::CanBeLost, .. }
                 | Self::StoriesEnded { .. }
                 | Self::RecordingRemoved { .. }
                 | Self::Dispute { person: Some(_), .. }

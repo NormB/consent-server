@@ -10,7 +10,8 @@ use crate::Error;
 use crate::crypto::{Signer, random_name};
 use crate::error::Refusal;
 use crate::model::{
-    About, Act, AnswerWord, Body, DAY_MS, DetailWord, Hearings, MAX_DAYS, Refused, TheirNo,
+    About, Act, AnswerWord, Body, DAY_MS, DetailWord, Hearings, MAX_DAYS, Refused, TheirCall,
+    TheirNo,
 };
 use crate::place::Place;
 
@@ -361,7 +362,24 @@ impl Store {
         }
         let sql = "SELECT EXISTS (SELECT 1 FROM objection WHERE person = ?1 AND overruled IS NULL)";
         let objects = self.db.query_row(sql, [person], |row| row.get(0))?;
-        Ok(Act::Erase { person: code, keep, blanks, lines, noes, objects })
+        let calls = self.calls_of(person)?;
+        Ok(Act::Erase { person: code, keep, blanks, lines, noes, calls, objects })
+    }
+
+    /// The lines of a person in each call that is here, and who recorded it.
+    pub(super) fn calls_of(&self, person: &str) -> Result<Vec<TheirCall>, Error> {
+        let sql = "SELECT p.session, json_group_array(p.place), s.recorder
+            FROM party p JOIN session s ON s.id = p.session WHERE p.person = ?1
+            GROUP BY p.session ORDER BY p.session";
+        let mut statement = self.db.prepare(sql)?;
+        let calls = statement
+            .query_map([person], |row| Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?)))?;
+        let calls = calls.collect::<Result<Vec<_>, _>>()?.into_iter();
+        let read = |(session, lines, recorder): (String, String, Option<String>)| {
+            let lines = serde_json::from_str(&lines).map_err(|e| Error::new(e.to_string()))?;
+            Ok(TheirCall { session, lines, recorder })
+        };
+        calls.map(read).collect()
     }
 }
 

@@ -435,7 +435,8 @@ jq -r .dispute dispute.json > dispute
 {"held":false,"second_copy":true}
 ```
 
-A hold that a release made has the reason `two-stories`. It ends only if you add `"reason": "two-stories"`: [why](@/docs/two-stories.md).
+A hold that a release made has the reason `two-stories` or `can-be-lost`. It ends only if you say this reason, as in
+`"reason": "two-stories"`: [why](@/docs/two-stories.md).
 
 ### Open a server that is closed {#release}
 

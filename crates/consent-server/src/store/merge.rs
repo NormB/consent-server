@@ -18,12 +18,15 @@ use crate::Error;
 use crate::clock::to_text;
 use crate::crypto::{StoreKeys, base64url, random_name, unseal};
 use crate::error::Refusal;
-use crate::model::{About, Act, AnswerWord, Found, Hearings, Mark, NO_MS, word};
+use crate::model::{About, Act, AnswerWord, Found, Hearings, HoldWord, Mark, NO_MS, word};
+use crate::place::Place;
 use crate::stop_log::Line;
 
 /// An act with its name.
 pub(super) struct Named {
     pub(super) name: String,
+    /// Its place in the journal in which it was filed first, if it says it.
+    pub(super) filed: Option<Place>,
     pub(super) act: Act,
     pub(super) sealed: Vec<u8>,
 }
@@ -33,7 +36,14 @@ pub(super) struct Named {
 pub(super) struct ToFile {
     pub(super) act: Act,
     pub(super) sealed: Option<Vec<u8>>,
-    pub(super) first: Option<String>,
+    pub(super) first: Option<First>,
+}
+
+/// What an act keeps when it is filed again: its name, and its place in the journal in which it was
+/// filed first. An act of before format 5 has no place.
+pub(super) struct First {
+    pub(super) name: String,
+    pub(super) filed: Option<Place>,
 }
 
 impl From<Act> for ToFile {
@@ -45,13 +55,25 @@ impl From<Act> for ToFile {
 /// The name of an act: the hash of its first sealed form. Each sealing takes new random bytes, so no
 /// two acts have the same one, and it stays when the act is blank.
 pub(super) fn name_of(keys: &StoreKeys, line: &Line) -> String {
-    #[derive(Deserialize)]
-    struct First {
-        first: Option<String>,
-    }
-    let text = line.act.as_ref().and_then(|act| unseal(&keys.fields, "stop", act).ok());
-    let first = text.and_then(|text| serde_json::from_slice::<First>(&text).ok());
-    first.and_then(|act| act.first).unwrap_or_else(|| base64url(&line.hash))
+    let first = line.act.as_ref().and_then(|act| added(keys, act).first);
+    first.unwrap_or_else(|| base64url(&line.hash))
+}
+
+/// The place in the journal in which a sealed act was filed first. One of before format 5 has none.
+pub(super) fn filed_of(keys: &StoreKeys, act: &[u8]) -> Option<Place> {
+    added(keys, act).filed
+}
+
+/// What the store adds to an act when it seals it.
+#[derive(Default, Deserialize)]
+struct Added {
+    first: Option<String>,
+    filed: Option<Place>,
+}
+
+fn added(keys: &StoreKeys, act: &[u8]) -> Added {
+    let text = unseal(&keys.fields, "stop", act).ok();
+    text.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
 }
 
 /// What staff have to know before a release that finds two stories.
@@ -573,7 +595,14 @@ impl Store {
         let is = |found: fn(&Act) -> Option<&String>| -> HashSet<&String> {
             here.iter().filter_map(|(_, act)| found(act)).collect()
         };
-        let held = is(|act| if let Act::Hold { session, .. } = act { Some(session) } else { None });
+        let held = is(|act| match act {
+            Act::Hold { session, reason, .. } if *reason != HoldWord::CanBeLost => Some(session),
+            _ => None,
+        });
+        let lost = is(|act| match act {
+            Act::Hold { session, reason: HoldWord::CanBeLost, .. } => Some(session),
+            _ => None,
+        });
         let doubted =
             is(|act| if let Act::InDoubt { session, .. } = act { Some(session) } else { None });
         let contacts: HashMap<&String, String> = there
@@ -604,7 +633,10 @@ impl Store {
                     && match act {
                         // A STOP of here can be the later one. Whoever sent START can send it again.
                         Act::ContactStarted { .. } => false,
-                        Act::HoldEnded { session } => !held.contains(session),
+                        Act::HoldEnded { session, reason: Some(HoldWord::CanBeLost) } => {
+                            !lost.contains(session)
+                        }
+                        Act::HoldEnded { session, .. } => !held.contains(session),
                         Act::StoriesEnded { session } => !doubted.contains(session),
                         _ => true,
                     }
@@ -753,7 +785,11 @@ impl Store {
             true
         })?;
         let person = code.to_owned();
-        Ok(Act::Erase { person, keep: true, blanks, lines, noes: Vec::new(), objects })
+        let is_theirs = |id: &String| person_code(&self.keys, id) == code;
+        let id = self.persons()?.into_iter().find(is_theirs);
+        let calls = id.map_or_else(|| Ok(Vec::new()), |id| self.calls_of(&id))?;
+        let noes = Vec::new();
+        Ok(Act::Erase { person, keep: true, blanks, lines, noes, calls, objects })
     }
 
     /// Everybody whose id is anywhere in the database.
@@ -777,7 +813,7 @@ fn deleted(here: &[(u64, Act)]) -> HashSet<&str> {
 
 /// An act that lists the numbers of others has other ones here. Everything else is filed as it is.
 fn rewritten(one: Named, here: &[(u64, Act)], numbers: &HashMap<u64, u64>) -> ToFile {
-    let Named { name, mut act, sealed, .. } = one;
+    let Named { name, filed, mut act, sealed } = one;
     let theirs: Vec<u64> = match &act {
         // But a hold of now is no part of what was deleted then.
         Act::Delete { session, .. } => here
@@ -805,7 +841,7 @@ fn rewritten(one: Named, here: &[(u64, Act)], numbers: &HashMap<u64, u64>) -> To
     if has_taken {
         blanks.extend(theirs);
     }
-    ToFile { act, sealed: None, first: Some(name) }
+    ToFile { act, sealed: None, first: Some(First { name, filed }) }
 }
 
 /// The holds and the open disputes of the stop log about calls that were deleted here.
@@ -814,7 +850,7 @@ fn left_out(here: &[(u64, Act)], there: &[Named]) -> Vec<Value> {
     let mut left_out = Vec::new();
     for (at, Named { act, .. }) in there.iter().enumerate() {
         let is_over = there[at + 1..].iter().any(|later| match (act, &later.act) {
-            (Act::Hold { session, .. }, Act::HoldEnded { session: other }) => session == other,
+            (Act::Hold { session, .. }, Act::HoldEnded { session: other, .. }) => session == other,
             (Act::Dispute { id, .. }, Act::DisputeClosed { id: other, .. }) => id == other,
             _ => false,
         });

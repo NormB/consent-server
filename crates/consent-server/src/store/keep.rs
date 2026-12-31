@@ -20,6 +20,8 @@ use crate::rules_file::Keep;
 /// Why a recording is held whose call is not here, as bits: a hold, or two stories.
 const HOLD: u8 = 1;
 pub(super) const TWO_STORIES: u8 = 2;
+/// A recording of which its recorder has not done all.
+pub(super) const WAITS: &str = "(confirmed IS NULL OR erased)";
 /// The most conversations that one change removes, so that nobody waits long for an answer.
 const MAX_AT_ONCE: u64 = 1000;
 /// How long the token of a signed number is remembered. It cannot be good any more long before.
@@ -159,6 +161,22 @@ impl Store {
         ids.iter().map(deletion).collect()
     }
 
+    /// A hold for each call that was deleted and whose recording can still be there, `since` a release
+    /// that gives up acts: one of them can have been a hold of it. Staff end it like any other one.
+    pub(super) fn can_be_held(&self, since: Option<u64>) -> Result<Vec<Act>, Error> {
+        if since.is_none() {
+            return Ok(Vec::new());
+        }
+        let sql = "SELECT session FROM recording
+            WHERE deleted AND confirmed IS NULL AND can_be_lost IS NULL ORDER BY session";
+        let mut statement = self.db.prepare(sql)?;
+        let calls = statement.query_map([], |row| {
+            let (session, reason) = (row.get(0)?, HoldWord::CanBeLost);
+            Ok(Act::Hold { session, reason, since })
+        })?;
+        Ok(calls.collect::<Result<_, _>>()?)
+    }
+
     /// The program that records this conversation, also when its data is gone.
     pub(crate) fn recorder_of(&self, id: &str) -> Result<Option<String>, Error> {
         recorder_of(&self.db, id)
@@ -269,8 +287,12 @@ impl Store {
         let mut open = Open::default();
         self.see_acts(|_, act| {
             match act {
-                Act::Hold { session, .. } => _ = open.holds.insert(session),
-                Act::HoldEnded { session } => _ = open.holds.remove(&session),
+                Act::Hold { session, reason, .. } => {
+                    _ = open.holds.insert((session, reason == HoldWord::CanBeLost));
+                }
+                Act::HoldEnded { session, reason } => {
+                    _ = open.holds.remove(&(session, reason == Some(HoldWord::CanBeLost)));
+                }
                 Act::InDoubt { session, held: Some(_) } => _ = open.stories.insert(session),
                 Act::StoriesEnded { session } => _ = open.stories.remove(&session),
                 Act::Dispute { id, session, .. } => _ = open.disputes.insert(id, session),
@@ -320,7 +342,8 @@ impl Store {
 /// What the stop log says is on hold or in dispute.
 #[derive(Default)]
 struct Open {
-    holds: HashSet<String>,
+    /// Each with whether it is one that can be lost.
+    holds: HashSet<(String, bool)>,
     /// The calls with two stories that nobody has looked at.
     stories: HashSet<String>,
     /// The call of each dispute. One about all that somebody said has none: which calls it reaches is
@@ -331,7 +354,7 @@ struct Open {
 impl Open {
     fn needs(&self, act: &Act) -> bool {
         let is_open = |session: &str| {
-            self.holds.contains(session)
+            self.holds.iter().any(|(held, _)| held == session)
                 || self.stories.contains(session)
                 || self.disputes.values().any(|one| one.as_ref().is_none_or(|one| one == session))
         };
@@ -385,15 +408,20 @@ impl Change<'_> {
         Ok(())
     }
 
-    /// Keeps that the person on this line was erased. What was done for an earlier one is done.
-    pub(super) fn await_erasure(&self, id: &str, place: usize) -> Result<(), Refusal> {
-        self.recording(id, self.recorder_of(id)?.as_deref())?;
-        let sql = "UPDATE recording SET erased = 1, number = ?3, lines = (
-                SELECT json_group_array(value) FROM (
-                    SELECT value FROM json_each(lines) UNION SELECT ?2 ORDER BY value))
+    /// Keeps that the person on these lines was erased. What was done for an earlier one is done.
+    pub(super) fn await_erasure(
+        &self,
+        id: &str,
+        lines: &[usize],
+        recorder: Option<&str>,
+    ) -> Result<(), Refusal> {
+        self.recording(id, self.recorder_of(id)?.as_deref().or(recorder))?;
+        let sql = "UPDATE recording SET erased = 1, erased_confirmed = NULL, lines = (
+                SELECT json_group_array(value) FROM (SELECT value FROM json_each(lines)
+                    UNION SELECT value FROM json_each(?2) ORDER BY value))
             WHERE session = ?1";
-        self.db.execute(sql, params![id, place, self.head.seq])?;
-        Ok(())
+        self.db.execute(sql, params![id, json!(lines).to_string()])?;
+        self.touch(Some(id), None)
     }
 
     /// The row for the recording of this call, with the number of the call.
@@ -419,7 +447,8 @@ impl Change<'_> {
             WHERE session = ?1";
         self.db.execute(sql, params![id, bit, is_held, self.head.seq])?;
         let sql = "DELETE FROM recording
-            WHERE session = ?1 AND NOT (deleted OR erased OR held) AND lines = '[]'";
+            WHERE session = ?1 AND NOT (deleted OR erased OR held) AND lines = '[]'
+                AND can_be_lost IS NULL";
         self.db.execute(sql, [id])?;
         Ok(())
     }
@@ -439,8 +468,11 @@ impl Change<'_> {
         }
         // Where nothing is left, nobody was erased in it any more.
         let done = match what {
-            DoneWord::Removed => "confirmed = ?2, erased = 0 WHERE deleted AND confirmed IS NULL",
-            DoneWord::Erased => "erased = 0 WHERE erased AND ?2 IS NOT NULL",
+            DoneWord::Removed => {
+                "confirmed = ?2, erased_confirmed = iif(erased, ?2, erased_confirmed), erased = 0
+                    WHERE deleted AND confirmed IS NULL"
+            }
+            DoneWord::Erased => "erased = 0, erased_confirmed = ?2 WHERE erased",
         };
         let sql = format!(
             "UPDATE recording SET {done} AND session = ?1 AND number = coalesce(?3, number)"
@@ -450,6 +482,18 @@ impl Change<'_> {
             self.touch(Some(id), None)?;
         }
         Ok(())
+    }
+
+    /// A hold of a call that was deleted can be lost, since this time, or with `None` staff have looked.
+    pub(super) fn can_be_lost(&mut self, id: &str, since: Option<u64>) -> Result<(), Refusal> {
+        let kind = if since.is_some() { "hold" } else { "hold-ended" };
+        self.event(kind, &json!({"reason": HoldWord::CanBeLost}))?;
+        if since.is_some() {
+            self.recording(id, self.recorder_of(id)?.as_deref())?;
+        }
+        let sql = "UPDATE recording SET can_be_lost = ?2 WHERE session = ?1";
+        self.db.execute(sql, params![id, since])?;
+        self.touch(Some(id), None)
     }
 
     /// Nothing of a conversation is removed from now on, or with `None` it can be again.

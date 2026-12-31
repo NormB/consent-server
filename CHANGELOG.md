@@ -18,6 +18,10 @@ where to read more.
 - **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**
   - Effect: Also if somebody else has the number on file. It is done for each of them who is put on file again.
   - Docs: [Two stories](crates/consent-server/README.md#two-stories)
+- **`consent-server`: after a release that gives up acts, deleted calls are on hold.**
+  - Effect: `GET /v1/holds` has them with the reason `can-be-lost`. A hold of such a call can have been in the lost part.
+  - Do: Look at each, and end the hold with this reason.
+  - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
 - **`consent-server`: the first start changes the format of the database, and 0.4 cannot open it.**
   - Effect: The start prints how many more contacts get no messages, because a STOP holds for the number.
   - Do: Stop the server and copy the data and the stop log together before the update.
