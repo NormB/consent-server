@@ -1305,3 +1305,230 @@ fn a_no_for_all_calls_goes_with_whoever_was_on_the_line() {
         assert_eq!(is_yes(&server, &second, "record", None, "full"), is_erased, "{is_erased}");
     }
 }
+
+/// Sends what `change` makes of a good report, and gives the refusal of it.
+fn refused(server: &Server, call: &str, purpose: &str, change: &Value) -> Value {
+    let mut body = json!({
+        "party": 0, "answers": {purpose: true}, "by": "key-press", "at": server.time(),
+        "prompt": {"id": "record-en", "version": 3, "language": "en"},
+    });
+    for (name, value) in change.as_object().expect("an object") {
+        body[name] = value.clone();
+    }
+    body.as_object_mut().expect("an object").retain(|_, value| !value.is_null());
+    let path = format!("/v1/sessions/{call}/evidence");
+    let (status, answer) = server.post_text("switchboard", &path, &body.to_string());
+    assert!(status >= 400, "{change}: {answer}");
+    answer
+}
+
+/// Whatever is wrong with the report, whoever said "only a summary" takes back the rest, and a new
+/// yes counts as after each no.
+#[test]
+fn a_yes_for_less_that_is_refused_ends_the_one_for_more() {
+    let early = || common::text(common::now(0) - 60_000);
+    for (name, code, change, ends) in [
+        ("late", "late", json!({"at": early()}), true),
+        ("days", "bad-days", json!({"detail": null, "days": 0}), true),
+        ("no-at", "bad-request", json!({"at": null}), true),
+        ("no-prompt", "bad-request", json!({"prompt": null}), true),
+        ("staff", "not-staff", json!({"by": "staff-login"}), true),
+        (
+            "text",
+            "not-in-text",
+            json!({"prompt": {"id": "x", "version": 1, "language": "en"}}),
+            false,
+        ),
+        ("left", "left", json!({}), true),
+        ("ended", "session-ended", json!({}), true),
+        ("early", "said-before", json!({}), false),
+        ("plain", "late", json!({"at": early(), "detail": null}), false),
+        ("whole", "late", json!({"at": early(), "detail": "full"}), false),
+    ] {
+        let rules = format!(
+            "{RULES}[[prompt]]\nid = 'record-en'\nversion = 3\npurposes = ['record', 'train']\n"
+        );
+        let server = Server::plain(&format!("less-refused-{name}"), &rules);
+        server.john_is_known();
+        let before = johns(&server);
+        server.advance(MINUTE);
+        let call = johns(&server);
+        say(&server, &before, "train", &json!({"scope": "all"}));
+        let later = johns(&server);
+        server.advance(HOUR);
+        match name {
+            "left" => {
+                let path = format!("/v1/sessions/{call}/parties/0/left");
+                server.post("switchboard", &path, &json!({})).expect("gone");
+            }
+            "ended" => {
+                let path = format!("/v1/sessions/{call}/end");
+                server.post("switchboard", &path, &json!({})).expect("over");
+            }
+            "early" => {
+                say_at(&server, &call, server.now() + 5 * SECOND as u64, "train", &json!({}));
+            }
+            _ => {}
+        }
+        let mut less = json!({"detail": "summary"});
+        less.as_object_mut().expect("one").extend(change.as_object().expect("one").clone());
+        let answer = refused(&server, &call, "train", &less);
+        assert_eq!(answer["code"], code, "{name}: {answer}");
+        let noes = answer["records"].as_array().map_or(0, Vec::len);
+        assert_eq!(noes, if ends { 2 } else { 0 }, "{name}: {answer}");
+        assert_eq!(is_yes(&server, &call, "train", None, "full"), !ends, "{name}");
+        assert_eq!(is_yes(&server, &call, "train", None, "summary"), !ends, "{name}");
+        for other in [&before, &later] {
+            assert!(is_yes(&server, other, "train", None, "full"), "{name}: only in its call");
+        }
+        if ends && !matches!(name, "left" | "ended") {
+            server.advance(MINUTE);
+            say(&server, &call, "train", &json!({}));
+            assert!(is_yes(&server, &call, "train", None, "full"), "{name}: a new yes");
+        }
+    }
+}
+
+/// One for all calls ends the yes in this call and in each one that began later, also after it.
+#[test]
+fn a_refused_yes_for_less_for_all_calls_reaches_no_older_one() {
+    let mut server = start("less-refused-all");
+    let before = johns(&server);
+    server.advance(MINUTE);
+    let call = johns(&server);
+    say(&server, &before, "train", &json!({"scope": "all"}));
+    server.advance(MINUTE);
+    let beside = johns(&server);
+    server.stop();
+    let older = server.files.back_up();
+    server.restart(|_| ());
+    let agreed = server.time();
+    server.advance(HOUR);
+    let at = common::text(server.now() - 60_000);
+    let answer =
+        refused(&server, &call, "train", &json!({"scope": "all", "detail": "summary", "at": at}));
+    assert_eq!(answer["reached"], "person", "{answer}");
+    let looks = |server: &Server, when: &str| {
+        let after = johns(server);
+        for (one, yes) in [(&before, true), (&call, false), (&beside, false), (&after, false)] {
+            assert_eq!(is_yes(server, one, "train", None, "full"), yes, "{when}");
+        }
+    };
+    looks(&server, "at once");
+    // What was agreed until then stays.
+    let path = format!("/v1/sessions/{beside}/agreed");
+    let asked = json!({"purpose": "train"});
+    let told = server.post("recorder", &path, &asked).expect("told");
+    assert_eq!(told["intervals"][0]["until"], at, "{told} {agreed}");
+    server.restart(|files| files.restore(&older));
+    looks(&server, "after a restore");
+}
+
+/// The same report again, from a queue, says nothing after a new yes. A report of a yes that is on
+/// file says nothing either.
+#[test]
+fn a_refused_yes_for_less_that_comes_twice_counts_once() {
+    for (name, ahead) in [("behind", -60_000_i64), ("ahead", 60_000)] {
+        let server = start(&format!("less-refused-twice-{name}"));
+        let call = johns(&server);
+        say(&server, &call, "train", &json!({}));
+        server.advance(HOUR);
+        let at = common::text(server.now().checked_add_signed(ahead).expect("a time"));
+        let less = json!({"detail": "summary", "at": at});
+        let first = refused(&server, &call, "train", &less);
+        server.advance(MINUTE);
+        say(&server, &call, "train", &json!({}));
+        assert!(is_yes(&server, &call, "train", None, "full"), "{name}");
+        server.advance(5 * MINUTE);
+        let again = refused(&server, &call, "train", &less);
+        assert_eq!(again["code"], "late");
+        assert!(is_yes(&server, &call, "train", None, "full"), "{name}, once more");
+        let names = |answer: &Value| answer["records"][1].clone();
+        assert_eq!(names(&first)["handle"], again["records"][0]["handle"], "{name}");
+        // This one was filed, and its report comes late once more.
+        let at = server.time();
+        let less = json!({"detail": "summary", "at": at});
+        say(&server, &call, "train", &less);
+        server.advance(MINUTE);
+        say(&server, &call, "train", &json!({}));
+        server.advance(MINUTE);
+        let again = refused(&server, &call, "train", &less);
+        assert_eq!(again["records"], Value::Null, "{name}: {again}");
+        assert!(is_yes(&server, &call, "train", None, "full"), "{name}, a filed one");
+    }
+}
+
+/// It takes away only what is for more. Whoever agreed to a summary already keeps that.
+#[test]
+fn a_refused_yes_for_less_leaves_what_is_for_as_little() {
+    let server = start("less-refused-as-little");
+    let call = johns(&server);
+    let summary = json!({"detail": "summary"});
+    let late = |server: &Server| {
+        let at = common::text(server.now() - 60_000);
+        refused(server, &call, "train", &json!({"detail": "summary", "at": at}))
+    };
+    // Nobody agreed to anything yet.
+    assert_eq!(late(&server)["records"], Value::Null);
+    server.advance(MINUTE);
+    say(&server, &call, "train", &json!({"scope": "all"}));
+    server.advance(MINUTE);
+    say(&server, &call, "train", &summary);
+    server.advance(MINUTE);
+    assert_eq!(late(&server)["records"], Value::Null);
+    assert!(is_yes(&server, &call, "train", None, "summary"));
+    assert!(!is_yes(&server, &call, "train", None, "full"));
+}
+
+/// Nobody knows who is on the line. Whoever it turns out to be said it.
+#[test]
+fn a_refused_yes_for_less_of_a_line_without_a_name_limits_the_name_of_later() {
+    let server = start("less-refused-no-name");
+    let first = johns(&server);
+    say(&server, &first, "train", &json!({"scope": "all"}));
+    server.advance(MINUTE);
+    let call = server.call(None, JOHNS_NUMBER);
+    let at = common::text(server.now() - 60_000);
+    refused(&server, &call, "train", &json!({"detail": "summary", "at": at}));
+    let line = format!("/v1/sessions/{call}/parties/0");
+    server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+    server.john_confirms(&call, &json!({"party": 0, "link": true}));
+    assert!(!is_yes(&server, &call, "train", None, "full"));
+    assert!(is_yes(&server, &first, "train", None, "full"));
+}
+
+/// A closed server files no yes, and what somebody takes back by it counts: here after the release, and
+/// in a copy that has the yes for more, if this one lacks it.
+#[test]
+fn a_closed_server_hears_a_yes_for_less_too() {
+    for has_it in [true, false] {
+        let mut server = start(&format!("less-refused-closed-{has_it}"));
+        let call = johns(&server);
+        server.stop();
+        let without = server.files.back_up();
+        server.restart(|_| ());
+        server.advance(MINUTE);
+        say(&server, &call, "train", &json!({}));
+        server.advance(MINUTE);
+        server.stop();
+        let with = server.files.back_up();
+        let path = server.files.place.join("stop-log").join("stops.log");
+        let good = std::fs::read(&path).expect("the stop log");
+        server.restart(|files| {
+            files.restore(if has_it { &with } else { &without });
+            std::fs::write(&path, "1 - x y\n").expect("written");
+        });
+        let answer = refused(&server, &call, "train", &json!({"detail": "summary"}));
+        assert_eq!(answer["code"], "not-ready");
+        std::fs::write(&path, &good).expect("written");
+        let release = json!({"by": "A. Clerk", "reason": "looked at it"});
+        let released = server.open(&release);
+        assert!(released.is_ok(), "{has_it}: {released:?}");
+        assert!(!is_yes(&server, &call, "train", None, "full"));
+        // The stop log has it for the other copy.
+        server.advance(MINUTE);
+        server.restart(|files| files.restore(&with));
+        assert!(server.is_ready());
+        assert!(!is_yes(&server, &call, "train", None, "full"), "{has_it}, the other copy");
+    }
+}

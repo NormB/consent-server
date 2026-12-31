@@ -9,6 +9,7 @@ mod noes;
 mod number;
 mod objections;
 mod people;
+mod refused;
 mod sessions;
 mod stops;
 

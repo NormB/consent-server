@@ -463,20 +463,6 @@ fn a_yes_for_less_of_the_same_moment_leaves_no_interval_for_more() {
     assert_eq!((count("full"), count("summary")), (0, 1), "everything, and a summary");
 }
 
-#[test]
-fn a_yes_for_less_that_is_refused_changes_nothing() {
-    let server = server("refused-less");
-    let call = server.call(None, JANES_NUMBER);
-    say(&server, &call, &json!({})).expect("filed");
-    server.advance(MINUTE);
-    let late = common::text(server.now() - 11 * u64::try_from(SECOND).expect("a number"));
-    let less = say(&server, &call, &json!({"detail": "summary", "at": late})).expect_err("late");
-    assert_eq!((less.0, less.1.as_str()), (409, "late"));
-    assert!(server.is_yes(&call, "record") && is_open(&server, &call));
-    say(&server, &call, &json!({"detail": "summary"})).expect("filed");
-    assert!(!server.is_yes(&call, "record") && !is_open(&server, &call));
-}
-
 fn tell(server: &Server, call: &str, what: &str) {
     server.post("switchboard", &format!("/v1/sessions/{call}/{what}"), &json!({})).expect("told");
 }

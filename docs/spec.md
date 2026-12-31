@@ -365,6 +365,12 @@ decision that got a no before.
 | SRV-361 | The update from 0.4 MUST keep each STOP for its number, also if the contact was removed by its age, and each deletion for the recorder. | `what_0_4_1_wrote_gets_its_place_in_the_new_format` |
 | SRV-362 | What a recorder says that it did MUST count only for the entry that it saw. | `what_a_recorder_did_counts_for_the_entry_that_it_saw` |
 | SRV-365 | A release that gives up acts, or opens the server with a backup, MUST put each call on hold that was deleted after the first lost act and whose recording can still be there, until staff end this hold by its reason. An erasure MUST say each line of the person and who recorded the call, so that a copy without the call can tell its recorder. | `a_copy_without_the_call_hears_of_a_hold_and_an_erasure` |
+| SRV-366 | A yes for less detail or fewer days that is refused MUST end each yes for more that it would have limited (LIB-433), and nothing else, until a new yes. It MUST NOT if something was said after it (SRV-263), or for a purpose that its text does not name. | `a_yes_for_less_that_is_refused_ends_the_one_for_more` |
+| SRV-367 | Such a yes for all calls MUST reach this call, those that began later and no older one, also after a restore. What was agreed before it stays. | `a_refused_yes_for_less_for_all_calls_reaches_no_older_one` |
+| SRV-368 | The same report MUST count once, also with a time that is still to come, and not at all if its yes is on file. | `a_refused_yes_for_less_that_comes_twice_counts_once` |
+| SRV-369 | If no yes for more is on file, or a later one is for as little already, a refused one MUST end nothing. | `a_refused_yes_for_less_leaves_what_is_for_as_little` |
+| SRV-370 | On a line without a name it MUST limit whoever gets the name later. | `a_refused_yes_for_less_of_a_line_without_a_name_limits_the_name_of_later` |
+| SRV-371 | A closed server MUST take it too, for the time after the release and for each other copy. | `a_closed_server_hears_a_yes_for_less_too` |
 | SRV-338 | A call whose data was removed MUST get nobody and no answer by a release. | `nobody_joins_a_call_that_was_removed` |
 | SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |
 | SRV-166 | A basis MUST NOT be offered after the day of its review. | `a_basis_ends_with_its_review` |

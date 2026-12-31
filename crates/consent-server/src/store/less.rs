@@ -109,6 +109,90 @@ impl Store {
     pub(crate) fn has_yes_for_more(&self, act: &Act) -> Result<bool, Error> {
         Ok(!for_more(&self.db, act)?.is_empty())
     }
+
+    /// Whether this act takes something away: a yes for more counts, and no later one on file is for as
+    /// little already.
+    pub(crate) fn takes_away(&self, act: &Act) -> Result<bool, Error> {
+        let mut more = for_more(&self.db, act)?;
+        let mut is_void = self.db.prepare_cached("SELECT void FROM record WHERE seq = ?1")?;
+        let mut left = Vec::with_capacity(more.len());
+        for seq in more.drain(..) {
+            if !is_void.query_row([seq], |row| row.get::<_, bool>(0))? {
+                left.push(seq);
+            }
+        }
+        for (number, less) in if left.is_empty() { Vec::new() } else { self.as_little(act)? } {
+            let limited = for_more(&self.db, &less)?;
+            left.retain(|seq| *seq > number || !limited.contains(seq));
+        }
+        Ok(!left.is_empty())
+    }
+
+    /// Whether a yes on file says no more than this act, for the same line or person.
+    pub(crate) fn says_less(&self, act: &Act) -> Result<bool, Error> {
+        Ok(!self.as_little(act)?.is_empty())
+    }
+
+    /// The yeses that say no more than this act, each with its number and as an act of its own.
+    fn as_little(&self, act: &Act) -> Result<Vec<(u64, Act)>, Error> {
+        let Act::CutDown { about, purpose, detail, until, .. } = act else {
+            return Ok(Vec::new());
+        };
+        let person = match about {
+            About::Participant { session, party } => name_of(&self.db, session, *party)?,
+            About::Person { person, .. } => Some(person.clone()),
+        };
+        let sql = "SELECT r.seq, r.session, r.party, r.person, e.body ->> '$.record.recipient',
+                e.body ->> '$.record.detail', e.body ->> '$.record.until', coalesce(s.began, 0)
+            FROM record r JOIN event e USING (seq)
+            LEFT JOIN session s ON s.id = coalesce(r.session, r.origin)
+            WHERE r.seq IN (SELECT seq FROM record WHERE session = ?1
+                    UNION SELECT seq FROM record WHERE person = ?3)
+                AND (r.person = ?3 OR r.person IS NULL AND (?2 IS NULL OR r.party = ?2))
+                AND NOT r.void AND r.purpose = ?4
+                AND e.body ->> '$.record.answer' = 'given'
+                AND e.body ->> '$.record.until' <= ?5
+                AND (NOT ?6 OR e.body ->> '$.record.detail' = 'summary')";
+        let is_part = *detail == DetailWord::Summary;
+        let values = params![about.session(), about.party(), person, purpose, until, is_part];
+        let mut statement = self.db.prepare_cached(sql)?;
+        let found = statement.query_map(values, |row| {
+            let session: Option<String> = row.get(1)?;
+            let about = match (row.get(3)?, &session, row.get(2)?) {
+                (None, Some(session), Some(party)) => {
+                    About::Participant { session: session.clone(), party }
+                }
+                (person, ..) => About::Person { person: person.unwrap_or_default(), session },
+            };
+            let is_summary = row.get::<_, Option<String>>(5)?.is_some_and(|it| it == "summary");
+            let act = Act::CutDown {
+                about,
+                purpose: purpose.clone(),
+                recipient: row.get(4)?,
+                detail: if is_summary { DetailWord::Summary } else { DetailWord::Full },
+                until: row.get(6)?,
+                since: row.get(7)?,
+                why: LessWord::Filed,
+                heard: None,
+            };
+            Ok((row.get(0)?, act))
+        })?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    /// The other calls with this person that began when this one did, or later.
+    pub(crate) fn calls_since(&self, person: &str, call: &Session) -> Result<Vec<String>, Error> {
+        let sql = "SELECT DISTINCT s.id FROM party p JOIN session s ON s.id = p.session
+            WHERE p.person = ?1 AND s.began >= ?2 AND s.id IS NOT ?3 ORDER BY s.began, s.id";
+        let mut statement = self.db.prepare_cached(sql)?;
+        let calls = statement.query_map(params![person, call.began, call.id], |row| row.get(0))?;
+        Ok(calls.collect::<Result<_, _>>()?)
+    }
+
+    pub(crate) fn has_record(&self, handle: &str) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM record WHERE handle = ?1)";
+        Ok(self.db.prepare_cached(sql)?.query_row([handle], |row| row.get(0))?)
+    }
 }
 
 impl Change<'_> {
@@ -135,7 +219,8 @@ impl Change<'_> {
     /// The yes for less is not in this copy, so what was for more ends. One for this call alone is a
     /// no in its place: what it reached can be for other calls too, and there it goes on.
     pub(super) fn cut_down(&mut self, act: &Act) -> Result<(), Refusal> {
-        let Act::CutDown { about, purpose, recipient, detail, until, since, .. } = act else {
+        let Act::CutDown { about, purpose, recipient, detail, until, since, why, heard } = act
+        else {
             return Ok(());
         };
         let Some(session) = about.session() else { return self.end_for_more(act) };
@@ -160,8 +245,10 @@ impl Change<'_> {
         }
         let handle = random_name("rec_")?;
         let what = Refused { handle, purpose: purpose.clone(), recipient: recipient.clone() };
-        // When it was said the act does not tell, but it was in this call.
-        let body = Body::no(what, AnswerWord::Withdrawn, *since, CUT_DOWN.to_owned());
-        self.file_no(about.clone(), body, &Hearings::old(*since))
+        // When it was said the act of a filed one does not tell, but it was in this call.
+        let heard = heard.clone().filter(|_| *why == LessWord::Refused);
+        let time = heard.as_ref().and_then(|heard| heard.told().earliest()).unwrap_or(*since);
+        let body = Body::no(what, AnswerWord::Withdrawn, time, CUT_DOWN.to_owned());
+        self.file_no(about.clone(), body, &heard.unwrap_or_else(|| Hearings::old(*since)))
     }
 }

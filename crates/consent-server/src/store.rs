@@ -3317,6 +3317,12 @@ impl Change<'_> {
                 self.event("joined", &json!({"kind": kind}))?;
                 self.touch(Some(session), None)
             }
+            // Nothing is filed beside this one, and the calls of now have noes of their own.
+            Act::CutDown {
+                about: About::Person { session: None, .. },
+                why: LessWord::Refused,
+                ..
+            } => self.end_for_more(act),
             // The yes itself is filed beside it. Only a restore can lose that one. What came from a
             // number is done by the release.
             Act::CutDown { .. } | Act::FromNumber { .. } => Ok(()),

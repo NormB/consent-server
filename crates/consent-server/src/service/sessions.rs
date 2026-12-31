@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! What the switchboard reports: calls, who is there, and what they answer.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use consent::About as Whom;
 use rusqlite::{OptionalExtension as _, params};
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::noes::{NewYes, Said, line_last, person_of, reached, too_early};
+use super::refused::RefusedYes;
 use super::{Outcome, Service, has_left, name, number, party, purpose, recipient};
 use crate::clock::from_text;
 use crate::crypto::{StoreKeys, base64url, random_below, random_name, seal};
@@ -713,6 +714,8 @@ impl Service {
         let heard = store.hearing(now, seen.map(|at| (at, code.clone())));
         let (mut acts, mut yeses, mut handles) = (Vec::new(), Vec::new(), Vec::new());
         let mut cuts = Vec::new();
+        // The purposes for which a yes says something, also if it cannot be filed.
+        let mut said_yes = Vec::new();
         // A purpose with a yes that the text did not ask for.
         let mut not_named = None;
         for (word, yes) in &new.answers {
@@ -772,11 +775,15 @@ impl Service {
                     continue;
                 }
                 // Without a text the yes is refused already.
-                let Some(prompt) = rest.prompt else { continue };
+                let Some(prompt) = rest.prompt else {
+                    said_yes.push(word);
+                    continue;
+                };
                 if !settings.rules.is_asked_by(&prompt.id, prompt.version, &purpose) {
                     not_named.get_or_insert((word, prompt));
                     continue;
                 }
+                said_yes.push(word);
                 match store.records(&session_now, Some(&[word.as_str()])) {
                     Ok(earlier) => {
                         let days = rest.days.unwrap_or(match about {
@@ -836,6 +843,8 @@ impl Service {
         // The same request again is one answer. What was said before a no does not end it, also if
         // it comes later.
         let (mut is_known, mut damaged) = (false, None);
+        // What was said before something else ends nothing.
+        let mut early = HashSet::new();
         if let Some(error) = unsettled {
             let noes = if new.answers.values().all(|yes| *yes) {
                 ""
@@ -844,10 +853,14 @@ impl Service {
             };
             eprintln!("consent-server: {}{noes}", error.detail);
             refusal = refusal.or((!yeses.is_empty()).then_some(error));
+            said_yes.clear();
         }
         if refusal.is_none() && !yeses.is_empty() {
             // What was said last before a restore can be lost.
             let mut is_early = store.was_restored_since(at + 1)?;
+            if is_early {
+                said_yes.clear();
+            }
             yeses.retain(|(word, about, handle, _, (until, detail))| {
                 let new =
                     NewYes { about, line: place, purpose: word, recipient: rest.recipient, at };
@@ -865,7 +878,10 @@ impl Service {
                         && body.by == by
                 };
                 let Some(known) = new.known(&records, &code, says_the_same) else {
-                    is_early |= new.is_too_early(&records, &session_now, &sources, &code);
+                    if new.is_too_early(&records, &session_now, &sources, &code) {
+                        is_early = true;
+                        early.insert(*word);
+                    }
                     return true;
                 };
                 is_known |= about.party().is_some();
@@ -878,8 +894,9 @@ impl Service {
                 });
                 false
             });
-            if let Some(error) = damaged {
+            if let Some(error) = damaged.take() {
                 refusal = Some(error.into());
+                said_yes.clear();
             } else if is_early && !yeses.is_empty() {
                 refusal = Some(too_early());
             }
@@ -920,6 +937,35 @@ impl Service {
             });
         }
         line_last(&mut acts);
+        // Whoever said "only a summary" takes back the rest, also if that yes is not filed.
+        if refusal.is_some() {
+            for word in said_yes.into_iter().filter(|word| !early.contains(word)) {
+                let yes = RefusedYes {
+                    session: &session_now,
+                    line: place,
+                    code: &code,
+                    purpose: word,
+                    recipient: rest.recipient,
+                    detail: rest.detail,
+                    days: rest.days,
+                    all: all && reached.is_some(),
+                    at: rest.seen,
+                    said_at,
+                    heard: &heard,
+                    prompt: rest.prompt,
+                    answer_id: &answer_id,
+                };
+                match yes.acts(&store, now) {
+                    Ok((mut noes, filed)) => {
+                        acts.append(&mut noes);
+                        let name_of = |handle| json!({"purpose": word, "handle": handle});
+                        handles.extend(filed.into_iter().map(name_of));
+                    }
+                    // What says no to everything needs no other no.
+                    Err(error) => eprintln!("consent-server: {}", error.detail),
+                }
+            }
+        }
         // A login and a signed number say who is on this line, whatever it answers. A
         // confirmation was for one request.
         let of_line = |proof: &&Proof| !matches!(proof, Proof::Confirmation { .. });

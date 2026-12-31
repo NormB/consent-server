@@ -401,8 +401,9 @@ consent-client: 409 late: at is more than 10 seconds away from the clock of this
 the server. Send the answer at once, and let both machines get the time from the network. `date -u` on both
 shows the difference. A no is never too late.
 
-If somebody agreed to everything before, and now only to a summary, a refused report changes nothing: the earlier yes goes on until you ask
-again. If you cannot ask, send a no.
+If somebody agreed to everything before, and now only to a summary or for fewer days, the refused report ends the
+earlier yes: this call is a no until somebody agrees again. `records` in the answer names the noes. Ask again more than
+10 seconds later.
 
 ### `409 said-before` {#said-before}
 

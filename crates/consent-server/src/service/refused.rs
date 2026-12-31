@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: The consent-server contributors
+//! What a yes for less ends when it cannot be filed: somebody said "only a summary", and the yes to
+//! all of it is over, whatever was wrong with the report.
+
+use super::noes::NewYes;
+use super::party;
+use crate::crypto::{base64url, random_name};
+use crate::error::Refusal;
+use crate::model::{
+    About, Act, AnswerWord, DAY_MS, DetailWord, Hearings, LessWord, MAX_DAYS, PromptWord,
+};
+use crate::store::{Session, Store};
+
+/// What a no says that stands for such a yes.
+const REFUSED_YES: &str = "refused-yes";
+
+/// A yes that is not filed and says for how much or for how long it is.
+pub(super) struct RefusedYes<'a> {
+    pub(super) session: &'a Session,
+    pub(super) line: usize,
+    /// The code of this call, as a hearing has it.
+    pub(super) code: &'a str,
+    pub(super) purpose: &'a str,
+    pub(super) recipient: Option<&'a str>,
+    pub(super) detail: Option<DetailWord>,
+    pub(super) days: Option<u64>,
+    /// It is for all calls, and reaches this person in them.
+    pub(super) all: bool,
+    /// When it was said, as the report has it.
+    pub(super) at: Option<u64>,
+    /// The same, as far as it can be right.
+    pub(super) said_at: u64,
+    pub(super) heard: &'a Hearings,
+    pub(super) prompt: Option<&'a PromptWord>,
+    pub(super) answer_id: &'a str,
+}
+
+impl RefusedYes<'_> {
+    /// The noes for what it takes away, with the names of those in this call. In a call in which
+    /// nobody agreed to more it changes nothing.
+    pub(super) fn acts(&self, store: &Store, now: u64) -> Result<(Vec<Act>, Vec<String>), Refusal> {
+        let nothing = || Ok((Vec::new(), Vec::new()));
+        let person = party(self.session, self.line)?.person.as_deref();
+        let filed = store.act_time(now);
+        let most = MAX_DAYS * DAY_MS;
+        let detail = self.detail.unwrap_or(DetailWord::Full);
+        // A plain yes takes nothing away: that it is for fewer days than another one nobody said.
+        let until = filed + self.days.map_or(most, |days| days.min(MAX_DAYS) * DAY_MS);
+        let is_for_less = detail == DetailWord::Summary || until < filed + most;
+        if !is_for_less || self.is_filed(store, detail)? {
+            return nothing();
+        }
+        // The same report again is not said once more.
+        let first = self.handle(store, &self.session.id, "line")?;
+        if store.has_record(&first)? {
+            return Ok((Vec::new(), vec![first]));
+        }
+        let less = |about: About, since| Act::CutDown {
+            about,
+            purpose: self.purpose.to_owned(),
+            recipient: self.recipient.map(ToOwned::to_owned),
+            detail,
+            until,
+            since,
+            why: LessWord::Refused,
+            heard: Some(self.heard.clone()),
+        };
+        // Another copy can have a yes for more that this one lacks.
+        let can_lack =
+            store.closed.is_some() || store.was_restored_since(filed.saturating_sub(most))?;
+        let mut calls = vec![self.session.id.clone()];
+        if let Some(person) = person.filter(|_| self.all) {
+            calls.extend(store.calls_since(person, self.session)?);
+        }
+        let (mut acts, mut handles) = (Vec::new(), Vec::new());
+        for call in calls {
+            let is_here = call == self.session.id;
+            let of_line =
+                is_here.then(|| About::Participant { session: call.clone(), party: self.line });
+            let of_person = person
+                .map(|person| About::Person { person: person.to_owned(), session: Some(call) });
+            let began = self.session.began;
+            let mut is_needed = false;
+            for about in of_person.iter().chain(&of_line) {
+                is_needed |= store.takes_away(&less(about.clone(), began))?;
+            }
+            // Whoever gets the name of this line later can have agreed to more.
+            if let (Some(about), None) = (&of_line, person) {
+                is_needed |= !store.says_less(&less(about.clone(), began))?;
+            }
+            // The line comes last, as for each other no.
+            for about in of_person.into_iter().chain(of_line) {
+                if is_needed {
+                    let whose = if about.party().is_some() { "line" } else { "person" };
+                    let handle = self.handle(store, about.session().unwrap_or_default(), whose)?;
+                    if is_here {
+                        handles.push(handle.clone());
+                    }
+                    acts.push(self.no(handle, about, filed));
+                } else if can_lack {
+                    acts.push(less(about, began));
+                }
+            }
+        }
+        if let Some(person) = person.filter(|_| self.all) {
+            let act = less(About::Person { person: person.to_owned(), session: None }, filed);
+            if can_lack || store.takes_away(&act)? {
+                acts.push(act);
+            }
+        }
+        Ok((acts, handles))
+    }
+
+    /// Whether it is on file already, and only the report came again.
+    fn is_filed(&self, store: &Store, detail: DetailWord) -> Result<bool, Refusal> {
+        let Some(at) = self.at else { return Ok(false) };
+        let records = store.records(self.session, Some(&[self.purpose]))?;
+        let person = party(self.session, self.line)?.person.as_deref();
+        let of_line = About::Participant { session: self.session.id.clone(), party: self.line };
+        let of_person = [Some(self.session.id.clone()), None].into_iter().filter_map(|session| {
+            person.map(|person| About::Person { person: person.to_owned(), session })
+        });
+        Ok(std::iter::once(of_line).chain(of_person).any(|about| {
+            let (line, purpose, recipient) = (self.line, self.purpose, self.recipient);
+            let new = NewYes { about: &about, line, purpose, recipient, at };
+            new.known(&records, self.code, |body| body.detail == Some(detail)).is_some()
+        }))
+    }
+
+    /// One report has one name for each no. Without its time nobody can tell it from another one.
+    fn handle(&self, store: &Store, call: &str, whose: &str) -> Result<String, Refusal> {
+        let Some(at) = self.at else { return Ok(random_name("rec_")?) };
+        let detail = if self.detail == Some(DetailWord::Summary) { "summary" } else { "full" };
+        let (line, at) = (self.line.to_string(), at.to_string());
+        let days = self.days.map(|days| days.to_string()).unwrap_or_default();
+        let recipient = self.recipient.map(|to| format!("to {to}")).unwrap_or_default();
+        let parts =
+            [&self.session.id, &line, self.purpose, &recipient, detail, &days, &at, call, whose];
+        let code = store.keys.search("refused-yes", &parts);
+        Ok(format!("rec_{}", base64url(&code[..16])))
+    }
+
+    fn no(&self, handle: String, about: About, filed: u64) -> Act {
+        Act::No {
+            handle,
+            time: filed,
+            about,
+            purpose: self.purpose.to_owned(),
+            recipient: self.recipient.map(ToOwned::to_owned),
+            answer: AnswerWord::Withdrawn,
+            prompt: self.prompt.cloned(),
+            by: REFUSED_YES.to_owned(),
+            answer_id: Some(self.answer_id.to_owned()),
+            place: None,
+            all: Some(false),
+            heard: Some(self.heard.clone()),
+            said: Some(self.said_at).filter(|at| *at < filed),
+        }
+    }
+}

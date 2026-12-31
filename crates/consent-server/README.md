@@ -622,8 +622,14 @@ and it ends a no only if it was filed later **and** said later:
 
 Otherwise the answer is 409 `said-before`, and to a code it is `not-confirmed`. Ask again: the same yes
 counts if it is said again. A yes that was seen more than 10 seconds before or after it came is `late` for each
-purpose, and is not filed. A late no counts. A yes for less that is refused changes nothing: the earlier yes goes
-on until you ask again. If you cannot ask, send a no.
+purpose, and is not filed. A late no counts.
+
+**A yes for less that is refused ends the yes for more.** Whoever said "a summary only", or named fewer days, does
+not want the rest any more, whatever was wrong with the report: it came late or after the call, had no text or no time,
+or the server was closed. So this call is a no until somebody agrees again, and for `"scope": "all"` each later call
+too. The answer is the refusal, and `records` names the noes, which say `refused-yes` in `by`. The same report sent
+twice counts once. Nothing ends if nobody had agreed to more, with `said-before`, and for a purpose that the text does not
+name.
 
 ### For how much
 

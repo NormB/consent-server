@@ -15,6 +15,11 @@ where to read more.
   - Do: Tell people that START allows messages again. Staff cannot end a STOP.
   - Limit: It also ends when the last person who had the number is erased.
   - Docs: [Put a person on file](https://consent-server.com/docs/requests/)
+- **`consent-server`: a yes for less that is refused ends the yes for more.**
+  - Effect: After "a summary only" that came too late, the call is a no. The refusal names the noes in `records`.
+  - Do: Ask again after each refused yes. After `late`, wait more than 10 seconds.
+  - Limit: For all calls it reaches this one and later ones, and no older one.
+  - Docs: [Which came first](crates/consent-server/README.md#which-came-first-a-yes-or-a-no)
 - **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**
   - Effect: Also if somebody else has the number on file. It is done for each of them who is put on file again.
   - Docs: [Two stories](crates/consent-server/README.md#two-stories)
