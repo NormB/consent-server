@@ -60,7 +60,7 @@ the pull request. Say there what changed and why.
 | Before a pull request | `scripts/before-pr.sh`, on the machine of the author: the same, and whether a test notices a fault in the changed lines |
 | Each change of a pull request | What the change can break. The gate with rtpengine and the commands of the docs run if their files changed. For the owner's: the sign-offs, the text and the record of `scripts/before-pr.sh --push`, without which it fails |
 | After the merge | Nothing a second time, if the checks passed on the very same tree. Otherwise `repository` and `rust` |
-| Every night on `main` | All of it, and 500 random restores of a backup |
+| Every night on `main` | All of it, 500 random restores of a backup, and each sequence of up to three answers (`CONSENT_LENGTH=3`, without it two) |
 | A release | A build of the crate. It needs a tree whose checks passed on x86_64, on the owner's machine or on GitHub, and green nightly runs |
 
 A step that is new in a workflow has to be in `scripts/before-pr.sh` too, or

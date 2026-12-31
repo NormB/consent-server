@@ -292,6 +292,38 @@ fn an_objection_reaches_all_calls_of_a_person_and_outlives_a_restore_and_them() 
     check(&server);
 }
 
+/// The older copy has not the second call, so the erasure there cannot name its line.
+#[test]
+fn an_objection_of_somebody_erased_in_an_older_copy_holds_in_a_newer_one() {
+    let mut server = start("objection-copies");
+    server.john_is_known();
+    let copy = |server: &mut Server| {
+        server.stop();
+        let copy = server.files.back_up();
+        server.restart(|_| ());
+        copy
+    };
+    let first = server.call(Some(JOHN), JOHNS_NUMBER);
+    let body = json!({"session": first, "party": 0});
+    let answer = server.post("website", "/v1/objections", &body).expect("done");
+    assert_eq!(answer["reached"], "person");
+    let older = copy(&mut server);
+    let second = server.call(Some(JOHN), JANES_NUMBER);
+    let janes = server.call(None, JANES_NUMBER);
+    let newer = copy(&mut server);
+    server.restart(|files| files.restore(&older));
+    let path = format!("/v1/people/{JOHN}");
+    server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
+    server.restart(|files| files.restore(&newer));
+    for _ in 0..2 {
+        for call in [&first, &second] {
+            assert_eq!(bases(&server.ask(call, "call-data")), ["billing"]);
+        }
+        assert_eq!(bases(&server.ask(&janes, "call-data")), ["billing", "fraud"]);
+        server.restart(|_| ());
+    }
+}
+
 /// Somebody in John's name objects. It was not John, and it is still an objection.
 #[test]
 fn an_objection_stays_with_its_line_when_the_name_goes() {

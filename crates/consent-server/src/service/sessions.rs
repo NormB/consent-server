@@ -784,8 +784,10 @@ impl Service {
                             recipient: rest.recipient,
                             detail,
                             until,
+                            is_without_name: line.person.is_none()
+                                && (rest.days.is_some() || detail == DetailWord::Summary),
                         };
-                        cuts.extend(given.cut_down(&store, now, earlier, session_now.began)?);
+                        cuts.extend(given.cut_down(&store, now, session_now.began)?);
                         let replaces = earlier.map(|one| one.body.handle.clone());
                         yeses.push((word, about, handle, replaces, (until, detail)));
                     }
@@ -1034,34 +1036,33 @@ pub(super) struct Given<'a> {
     pub(super) recipient: Option<&'a str>,
     pub(super) detail: DetailWord,
     pub(super) until: u64,
+    /// It names how much or for how long, on a line of which nobody knows whose it is.
+    pub(super) is_without_name: bool,
 }
 
 impl Given<'_> {
-    /// The act for a yes that takes away something of the one whose place it takes. A database that
-    /// did a restore can lack one for more, which another copy has, until each of those has ended.
+    /// The act for a yes that takes away something of another one that it reaches. A database that did
+    /// a restore can lack one for more, which another copy has, until each of those has ended. And
+    /// whoever gets the name of a line later can have one.
     pub(super) fn cut_down(
         &self,
         store: &Store,
         now: u64,
-        earlier: Option<&Filed>,
         began: u64,
     ) -> Result<Option<Act>, Error> {
-        let is_less_than = |until: Option<u64>, detail: Option<DetailWord>| {
-            until.is_none_or(|until| self.until < until)
-                || (self.detail == DetailWord::Summary && detail != Some(DetailWord::Summary))
-        };
         let (now, most) = (store.act_time(now), MAX_DAYS * DAY_MS);
-        let is_less = earlier.is_some_and(|one| is_less_than(one.body.until, one.body.detail))
-            || (is_less_than(Some(now + most), Some(DetailWord::Full))
-                && store.was_restored_since(now.saturating_sub(most))?);
-        Ok(is_less.then(|| Act::CutDown {
+        let act = Act::CutDown {
             about: self.about.clone(),
             purpose: self.purpose.to_owned(),
             recipient: self.recipient.map(ToOwned::to_owned),
             detail: self.detail,
             until: self.until,
             since: began,
-        }))
+        };
+        let is_for_less = self.detail == DetailWord::Summary || self.until < now + most;
+        let can_be_for_less = is_for_less
+            && (self.is_without_name || store.was_restored_since(now.saturating_sub(most))?);
+        Ok((can_be_for_less || store.has_yes_for_more(&act)?).then_some(act))
     }
 }
 

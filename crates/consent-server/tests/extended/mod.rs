@@ -11,11 +11,12 @@ use std::sync::LazyLock;
 use serde_json::{Value, json};
 
 use super::common::{
-    DAY, Files, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, MINUTE, Outcome, SECOND, Sent, Server, text,
+    DAY, Files, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, MINUTE, Outcome, SECOND, Server, text,
 };
 use super::{
     ABOUT_PERSON, CLERK, Copy, JANE, Line, NEW_CALL, Random, Seen, TEXT_MESSAGE, World, acts_of,
-    acts_with, ask_about, damage_at, file_again, look, make_checkpoint, names, reply, withdraw,
+    acts_of_erased, ask_about, damage_at, file_again, look, make_checkpoint, names, put_back,
+    reply, withdraw,
 };
 
 /// A number that is nobody's at first.
@@ -72,21 +73,6 @@ fn has_dispute(server: &Server, call: &str, is_any: bool) -> bool {
     !names(server, &sql).is_empty()
 }
 
-/// Whether this person was not put on file again since their erasure. A release that took somebody off
-/// file does not say whom.
-fn is_erased(server: &Server, person: &str) -> bool {
-    let path = format!("/v1/people/{person}");
-    let heard = server.heard();
-    let last = |is_it: &dyn Fn(&Sent) -> bool| {
-        heard.iter().rev().find(|(sent, said)| is_it(sent) && said["status"] == 200)
-    };
-    let named = last(&|sent| sent.path == path && sent.method != "GET");
-    let body = last(&|sent| sent.path == "/v1/release")
-        .and_then(|(sent, _)| serde_json::from_str::<Value>(&sent.body).ok());
-    let took_off = body.is_some_and(|body| body["two_stories"]["off_file"].as_u64() > Some(0));
-    took_off || named.is_none_or(|(sent, _)| sent.method == "DELETE")
-}
-
 /// Whether the server took a hold of this call, or its end, after it last said that the data is gone.
 /// A release makes a hold for two stories itself, and then only its end is asked for.
 fn was_held_since(server: &Server, call: &str) -> bool {
@@ -123,6 +109,18 @@ pub(super) fn ask_agreed(server: &Server, call: &str) {
     for purpose in ["record", "transcribe"] {
         let path = format!("/v1/sessions/{call}/agreed");
         let _ = server.post("recorder", &path, &json!({"purpose": purpose}));
+    }
+}
+
+/// The same questions, and those for one recipient.
+fn ask_for(server: &Server, call: &str, recipient: Option<&str>) {
+    ask_about(server, call);
+    let Some(recipient) = recipient else { return };
+    for (purpose, detail) in [("record", "full"), ("record", "summary"), ("transcribe", "full")] {
+        let mut body = json!({"purpose": purpose, "detail": detail, "recipient": recipient});
+        let _ = server.post("recorder", &format!("/v1/sessions/{call}/agreed"), &body);
+        (body["session"], body["used_by"]) = (call.into(), "x".into());
+        let _ = server.post("recorder", "/v1/decisions", &body);
     }
 }
 
@@ -203,7 +201,7 @@ impl World {
 
     /// One of the steps that the old generator does not have.
     pub(super) fn new_step(&mut self, server: &mut Server, random: &mut Random) {
-        let what = random.below(19);
+        let what = random.below(25);
         self.log.push(format!("new step {what}"));
         let done = match what {
             0..=5 => self.intervals(server, random),
@@ -220,6 +218,7 @@ impl World {
             15 => self.old_number(server, random),
             16 => self.same_time(server, random),
             17 => self.of_a_summary(server, random),
+            18..=23 => self.for_less(server, random),
             _ => self.clerk_agrees(server, random),
         };
         if let Err((status, code)) = done {
@@ -387,6 +386,221 @@ impl World {
         }
         self.made("a yes to a recording for a summary, and to its text for the whole");
         Ok(Value::Null)
+    }
+
+    /// John agrees to the whole for some weeks, and then to less: in the same call or in a later one, for
+    /// that call or for all, for the same recipient or for another one. In the later one his name can
+    /// come after it, and also after that of somebody else.
+    fn for_less(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        (self.is_hasty, self.days) = (false, 60);
+        if random.below(3) > 0 && self.on_file.contains(JOHN) {
+            // Mostly nothing that he said before is about these calls.
+            let _ = self.erase(server, JOHN);
+        }
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        if random.below(3) == 0 {
+            self.stop_all(server, random, JOHN)?;
+            self.made("a yes for less, and a no for all calls before it");
+        }
+        let first = self.call_of(server, random, Some(JOHN))?;
+        self.john_confirms(server, &first);
+        let is_same = random.below(3) == 0;
+        let is_all = !is_same || random.below(2) == 0;
+        let to = random.one_of(&[None, None, Some("acme")]).copied().flatten();
+        self.others_agree(server, &first, to);
+        self.says_for(server, &first, (60, "full"), is_all, to, 0)?;
+        ask_for(server, &first, to);
+
+        let name = random.one_of(&[Some(JOHN), Some(JOHN), None, Some(JANE)]).copied().flatten();
+        let call = if is_same {
+            first.clone()
+        } else {
+            server.advance(MINUTE);
+            self.file_as(server, JANE, JANES_NUMBER);
+            let call = self.call_of(server, random, name)?;
+            self.others_agree(server, &call, to);
+            call
+        };
+        server.advance(SECOND * random.one_of(&[1, 30, 3600]).expect("a time"));
+        let less = *random.one_of(&[(60, "summary"), (1, "full")]).expect("the terms");
+        let about = random.one_of(&[to, to, None, Some("other")]).copied().flatten();
+        // Sometimes the switchboard says that it was some seconds before.
+        let ago = *random.one_of(&[0, 0, 0, 8]).expect("a time");
+        let is_wide = if is_same { !is_all } else { random.below(2) == 0 };
+        let copy_at = random.below(4);
+        let mut copy = (copy_at == 0).then(|| Copy::make(server, self, None));
+        self.says_for(server, &call, less, is_wide, about, ago * SECOND)?;
+        self.made("a yes for less than another one");
+        if !is_same && name != Some(JOHN) {
+            if name.is_some() {
+                self.was_not_them(server, &call)?;
+            }
+            server.advance(MINUTE);
+            self.name_as(server, &call, 0, JOHN, false)?;
+            self.made("a yes for less, and the name after it");
+        }
+        if !is_same && random.below(3) > 0 {
+            self.john_confirms(server, &call);
+        }
+        for one in [&first, &call] {
+            ask_for(server, one, to);
+        }
+        if random.below(2) == 0 {
+            // Nobody can tell whether more is said after that, or it is said before it.
+            server.advance(SECOND * random.one_of(&[1, 1, 5, 15]).expect("a time"));
+            let ago = SECOND * random.one_of(&[0, 5, 9]).expect("a time");
+            self.is_hasty = true;
+            // With the same scope in the same call the earlier one is refused.
+            let (from, is_all) = match random.below(4) {
+                0 => (first.clone(), random.below(2) == 0),
+                1 => {
+                    let later = self.call_of(server, random, Some(JOHN))?;
+                    self.john_confirms(server, &later);
+                    self.others_agree(server, &later, to);
+                    (later, false)
+                }
+                _ => (call.clone(), !is_wide),
+            };
+            let _ = self.says_for(server, &from, (60, "full"), is_all, to, ago);
+            self.is_hasty = false;
+            self.made("a yes for less, and one for more that may be the earlier one");
+            server.advance(MINUTE);
+            for one in [&first, &call, &from] {
+                ask_for(server, one, to);
+            }
+        }
+        if copy_at == 1 {
+            copy = Some(Copy::make(server, self, None));
+        }
+        self.after_less(server, random, [&first, &call], to, copy)?;
+        if random.below(3) == 0 {
+            server.advance(MINUTE);
+            // After a restore it can be gone.
+            let _ = self.says_for(server, &call, (60, "full"), random.below(2) == 0, to, 0);
+            ask_for(server, &call, to);
+        }
+        server.advance(DAY + MINUTE);
+        let later = self.call_of(server, random, Some(JOHN))?;
+        self.john_confirms(server, &later);
+        self.others_agree(server, &later, to);
+        for one in [&first, &call, &later] {
+            ask_for(server, one, to);
+        }
+        Ok(Value::Null)
+    }
+
+    /// After a yes for less John is erased, or it was somebody else, and a copy from before is put back.
+    fn after_less(
+        &mut self,
+        server: &mut Server,
+        random: &mut Random,
+        [first, call]: [&String; 2],
+        to: Option<&str>,
+        copy: Option<Copy>,
+    ) -> Outcome {
+        let what = random.below(4);
+        if what < 2 {
+            let of = if random.below(2) == 0 { first } else { call };
+            if what == 0 {
+                self.erase(server, JOHN)?;
+                self.made("a yes for less, and the erasure after it");
+                self.file_as(server, JOHN, JOHNS_NUMBER);
+            } else if self.was_not_them(server, of).is_ok() {
+                self.made("a yes for less, and it was somebody else");
+            }
+            for one in [first, call] {
+                ask_for(server, one, to);
+            }
+            if random.below(3) > 0 {
+                server.advance(MINUTE);
+                let _ = self.name_as(server, of, 0, JOHN, false);
+                self.john_confirms(server, of);
+            }
+            for one in [first, call] {
+                ask_for(server, one, to);
+            }
+        }
+        if let Some(copy) = copy {
+            put_back(server, random, self, &copy);
+            // It can be found again later, and is removed in the end.
+            self.ahead_copies.push(copy);
+            Self::is_confirmed(server);
+            self.made("a yes for less, and a restore after it");
+            for one in [first, call] {
+                ask_for(server, one, to);
+            }
+            self.file_as(server, JOHN, JOHNS_NUMBER);
+            for one in [first, call] {
+                let _ = self.name_as(server, one, 0, JOHN, false);
+                self.john_confirms(server, one);
+                ask_for(server, one, to);
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    /// The first line says yes to the recording and its text, for so many days and for so much. The
+    /// report of it can come later than it was said.
+    fn says_for(
+        &self,
+        server: &Server,
+        call: &str,
+        (days, detail): (u64, &str),
+        is_all: bool,
+        recipient: Option<&str>,
+        ago: i64,
+    ) -> Outcome {
+        let answers = json!({"record": true, "transcribe": true});
+        if !self.is_hasty {
+            server.wait_before(&answers);
+        }
+        let at = text(server.now() - u64::try_from(ago).expect("a time"));
+        let mut body = json!({
+            "party": 0, "answers": answers, "by": "key-press", "days": days, "detail": detail,
+            "at": if ago == 0 { self.time(server, call) } else { at },
+            "scope": if is_all { "all" } else { "this" },
+            "prompt": {"id": "p", "version": 1, "language": "en"},
+        });
+        if let Some(recipient) = recipient {
+            body["recipient"] = recipient.into();
+        }
+        server.post("switchboard", &format!("/v1/sessions/{call}/evidence"), &body)
+    }
+
+    /// Whoever else is in the call agrees to the same, so that the first line decides.
+    fn others_agree(&self, server: &Server, call: &str, recipient: Option<&str>) {
+        if self.lines.get(call).is_none_or(|lines| lines.len() < 3) {
+            return;
+        }
+        let path = format!("/v1/sessions/{call}/evidence");
+        for recipient in std::iter::once(None).chain(recipient.map(Some)) {
+            let mut body = json!({
+                "party": 2, "answers": {"record": true, "transcribe": true}, "by": "key-press",
+                "at": self.time(server, call), "days": 60,
+                "prompt": {"id": "p", "version": 1, "language": "en"},
+            });
+            if let Some(recipient) = recipient {
+                body["recipient"] = recipient.into();
+            }
+            // The clerk can have said no.
+            let _ = server.post("switchboard", &path, &body);
+        }
+    }
+
+    /// Staff find that the first line of this call was somebody else than it was taken for.
+    fn was_not_them(&mut self, server: &Server, call: &str) -> Outcome {
+        let about = json!({"session": call, "party": 0, "about": call});
+        let opened = server.post("website", "/v1/disputes", &about)?;
+        let path = format!("/v1/disputes/{}/close", opened["dispute"].as_str().expect("a name"));
+        let body = json!({
+            "by": "x", "reason": "x", "outcome": "other-person", "calls": [call],
+            "lines": [{"session": call, "party": 0}],
+        });
+        let closed = server.post("staff", &path, &body)?;
+        if let Some(line) = self.line(call, 0) {
+            line.name = None;
+        }
+        Ok(closed)
     }
 
     /// A no for all calls is as good after more than a year, also if somebody else in the call agrees.
@@ -825,7 +1039,7 @@ impl World {
     }
 
     /// John confirms that this line of a call is his, if his contact can be asked.
-    fn john_confirms(&mut self, server: &Server, call: &str) {
+    pub(super) fn john_confirms(&mut self, server: &Server, call: &str) {
         let Ok(code) = server.confirm(call, &json!({"party": 0, "link": true})) else { return };
         self.was_asked(server, TEXT_MESSAGE);
         let _ = reply(server, TEXT_MESSAGE, JOHNS_NUMBER, &format!("{} {code}", server.word()));
@@ -1359,6 +1573,25 @@ impl World {
         self.on_file.extend(was_there);
     }
 
+    /// Everybody is on file again. A line whose name was refused gets it now, or not, and then says no
+    /// for all calls. In another one the person has agreed before that.
+    pub(super) fn name_again(&mut self, server: &Server, random: &mut Random) {
+        for (call, place, name) in std::mem::take(&mut self.refused) {
+            if random.below(3) == 0 || !self.on_file.contains(name) {
+                continue;
+            }
+            let is_named =
+                random.below(3) > 0 && self.name_as(server, &call, place, name, false).is_ok();
+            if let Ok(other) = self.call_of(server, random, Some(name)) {
+                self.say(server, &other, 0, &json!({"record": true}), "key-press", false);
+                ask_about(server, &other);
+            }
+            let is_said = withdraw(server, &call, place, None).is_ok();
+            self.made(&format!("a refused name: given again {is_named}, a no {is_said}"));
+            self.ask_all(server);
+        }
+    }
+
     /// Looks at the server before a copy is put back.
     pub(super) fn look_before(&mut self, server: &mut Server, copy: &Path) {
         let calls = self.calls.clone();
@@ -1428,15 +1661,15 @@ impl World {
         }
         assert!(before.john > 0 || john == 0, "erased, and there again: {:#?}", self.log);
         // Whoever was erased, and is nowhere in the database, is in no act that can be opened. The
-        // copy can lack somebody who is on file, also one who was put there again after the erasure.
-        let mut erased = vec![JOHN, JANE];
-        erased.retain(|person| !self.on_file.contains(person) && is_erased(server, person));
-        for person in erased {
+        // copy can lack somebody who was put on file again after the erasure.
+        let mut away = vec![JOHN, JANE];
+        away.retain(|person| !self.on_file.contains(person));
+        for person in away {
             let database = server.files.place.join("data").join("consent.sqlite");
             let database = rusqlite::Connection::open(database).expect("the database");
             let known = database.query_row(ABOUT_PERSON, [person], |row| row.get::<_, u64>(0));
             if known.expect("a number") == 0 {
-                let acts = acts_with(&server.files.place, person);
+                let acts = acts_of_erased(server, person);
                 assert_eq!(acts, [0, 0], "acts that name {person}: {:#?}", self.log);
                 self.made("the acts were opened after a release, for somebody erased");
             }

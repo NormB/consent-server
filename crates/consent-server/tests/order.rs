@@ -2066,6 +2066,38 @@ fn a_code_from_a_number_that_has_stopped_confirms_nothing() {
     }
 }
 
+/// The copy has Jane on the line, and staff had put John there since. Who is it that says "that was not
+/// me" to the closed server? Sent once more with the call it is about, it is open for both of them.
+#[test]
+fn a_dispute_about_a_call_reaches_both_names_that_its_line_had() {
+    let mut server = server("dispute-two-names");
+    server.put(JANE, &json!([{"kind": "personal-mobile", "value": JANES_NUMBER}]));
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    let hers = server.call(Some(JANE), JANES_NUMBER);
+    let call = server.call(Some(JANE), JANES_NUMBER);
+    let nobody = server.call(None, JOHNS_NUMBER);
+    let older = copy(&mut server);
+    let wrong = dispute(&server, &call, 0);
+    let other = json!({"outcome": "other-person", "calls": [call]});
+    close(&server, &wrong, &other).expect("closed");
+    let line = format!("/v1/sessions/{call}/parties/0");
+    server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+    let good = close_beside(&mut server, &older);
+    let as_always = json!({"session": call, "party": 0});
+    server.post("website", "/v1/disputes", &as_always).expect("a dispute");
+    dispute(&server, &call, 0);
+    // A line without a name has only the one for this line of this call.
+    let about = json!({"session": nobody, "party": 0, "about": nobody});
+    assert_eq!(server.post("website", "/v1/disputes", &about), refused(404, "unknown-party"));
+    let as_always = json!({"session": nobody, "party": 0});
+    server.post("website", "/v1/disputes", &as_always).expect("a dispute");
+    std::fs::write(log(&server), &good).expect("written");
+    let (_, stories) = release_told(&server);
+    assert_eq!(stories["asked_again"], 2, "{stories}");
+    assert_eq!([&his, &hers].map(|call| server.why(call, "record")), [["disputed"], ["disputed"]]);
+    assert!(!server.is_yes(&call, "record"));
+}
+
 /// The copy is older than a year and the days of a call. It waits as long from the release on.
 #[test]
 fn what_a_number_said_to_a_very_old_copy_waits_for_whoever_has_it_next() {
@@ -3508,5 +3540,81 @@ fn a_no_that_can_be_for_all_calls_reaches_each_call_of_a_dispute() {
         let open = server.post("website", "/v1/disputes", &body).expect("a dispute");
         close(&server, &open["dispute"], &json!({"calls": [agreed, refused]})).expect("closed");
         assert_eq!(server.is_yes(&agreed, "record"), !is_older);
+    }
+}
+
+/// The older copy has not the yes for one day, so the line has a no in its place there. That no is in
+/// that copy alone: when the name goes, the line keeps the first no of John all the same, and a newer
+/// copy gets it.
+#[test]
+fn a_line_keeps_the_first_no_of_somebody_for_a_newer_copy_too() {
+    let mut server = server("first-no-newer-copy");
+    let call = server.call(None, JANES_NUMBER);
+    let agree = |server: &Server, days: u64| {
+        let mut yes = said(&server.time(), 0, "record", true);
+        yes["days"] = days.into();
+        send(server, &call, &yes).expect("filed");
+        server.advance(MINUTE);
+    };
+    agree(&server, 60);
+    let older = copy(&mut server);
+    agree(&server, 1);
+    let first_no = server.now();
+    withdraw(&server, &server.call(Some(JOHN), JOHNS_NUMBER), 0);
+    let newer = copy(&mut server);
+    server.advance(HOUR);
+    withdraw(&server, &server.call(Some(JOHN), JOHNS_NUMBER), 0);
+    server.restart(|files| files.restore(&older));
+    let line = format!("/v1/sessions/{call}/parties/0");
+    server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+    server.advance(HOUR);
+    erase_john(&server);
+    server.restart(|files| files.restore(&newer));
+    assert!(is_ready(&server));
+    let path = format!("/v1/sessions/{call}/agreed");
+    let told = server.post("recorder", &path, &json!({"purpose": "record"})).expect("told");
+    for one in told["intervals"].as_array().expect("some") {
+        assert!(common::ms(&one["until"]) <= first_no + 1000, "{first_no}: {told}");
+    }
+}
+
+/// The copy has Jane on the line, and staff had put John there since. What the line says for all calls
+/// to the closed server is about the line too, so it counts for both of them after the release.
+#[test]
+fn a_no_for_all_calls_to_a_closed_server_counts_for_both_names_of_its_line() {
+    for how in ["withdrawals", "evidence", "objections"] {
+        let mut server = Server::plain(&format!("no-two-names-{how}"), &with_basis());
+        server.john_is_known();
+        server.put(JANE, &json!([{"kind": "personal-mobile", "value": JANES_NUMBER}]));
+        let his = server.call(Some(JOHN), JOHNS_NUMBER);
+        let items = json!([{"purpose": "record", "scope": "all"}]);
+        server.john_confirms(&his, &json!({"party": 0, "link": true, "items": items}));
+        let call = server.call(Some(JANE), JANES_NUMBER);
+        server.advance(MINUTE);
+        let older = copy(&mut server);
+        let wrong = dispute(&server, &call, 0);
+        let other = json!({"outcome": "other-person", "calls": [call]});
+        close(&server, &wrong, &other).expect("closed");
+        let line = format!("/v1/sessions/{call}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        server.advance(MINUTE);
+        assert!(server.is_yes(&his, "record"));
+        let good = close_beside(&mut server, &older);
+        if how == "evidence" {
+            let mut no = said(&server.time(), 0, "record", false);
+            no["scope"] = "all".into();
+            send(&server, &call, &no).expect("filed");
+        } else {
+            let body = json!({"session": call, "party": 0});
+            server.post("website", &format!("/v1/{how}"), &body).expect("done");
+        }
+        std::fs::write(log(&server), &good).expect("written");
+        let (_, stories) = release_told(&server);
+        assert_eq!(stories["asked_again"], 2, "{how}: {stories}");
+        assert!(!server.is_yes(&his, "record"), "{how}");
+        for person in [JOHN, JANE] {
+            let sql = format!("SELECT count(*) FROM objection WHERE person = '{person}'");
+            assert_eq!(number(&server, &sql) > 0, how == "objections", "{how} {person}");
+        }
     }
 }

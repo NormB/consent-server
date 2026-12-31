@@ -83,6 +83,10 @@ source is a no to it, until a yes to it in a later answer. Each record has a ran
 answer in which it was given, because an order in time alone would let one answer say no to
 the sound and yes to its text. In doubt the no wins.
 
+**The last word says for how much.** A yes counts narrowly: for its line, its recipient and its
+calls. What it is less for counts widely, as a no does, because whoever says "a summary only" does not
+think of an earlier yes for all calls. If nobody can tell which of two came last, the one for less holds.
+
 **Another reason in law is not consent.** What an operator keeps of a call for an invoice stands in
 `other_basis`, beside `allow: false`. So a program that does not know the field keeps nothing. It is for call
 data alone, from a closed list of fields, and an objection ends what rests on an interest of
@@ -356,7 +360,7 @@ erased people, and the server cannot see from the file that it is old. So:
 2. **At each start** the database is compared with the stop log, the mark and the last checkpoint.
    If it is behind, the missing acts are done again before the first answer. A yes that was lost
    stays lost, which is safe. If it was for less than an earlier one, that is an act, and the
-   earlier one ends too.
+   earlier one ends too: for one call, the server files a no in the place of the lost yes.
 3. **If the stop log is missing or too short**, the server stays closed until a named member of
    staff releases it. The release is an entry of its own. First it does what the good part of the
    stop log has. If that is not enough, staff say whether this is the database that was in use or a

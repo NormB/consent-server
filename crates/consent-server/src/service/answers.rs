@@ -71,7 +71,8 @@ fn judge<'a>(
             let (body, number) = (&one.body, one.seq);
             let mut record =
                 body.record(number, &one.about, one.since, one.replaces, one.disputed, unit)?;
-            record.line = one.line;
+            (record.line, record.only_limits) = (one.line, one.has_ended);
+            record.limits_until = one.limits_until;
             Ok(record)
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -244,7 +245,8 @@ impl Service {
             // Whoever wants it gone also objects.
             return Ok(Err(with_basis(plain_no(store, rules, "deleted", text), true)));
         }
-        let records = store.records(&session, Some(&rules.with_sources(about.purpose)))?;
+        let records =
+            store.records_with_ended(&session, Some(&rules.with_sources(about.purpose)))?;
         Ok(match judge(rules, &session, records.iter(), about, now, false)? {
             Decision::Yes(yes) => Ok((yes, records)),
             Decision::No(reasons) => {
@@ -395,10 +397,10 @@ impl Service {
             return Ok(answer(&store, "deleted", &[]));
         }
         let sources = settings.rules.with_sources(&asked.purpose);
-        let mut records = store.records(&session, Some(&sources))?;
+        let mut records = store.records_with_ended(&session, Some(&sources))?;
         if records.iter().any(|one| !is_yes(one.body.answer) && one.heard.is_wrong(now)) {
             store.settle_for(now, &session, Some(&sources))?;
-            records = store.records(&session, Some(&sources))?;
+            records = store.records_with_ended(&session, Some(&sources))?;
         }
         let is_disputed = session.parties.iter().any(|party| party.disputed)
             || records.iter().any(|one| one.disputed);

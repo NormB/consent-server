@@ -1,10 +1,22 @@
 # What scripts/mutants.sh asks of cargo-mutants. A mutant that no test can catch,
-# because the program does the same with it, goes into `exclude_re` with the reason.
+# because the program does the same with it, or because no test can make the case and
+# it is a no too many, goes into `exclude_re` with the reason.
 test_tool = "nextest"
+# The judge that only the builds for tests have. It is not in the published program, and planted
+# changes of the program show what it finds. By hand it has a run of its own:
+#
+#   cargo mutants --no-config --test-tool nextest --file crates/consent-server/src/witness.rs
+exclude_globs = ["crates/consent-server/src/witness.rs"]
 exclude_re = [
     # It is itself the check that the fuzzer runs, and returns nothing.
     'fuzzing\.rs:.*replace receipt with \(\)',
     # Whether a yes is between its two times. If none is, the second judgement has the same records
     # as the first one, so one more of it changes nothing.
     'answers\.rs:.*replace (&& with \|\||< with <=) in Service::agreed$',
+    # A yes for less that limits itself is for no less than it was.
+    'store\.rs:.*replace > with >= in limit$',
+    # Up to its own number each yes limits anyway.
+    'store\.rs:.*replace < with <= in lift$',
+    # Only for two yeses of one line that end in the same millisecond. It is a no too many then.
+    'names\.rs:129:.*replace < with <= in is_less$',
 ]

@@ -312,7 +312,7 @@ jq -r .decision decision.json > decision
 
 `state` is `ok`, `deleted`, `disputed` or `not-ready`: [what to do](@/docs/recorder.md#keep).
 If another call that began within a day of this one had the same Call-ID, the time in which both ran is in no interval. A yes for less, such as one for
-a summary only, ends the yes for more at the time at which it was said.
+a summary only, ends the yes for more at the time at which it was said, also if one was for this call and the other one for all calls.
 
 ### Which calls are mine? {#recordings}
 
@@ -511,6 +511,8 @@ the list is empty.
 The id in the address has 1 to 64 letters, digits, `_`, `.` and `-`. It should say nothing about the person. Never give it to somebody else later.
 
 If you take a number out, and put it in again later, an earlier STOP from it does not count any more. So ask the person first.
+A STOP is about the contact for which it came. Before you put a number on file for somebody else, look in your own records whether
+STOP came from it.
 
 `"ask_again":true` in the answer comes only after some [restores](@/docs/two-stories.md): ask this person again.
 

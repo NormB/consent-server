@@ -375,7 +375,8 @@ struct Agreement {
 struct Judged<'a> {
     /// Their yes, or every reason why there is none.
     answer: Result<Agreement, Vec<Code>>,
-    /// The record that counts, if it is a yes, also one that has ended. From when on it holds.
+    /// The record that counts, if it is a yes to as much as is asked, also one that has ended. From when
+    /// on it holds.
     last_yes: Option<(&'a Record, Time)>,
     /// They had said no before their last yes. From when on that yes holds.
     no_ended: Option<Time>,
@@ -401,45 +402,51 @@ impl<'a> Judged<'a> {
             return self.refuse(Code::SourceDisputed);
         }
         let last_no = source.last_no();
+        let stop = |no: &Record| match no.answer {
+            Answer::Withdrawn => Code::SourceWithdrawn,
+            _ => Code::SourceRefused,
+        };
         if let Some(no) = last_no {
             let Some((_, from)) = self.last_yes.filter(|(yes, _)| is_later(yes, no)) else {
-                let is_withdrawn = no.answer == Answer::Withdrawn;
-                return self.refuse(if is_withdrawn {
-                    Code::SourceWithdrawn
-                } else {
-                    Code::SourceRefused
-                });
+                return self.refuse(stop(no));
             };
             // Nothing from before that yes is covered.
             self.no_ended = Some(self.no_ended.map_or(from, |ended| ended.max(from)));
         }
-        // Nobody has to be asked for the source. If they were, both hold, or neither. One that
-        // is too weak for the source is no yes to it.
-        let last_yes = source
-            .yeses()
-            .filter(|r| in_scope(r, source.question) && source.is_linked(r))
-            .filter(|r| r.recipient.is_none() || r.recipient.as_ref() == source.question.recipient)
-            .filter(|r| !source.is_replaced(r))
-            .filter(|r| source.evidence(r).level() >= source.rule.level)
-            .filter(|r| last_no.is_none_or(|no| r.number > no.number))
-            .filter_map(given)
-            .max_by_key(|yes| yes.record.number);
-        let (Some(yes), Some((_, from))) = (last_yes, self.last_yes) else { return };
-        // It was over when they agreed to this.
-        if from >= yes.until {
-            return;
-        }
-        let left_s = yes.until.unix().saturating_sub(now.unix());
-        if yes.detail < source.question.detail {
-            self.refuse(Code::NotCovered);
+        let Some((_, from)) = self.last_yes else { return };
+        // What was over when they agreed to this says nothing, and what the no was surely after. With
+        // one number for both nobody can tell: it is no yes, and it still says for how much.
+        let is_open = |one: &Given<'_>, number: u64| {
+            one.until > from && last_no.is_none_or(|no| number >= no.number)
+        };
+        let is_after_no = |r: &Record| last_no.is_none_or(|no| r.number > no.number);
+        // Nobody has to be asked for the source. If they were, both hold, or neither.
+        let recipient = source.question.recipient;
+        let newest = |is_it: fn(Option<&Recipient>, Option<&Recipient>) -> bool| {
+            let mine = source.good_yeses().filter(|r| is_it(r.recipient.as_ref(), recipient));
+            mine.filter_map(given)
+                .max_by_key(|yes| yes.record.number)
+                .filter(|yes| is_open(yes, yes.record.number) && is_after_no(yes.record))
+        };
+        let last_yes = newest(|theirs, asked| theirs.is_none() || theirs == asked);
+        let exact = newest(|theirs, asked| theirs == asked);
+        // One that is no yes to it still says for how much.
+        let left = source.left_of(last_yes.as_ref(), exact.map(|yes| yes.record.number), is_open);
+        let Some((detail, until)) = left else { return };
+        let left_s = until.unix().saturating_sub(now.unix());
+        if detail < source.question.detail {
+            // The no to the source ended only as far as that.
+            self.refuse(last_no.map_or(Code::NotCovered, stop));
         } else if left_s == 0 {
             self.refuse(Code::SourceExpired);
-        } else if now < yes.from {
+        } else if last_yes.as_ref().is_some_and(|yes| now < yes.from) {
             self.refuse(Code::NotYetValid);
         } else if let Ok(agreement) = &mut self.answer {
-            agreement.from = agreement.from.max(yes.from);
             agreement.left_s = agreement.left_s.min(left_s);
-            agreement.sources.push(source.basis(yes.record));
+            if let Some(yes) = last_yes {
+                agreement.from = agreement.from.max(yes.from);
+                agreement.sources.push(source.basis(yes.record));
+            }
         }
     }
 }
@@ -528,7 +535,7 @@ impl<'a> Side<'a> {
     }
 
     fn yeses(&self) -> impl Iterator<Item = &'a Record> {
-        self.mine().filter(move |r| is_yes(r) && self.may_agree(r))
+        self.mine().filter(move |r| is_yes(r) && !r.only_limits && self.may_agree(r))
     }
 
     /// Whether a later yes that counts for this party and this conversation took the place of this
@@ -546,6 +553,54 @@ impl<'a> Side<'a> {
             }
             false
         })
+    }
+
+    /// Those that count here, to whomever they are. One that is too weak for the rule is no yes.
+    fn good_yeses(&self) -> impl Iterator<Item = &'a Record> {
+        self.yeses().filter(move |r| {
+            in_scope(r, self.question)
+                && self.is_linked(r)
+                && self.evidence(r).level() >= self.rule.level
+        })
+    }
+
+    /// What is left of a yes, or of all that can be agreed to if there is none, after each one for less.
+    /// That reaches as far as a no in its place, also where it is no yes: without a recipient it is
+    /// about all of them, and it needs no level. Those that are not open say nothing: that is asked with
+    /// the number of the last one that they limit.
+    ///
+    /// `exact` is the number of the last yes to exactly what is asked, and what came before that is over.
+    /// Without one it is over if it was said anew to the same recipient: by a yes that counts here, or
+    /// by one for the same conversations that has the proof too, if this one had it.
+    fn left_of(
+        &self,
+        yes: Option<&Given<'a>>,
+        exact: Option<u64>,
+        is_open: impl Fn(&Given<'a>, u64) -> bool,
+    ) -> Option<(Detail, Time)> {
+        let said = || self.mine().filter(|r| is_yes(r) && stops(r, self.question));
+        let has_proof = |r: &Record| self.strongest(&r.evidence).level() >= self.rule.level;
+        let is_said_anew = |one: &Record, last: u64| {
+            let is_later = |r: &&Record| r.number > last && r.recipient == one.recipient;
+            let is_like_it = |r: &Record| {
+                !r.only_limits && r.subject == one.subject && (has_proof(r) || !has_proof(one))
+            };
+            self.good_yeses().any(|r| is_later(&r)) || said().filter(is_later).any(is_like_it)
+        };
+        let reach = |one: &Record| one.limits_until.unwrap_or(one.number);
+        let is_over = |one: &Record| {
+            let last = reach(one);
+            last == 0 || exact.map_or_else(|| is_said_anew(one, last), |number| last < number)
+        };
+        let others = said()
+            .filter(|r| yes.is_none_or(|yes| yes.record.number != r.number) && !is_over(r))
+            .filter_map(given)
+            .filter(|one| is_open(one, reach(one.record)))
+            .map(|one| (one.detail, one.until));
+        let least = |(detail, until): (Detail, Time), one: (Detail, Time)| {
+            (detail.min(one.0), until.min(one.1))
+        };
+        yes.map(|yes| (yes.detail, yes.until)).into_iter().chain(others).reduce(least)
     }
 
     /// The level at which a line is surely that of a person, also under a rule that asks for none.
@@ -613,15 +668,24 @@ fn judge<'a>(side: &Side<'a>, now: Time) -> Judged<'a> {
     let last_yes = covering()
         .filter(|r| side.is_linked(r))
         .filter_map(given)
-        .max_by_key(|yes| yes.record.number);
+        .max_by_key(|yes| yes.record.number)
+        .map(|mut yes| {
+            if let Some(left) = side.left_of(Some(&yes), Some(yes.record.number), |_, _| true) {
+                (yes.detail, yes.until) = left;
+            }
+            yes
+        });
 
-    if let Some(no) =
-        last_no.filter(|no| last_yes.as_ref().is_none_or(|yes| yes.record.number <= no.number))
-    {
+    // A no ends only as far as the last yes goes.
+    let is_ended = |no: &&Record| {
+        let after = last_yes.as_ref().filter(|yes| yes.record.number > no.number);
+        after.is_some_and(|yes| yes.detail >= question.detail)
+    };
+    if let Some(no) = last_no.filter(|no| !is_ended(no)) {
         let is_withdrawn = no.answer == Answer::Withdrawn;
         return if is_withdrawn { Code::Withdrawn } else { Code::Refused }.into();
     }
-    let Some(Given { record, from, until, .. }) = last_yes else {
+    let Some(Given { record, detail, from, until }) = last_yes else {
         let code = if rule.about == About::Person && side.person().is_none() {
             Code::NoPerson
         } else if covering().next().is_some() {
@@ -642,6 +706,9 @@ fn judge<'a>(side: &Side<'a>, now: Time) -> Judged<'a> {
         codes.push(Code::NotYetValid);
     }
     let basis = side.basis(record);
+    if detail < question.detail {
+        codes.push(Code::NotCovered);
+    }
     if basis.level < rule.level {
         codes.push(Code::LevelTooLow { has: basis.level, needs: rule.level });
     }
@@ -650,7 +717,9 @@ fn judge<'a>(side: &Side<'a>, now: Time) -> Judged<'a> {
     } else {
         Err(codes)
     };
-    Judged { answer, last_yes: Some((record, from)), no_ended: last_no.map(|_| from) }
+    // Nor does it end a no to the source for more than what is left of it.
+    let last_yes = (detail >= question.detail).then_some((record, from));
+    Judged { answer, last_yes, no_ended: last_no.map(|_| from) }
 }
 
 fn is_yes(record: &Record) -> bool {

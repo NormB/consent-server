@@ -566,7 +566,7 @@ ones come first:
 | `expired` | The yes has ended. That of a line lasts 90 days | Ask again, if you still can |
 | `no-person` | This use is about a [person](@/docs/glossary.md#participant-and-person), and nobody said who is on the line | Report `taken_for` |
 | `level-too-low` | It is not sure enough who said yes. `has` and `needs` are the [levels](@/docs/glossary.md#level) | Have it confirmed by the person's own telephone or app |
-| `not-covered` | There is a yes, but for less: for a summary, or for another recipient | Ask for what you need |
+| `not-covered` | There is a yes, but for less: for a summary, or for another recipient. The last yes says for how much. If two came within some seconds, the one for less counts | Ask for what you need |
 | `not-linked` | A person agreed for all calls, but it is not sure that they are on this line | The same as for `level-too-low` |
 | `stated-child` | Somebody said that a child is on the line | Do not record. No answer ends this |
 | `not-yet-valid` | The yes begins later | Wait, or ask again |

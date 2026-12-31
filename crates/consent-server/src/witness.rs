@@ -19,6 +19,7 @@
 //!
 //! It is slow, and its file has the names and numbers of people. No released program has it.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -35,6 +36,14 @@ use crate::service::Outcome;
 
 /// How late a yes can come, in milliseconds.
 const LATE_MS: u64 = 10_000;
+
+/// Two ends that are less apart are one: the times here are those of the requests, which are not quite
+/// those of the server.
+const SAME_END_MS: u64 = 60_000;
+
+/// How long a yes lasts that does not say it: one of a line, and one of a person.
+const LINE_DAYS: u64 = 90;
+const PERSON_DAYS: u64 = 365;
 
 /// The clock of a request is read before that of its entry. Less than this between two times is
 /// nothing that somebody was recorded in.
@@ -146,6 +155,10 @@ impl Reach {
             Self::Call(person) | Self::All(person) => Some(person),
         }
     }
+
+    fn person_id(&self) -> &str {
+        self.person().map_or("", |person| &person.0)
+    }
 }
 
 #[derive(Clone)]
@@ -169,6 +182,22 @@ struct No {
     settled: Option<(usize, u64)>,
 }
 
+impl No {
+    fn moment(&self) -> Moment<'_> {
+        let Self { number, time, settled, .. } = *self;
+        Moment { number, time, here: self.here.as_deref(), settled }
+    }
+}
+
+/// When something was said that only a later yes ends, and by whose clock.
+struct Moment<'a> {
+    number: usize,
+    time: u64,
+    /// The call whose switchboard has seen it. `None`: it has the time of the server.
+    here: Option<&'a str>,
+    settled: Option<(usize, u64)>,
+}
+
 #[expect(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
 #[derive(Clone)]
 struct Yes {
@@ -187,6 +216,8 @@ struct Yes {
     is_for_all: bool,
     /// Until when, if the request said for how many days, and for how much.
     until: Option<u64>,
+    /// The same by the clock of the server, also if the request did not say it.
+    ends: u64,
     detail: Option<String>,
     /// It was somebody else.
     is_void: bool,
@@ -194,16 +225,48 @@ struct Yes {
     is_there: bool,
     /// It came with the files that an earlier version made. Of these only the order counts.
     is_old: bool,
+    /// It was said for all calls by somebody whom a no would reach in all of them. The name of staff
+    /// without a login reaches no other call.
+    is_wide: bool,
+    /// The stop log has what it ended. The answer said so if not.
+    is_kept: bool,
+    /// It was for less than a yes that counted on its line then. That is over also if a restore takes
+    /// this one away.
+    has_ended: bool,
+    /// Its line had no name, so nobody could tell what it was for less than. A name can tell.
+    is_guess: bool,
+    /// It says nothing of any other one: the stop log that had it is lost.
+    is_off: bool,
+    /// Staff found that it was somebody else. How much it was for stays with its line, whoever that is.
+    is_of_line: bool,
+    /// The clock was ahead when it was said, as in [`No::settled`]. What it had limited stays over.
+    settled: Option<(usize, u64)>,
 }
 
 impl Yes {
-    /// It was said after this no, and came after it. Each clock of a switchboard can differ from ours
-    /// by ten seconds.
-    fn is_after(&self, no: &No) -> bool {
-        let apart = match &no.here {
+    fn moment(&self) -> Moment<'_> {
+        let here = self.handle.is_some().then_some(self.line.0.as_str());
+        Moment { number: self.number, time: self.said, here, settled: self.settled }
+    }
+
+    /// Whether it allows less than this one: a summary only, or not for as long.
+    fn is_less(&self, yes: &Self) -> bool {
+        self.ends + SAME_END_MS < yes.ends || (self.is_summary() && !yes.is_summary())
+    }
+
+    /// Whether it goes on if a restore takes this one for less away: it was said after it, or that one
+    /// was for all calls and not for less than this one. One for one call leaves its line none.
+    fn outlives(&self, less: &Self) -> bool {
+        self.is_after(&less.moment()) || (less.is_wide && !less.is_less(self))
+    }
+
+    /// It was said after this, and came after it. Each clock of a switchboard can differ from ours by
+    /// ten seconds.
+    fn is_after(&self, no: &Moment<'_>) -> bool {
+        let apart = match no.here {
             // One without a handle is by a code, and has the time of the server.
             Some(_) if self.handle.is_none() => LATE_MS,
-            Some(call) if *call == self.line.0 => 0,
+            Some(call) if call == self.line.0 => 0,
             Some(_) => 2 * LATE_MS,
             None => LATE_MS,
         };
@@ -216,8 +279,7 @@ impl Yes {
     /// Whether this later one was for less. Then the other one ended with it, also if this one is
     /// over or lost.
     fn has_cut_down(&self, yes: &Self) -> bool {
-        // The times are those of the requests, which are not quite those of the server.
-        let is_shorter = self.until.zip(yes.until).is_some_and(|(a, b)| a + 60_000 < b);
+        let is_shorter = self.until.zip(yes.until).is_some_and(|(a, b)| a + SAME_END_MS < b);
         self.number > yes.number
             && !self.is_void
             && (is_shorter || (self.is_summary() && !yes.is_summary()))
@@ -240,6 +302,7 @@ impl Yes {
             && (other.is_there && !other.is_void && !other.is_old);
         if has_its_time {
             self.until = self.until.into_iter().chain(other.until).min();
+            self.ends = self.ends.min(other.ends);
             if other.is_summary() {
                 self.detail.clone_from(&other.detail);
             }
@@ -453,6 +516,8 @@ struct Told {
     /// Calls that somebody joined whom the server did not add.
     lacks_somebody: BTreeSet<String>,
     objections: Vec<Objection>,
+    /// The names of all objections that an answer had.
+    objected: BTreeSet<String>,
     /// When each call began.
     began: BTreeMap<String, u64>,
     /// All deeds, in their order.
@@ -474,9 +539,14 @@ struct Told {
     /// Why nobody can say yes in these calls any more.
     doubt: BTreeMap<String, String>,
     waits: BTreeMap<String, Waits>,
-    /// The last request that put somebody on file again after a release. Each no of before is said
-    /// again in it, and for the lines that get the name later it counts from then.
-    back: BTreeMap<String, usize>,
+    /// The requests that put somebody on file again after a release. Each no of before is said again
+    /// in it, and for the lines that get the name later it counts from then.
+    back: BTreeMap<String, Vec<usize>>,
+    /// Each no for all calls that a closed server heard on a line with two names, with the time of the
+    /// release. For the name that it did not have the no counts from then.
+    split: BTreeMap<usize, Option<u64>>,
+    /// The known courses that were let pass since the last answer, for the counts of the test.
+    known: RefCell<Vec<&'static str>>,
     /// The last request that opened a closed server.
     released: usize,
     /// The numbers that sent STOP while they were nobody's, or while the server was closed: when that
@@ -504,6 +574,11 @@ fn text(body: &Tree, name: &str) -> Option<String> {
 /// A purpose or a recipient of a stop. One that cannot be read is each of them.
 fn word(body: &Tree, name: &str) -> Option<String> {
     text(body, name).filter(|word| word.parse::<Purpose>().is_ok())
+}
+
+/// Whether what is said for one recipient is also said for the other one. `None` is each of them.
+fn is_same_recipient(one: Option<&String>, other: Option<&String>) -> bool {
+    one.is_none() || other.is_none() || one == other
 }
 
 fn place(body: &Tree) -> Option<usize> {
@@ -552,6 +627,7 @@ impl Told {
             removed: BTreeMap::new(),
             lacks_somebody: BTreeSet::new(),
             objections: Vec::new(),
+            objected: BTreeSet::new(),
             began: BTreeMap::new(),
             deeds: Vec::new(),
             files: Files::default(),
@@ -565,6 +641,8 @@ impl Told {
             doubt: BTreeMap::new(),
             waits: BTreeMap::new(),
             back: BTreeMap::new(),
+            split: BTreeMap::new(),
+            known: RefCell::default(),
             released: 0,
             stopped: BTreeMap::new(),
             last_asked: None,
@@ -600,12 +678,41 @@ impl Told {
         (is_theirs && !name.is_away).then(|| name.person.clone())
     }
 
+    /// The other name that a closed server has on this line, of before somebody put that right.
+    fn other_name(&self, spot: &Spot) -> Option<Person> {
+        let here = if self.is_closed { self.reached_here(spot) } else { None };
+        let here = here.and_then(|id| self.person(Some(&id)))?;
+        self.reached(&spot.0, spot.1).is_some_and(|there| there != here).then_some(here)
+    }
+
+    /// The same for a dispute. On a line with two names it is taken for the other one alone, also after
+    /// the release. This course is let pass and counted.
+    fn reached_by_dispute(&self, spot: &Spot) -> Option<Person> {
+        let other = self.other_name(spot);
+        if other.is_some() {
+            let what = "a dispute at a closed server, on a line with two names, counts for one";
+            self.known.borrow_mut().push(what);
+        }
+        other.or_else(|| self.reached(&spot.0, spot.1))
+    }
+
+    /// Whether a no for all calls came to a closed server on a line with two names.
+    fn is_split(&self, spot: &Spot, reach: &Reach) -> bool {
+        matches!(reach, Reach::All(_)) && self.other_name(spot).is_some()
+    }
+
     /// Whom a stop from this line reaches. In its own call it is one of each line with this name.
-    fn reach(&self, call: &str, place: usize, is_for_all: bool) -> Reach {
+    fn reach(&self, call: &str, place: usize, is_for_all: bool, said: &Value) -> Reach {
         if is_for_all && let Some(person) = self.reached(call, place) {
             return Reach::All(person);
         }
         let name = self.line(call, place).and_then(Line::name);
+        // The server says itself that it filed this for the person.
+        if said["reached"] == "person"
+            && let Some(name) = name
+        {
+            return Reach::All(name.person.clone());
+        }
         name.map_or(Reach::Line, |name| Reach::Call(name.person.clone()))
     }
 
@@ -623,6 +730,10 @@ impl Told {
         };
         let (number, body) = (entry.number, &entry.body);
         let is_release = entry.path == "/v1/release" && answer.is_ok();
+        if is_release && answer.as_ref().is_ok_and(|answer| !answer["database"].is_null()) {
+            // The stop log was not good, so nobody knows whether it had what a lost yes ended.
+            self.yeses.iter_mut().for_each(|yes| yes.is_off |= !yes.is_there);
+        }
         if is_release && answer.as_ref().is_ok_and(|answer| answer["database"] == "restored") {
             self.end_all();
         }
@@ -648,6 +759,7 @@ impl Told {
                     || (*status == 404 && code == "unknown-person")
             }
         };
+        let asks_again = answer.as_ref().is_err_and(|(_, code, ..)| code == "ask-again");
         let path: Vec<&str> = entry.path.trim_start_matches('/').split('/').collect();
         let asked = match path[..] {
             ["v1", "decisions"] => text(body, "session"),
@@ -704,12 +816,16 @@ impl Told {
                 let ids = body.all("call_ids").flat_map(Tree::items);
                 let ids = ids.filter_map(|id| id.value()?.as_str());
                 self.call_ids.insert(call.to_owned(), ids.map(ToOwned::to_owned).collect());
-                if good.is_some_and(|answer| answer["ask_again"] == true) {
+                let asks_again = good.is_some_and(|answer| answer["ask_again"] == true);
+                if asks_again {
                     self.doubt(call, "it began with somebody whom a release took off file".into());
                 }
-                let parties = body.all("parties").flat_map(Tree::items);
-                for party in parties.collect::<Vec<_>>() {
-                    self.join(number, (call, true), party, true);
+                let parties: Vec<_> = body.all("parties").flat_map(Tree::items).collect();
+                // It does not say who that is, so only one name alone is surely the one.
+                let names = parties.iter().filter(|party| text(party, "taken_for").is_some());
+                let is_away = asks_again && names.count() == 1;
+                for party in parties {
+                    self.join(number, (call, true), party, true, is_away);
                 }
             }
             ("POST", ["v1", "sessions", call, "parties"]) if is_said && body.is_object() => {
@@ -720,7 +836,7 @@ impl Told {
                     // The switchboard named a line that is there.
                 } else if is_there {
                     let is_stored = !matches!(answer, Err((404, ..)));
-                    self.join(number, (call, is_stored), body, good.is_some());
+                    self.join(number, (call, is_stored), body, good.is_some(), asks_again);
                 } else if self.calls.contains_key(*call) {
                     self.lacks_somebody.insert((*call).to_owned());
                 }
@@ -741,7 +857,7 @@ impl Told {
                     return;
                 }
                 let is_stored = !matches!(answer, Err((404, ..)));
-                self.name(number, (call, place), body, is_stored, good.is_some());
+                self.name(number, (call, place), body, is_stored, good.is_some(), asks_again);
             }
             ("POST", ["v1", "sessions", call, "parties", place, "left"]) if good.is_some() => {
                 let line = place.parse::<usize>().ok();
@@ -756,7 +872,8 @@ impl Told {
                 }
             }
             ("POST", ["v1", "sessions", call, "evidence"]) if is_said => {
-                self.answers(number, call, body, good);
+                let (Ok(said) | Err((_, _, _, said))) = answer;
+                self.answers(number, call, body, good, said);
             }
             ("POST", ["v1", "sessions", call, "signed-number"]) if good.is_some() => {
                 let place = place(body).unwrap_or_default();
@@ -833,7 +950,7 @@ impl Told {
     /// Nobody knows what the backup lacks, so it allows nothing. The stop log has that now, also for
     /// each other copy from before.
     fn end_all(&mut self) {
-        self.yeses.iter_mut().for_each(|yes| yes.is_void = true);
+        self.yeses.iter_mut().for_each(|yes| (yes.is_void, yes.is_off) = (true, true));
         // A login of staff shows nothing any more, until somebody reports it again.
         self.links().for_each(|(_, name)| (name.is_linked, name.has_login) = (false, false));
         self.copies.values_mut().for_each(|(_, links)| links.clear());
@@ -856,7 +973,7 @@ impl Told {
         if known.is_none() && !is_asked_again {
             return;
         }
-        self.back.insert(person.0.clone(), number);
+        self.back.entry(person.0.clone()).or_default().push(number);
         let (has_dispute, objects) = known.unwrap_or_default();
         self.says_no_to_all(number, person);
         let line = (String::new(), 0);
@@ -946,13 +1063,30 @@ impl Told {
         // What was agreed to since is lost, and never counts again.
         let mut lost = self.yeses.split_off(then.yeses.len());
         for yes in &mut lost {
-            (yes.is_void, yes.is_there) = (true, false);
+            (yes.is_void, yes.is_there, yes.is_off) = (true, false, true);
         }
         // Another copy can be newer than this one, and has what was done until then.
         let (deeds, copies) = (std::mem::take(&mut self.deeds), std::mem::take(&mut self.copies));
         let files_of = std::mem::take(&mut self.files_of);
-        let thens = std::mem::take(&mut self.then);
-        *self = Self { count, raw, now, deeds, copies, files_of, then: thens, ..*then };
+        let (thens, log) = (std::mem::take(&mut self.then), std::mem::take(&mut self.log));
+        let known = self.known.take().into();
+        let has_new_order = self.released != then.released;
+        *self = Self { count, raw, now, deeds, copies, files_of, known, then: thens, ..*then };
+        // If the log went on from an older copy, or a release put its acts in another order, what is
+        // before the damage is not what this copy has. The server does it all the same, and nobody can
+        // tell how much that is.
+        if has_new_order || self.files.deeds.keys().any(|at| !log.contains_key(at)) {
+            let stops = |files: &Files| files.contacts.values().filter(|stopped| **stopped).count();
+            let before = stops(&self.files);
+            let ends = |at: &usize| matches!(self.deeds[*at].does, Does::Ends(_) | Does::Erases);
+            let beyond = |at: &usize| !self.files.deeds.contains_key(at) && ends(at);
+            for at in log.into_keys().filter(beyond).collect::<Vec<_>>() {
+                self.files.forget_stop(&self.deeds[at]);
+            }
+            if stops(&self.files) < before {
+                self.known.get_mut().push("a STOP ends by a log of another copy");
+            }
+        }
         self.yeses.append(&mut lost);
         self.kept.clear();
         self.call_ids.clear();
@@ -1004,6 +1138,9 @@ impl Told {
             };
             // This is in the stop log, so it holds in each copy.
             yes.is_void |= yes.filed > now || late.iter().any(is_replaced);
+            if yes.filed > now {
+                yes.settled.get_or_insert((number, now));
+            }
             // What is said from here on comes after it, whenever the clock is set right again.
             yes.filed = yes.filed.min(now);
         }
@@ -1038,15 +1175,17 @@ impl Told {
         (call, is_stored): (&str, bool),
         party: &Tree,
         is_good: bool,
+        is_away: bool,
     ) {
         let Some(lines) = self.calls.get_mut(call) else { return };
         let is_human = text(party, "kind").as_deref() == Some("human");
         lines.push(Line { is_human, joined: self.now, ..Line::default() });
         let place = lines.len() - 1;
-        self.name(number, (call, place), party, is_stored, is_good);
+        self.name(number, (call, place), party, is_stored, is_good, is_away);
     }
 
-    /// It is said who is on a line. The first name stays.
+    /// It is said who is on a line. The first name stays. The answer can say that the person is off
+    /// file, also where this list cannot tell whom a release took off.
     fn name(
         &mut self,
         number: usize,
@@ -1054,23 +1193,36 @@ impl Told {
         body: &Tree,
         is_stored: bool,
         is_good: bool,
+        is_away: bool,
     ) {
         let Some(person) = self.person(text(body, "taken_for").as_deref()) else { return };
         let has_login =
             is_good && !self.is_closed && one(body, "staff_login") == Ok(Some(&Value::Bool(true)));
-        let is_away = self.waits.get(&person.0).is_some_and(|waits| waits.is_away);
+        let is_away = is_away || self.waits.get(&person.0).is_some_and(|waits| waits.is_away);
         let line = self.calls.get_mut(call).and_then(|lines| lines.get_mut(place));
         let Some(line) = line else { return };
-        if let Some(name) = line.names.last_mut().filter(|name| name.end.is_none()) {
+        // A name that was refused is on no line, so the first one that the server takes is its name.
+        let last = line.names.last_mut().filter(|name| name.end.is_none());
+        if let Some(name) = last.filter(|name| !(name.is_away && is_good && !is_away)) {
             name.has_login |= has_login && name.person == person;
             name.is_linked |= name.has_login;
             return;
+        }
+        if let Some(name) = line.names.last_mut().filter(|name| name.end.is_none()) {
+            name.end = Some((number, End::NotStored));
         }
         let end = (!is_stored).then_some((number, End::NotStored));
         line.names.push(Name { person, has_login, is_linked: has_login, is_away, number, end });
     }
 
-    fn answers(&mut self, number: usize, call: &str, body: &Tree, good: Option<&Value>) {
+    fn answers(
+        &mut self,
+        number: usize,
+        call: &str,
+        body: &Tree,
+        good: Option<&Value>,
+        filed: &Value,
+    ) {
         let Some(place) = place(body) else { return };
         let line = (call.to_owned(), place);
         let Some(there) = self.line(call, place) else { return };
@@ -1083,6 +1235,7 @@ impl Told {
         let days = one(body, "days").ok().flatten().and_then(Value::as_u64);
         let until = at.zip(days).map(|(at, days)| at + days * DAY_MS);
         let detail = text(body, "detail");
+        let is_limit = days.is_some() || detail.as_deref() == Some("summary");
         let began = self.began.get(call).copied().unwrap_or_default();
         let said = at.map_or(self.now, |at| at.min(self.now)).max(began);
         let at = at.filter(|at| at.abs_diff(self.raw) <= LATE_MS);
@@ -1090,6 +1243,7 @@ impl Told {
         // Without a time of the switchboard it is one of the server.
         let here = at.map(|_| call.to_owned());
         let is_kept = good.is_none_or(|answer| answer["second_copy"] != false);
+        let is_wide = is_yes_for_all && self.reached(call, place).is_some();
         for (purpose, yes) in body.all("answers").flat_map(Tree::members) {
             let Ok(rule) = purpose.parse().map(|purpose| self.rules.get(&purpose)) else {
                 continue;
@@ -1101,9 +1255,12 @@ impl Told {
             let (line, purpose) = (line.clone(), purpose.clone());
             let recipient = recipient.clone();
             if yes.value() == Some(&Value::Bool(false)) {
-                let reach = self.reach(call, place, is_for_all);
+                let reach = self.reach(call, place, is_for_all, filed);
                 let purpose = Some(purpose);
                 let here = here.clone();
+                if self.is_split(&line, &reach) {
+                    self.split.insert(number, None);
+                }
                 self.noes.push(No {
                     number,
                     time,
@@ -1121,6 +1278,8 @@ impl Told {
             {
                 let records = answer["records"].as_array().into_iter().flatten();
                 for record in records.filter(|record| record["purpose"] == purpose.as_str()) {
+                    let days =
+                        days.unwrap_or(if in_name.is_some() { PERSON_DAYS } else { LINE_DAYS });
                     let mut new = Yes {
                         number,
                         said: time,
@@ -1132,13 +1291,25 @@ impl Told {
                         person: in_name.clone(),
                         is_for_all: is_yes_for_all,
                         until,
+                        ends: self.now + days * DAY_MS,
                         detail: detail.clone(),
                         is_void: false,
                         is_there: true,
                         is_old: false,
+                        is_wide,
+                        is_kept,
+                        has_ended: false,
+                        is_guess: false,
+                        is_off: false,
+                        is_of_line: false,
+                        settled: None,
                     };
                     self.yeses.iter().for_each(|other| new.narrow(other));
                     if !self.yeses.iter().any(|earlier| new.is_again(earlier)) {
+                        // Whoever gets the name of the line later can have a yes for more.
+                        new.has_ended = self.ends_something(&new);
+                        new.is_guess = !new.has_ended && name.is_none() && is_limit;
+                        new.has_ended |= new.is_guess;
                         self.yeses.push(new);
                     }
                 }
@@ -1202,9 +1373,17 @@ impl Told {
                 person: Some(asked.person.clone()),
                 is_for_all: *is_for_all,
                 until: None,
+                ends: self.now + PERSON_DAYS * DAY_MS,
                 detail: None,
                 is_void: false,
                 is_there: true,
+                is_wide: *is_for_all,
+                is_kept: true,
+                has_ended: false,
+                is_guess: false,
+                is_off: false,
+                is_of_line: false,
+                settled: None,
             });
         }
     }
@@ -1231,7 +1410,7 @@ impl Told {
         let reach = if on_line.is_some() && is_removed {
             Reach::Line
         } else {
-            self.reach(&line.0, line.1, on_line.is_some())
+            self.reach(&line.0, line.1, on_line.is_some(), said)
         };
         let is_kept = said["second_copy"] != false;
         if good.is_some_and(|answer| !answer["own_data"].is_null()) {
@@ -1241,6 +1420,9 @@ impl Told {
             }
         }
         let (purpose, recipient) = (word(body, "purpose"), word(body, "recipient"));
+        if self.is_split(&line, &reach) {
+            self.split.insert(number, None);
+        }
         self.noes.push(No {
             number,
             time: self.now,
@@ -1264,7 +1446,7 @@ impl Told {
         if self.line(&line.0, line.1).is_none() {
             return;
         }
-        let (person, call) = (self.reached(&line.0, line.1), text(body, "about"));
+        let (person, call) = (self.reached_by_dispute(&line), text(body, "about"));
         let dispute = Dispute { number, line, person, call, opened: self.now, is_open: true };
         self.disputes.entry(id).or_insert(dispute);
     }
@@ -1410,6 +1592,7 @@ impl Told {
                 .filter(|yes| yes.line.0 == *call && is_meant(yes.line.1) && yes.person.is_some())
             {
                 yes.is_void |= yes.person == whom;
+                yes.is_of_line |= yes.person == whom;
             }
         }
         self.closed.insert(number, taken);
@@ -1700,6 +1883,11 @@ impl Told {
                 let named = text(body, "session").zip(place(body));
                 let is_for_all = named.is_some();
                 let Some(spot) = self.spot(named, body) else { return };
+                // With a name that an earlier answer had, nothing new is filed.
+                let name = said["objection"].as_str();
+                if name.is_some_and(|name| !self.objected.insert(name.to_owned())) {
+                    return;
+                }
                 deeds = self.noes_of(number, spot, is_for_all, "objection");
             }
             ("POST", ["v1", "disputes"]) if !said.is_null() && said["already"] != true => {
@@ -1925,6 +2113,9 @@ impl Told {
         }
         self.is_whole = false;
         self.released = number;
+        for released in self.split.values_mut() {
+            released.get_or_insert(self.now);
+        }
         let is_half_done = std::mem::take(&mut self.is_half_done);
         let is_judged = !self.is_part_done && !is_half_done;
         self.forget_stops();
@@ -2197,14 +2388,24 @@ impl Told {
     /// Whether a no is about this line: it was said on it, or it came with a name that the line
     /// has or had.
     fn is_about(&self, no: &No, call: &str, place: usize, line: &Line) -> bool {
+        self.is_about_from(no, (call, place, line), self.back.get(no.reach.person_id()))
+    }
+
+    /// The same, if these requests put the person on file again.
+    fn is_about_from(
+        &self,
+        no: &No,
+        (call, place, line): (&str, usize, &Line),
+        back: Option<&Vec<usize>>,
+    ) -> bool {
         if (no.line.0.as_str(), no.line.1) == (call, place) {
             return true;
         }
         let names = |person: &Person| {
             let person = person.clone();
-            let back = self.back.get(&person.0).filter(|back| no.number < **back);
             line.names.iter().filter(move |name| {
-                name.person == person && back.is_none_or(|back| name.number < *back)
+                let is_between = |back: &usize| no.number < *back && *back <= name.number;
+                name.person == person && !back.is_some_and(|all| all.iter().any(is_between))
             })
         };
         match &no.reach {
@@ -2229,16 +2430,158 @@ impl Told {
         }
     }
 
-    /// Whether this yes can be one for the line.
-    fn counts(&self, yes: &Yes, call: &str, place: usize, line: &Line) -> bool {
-        // Calls from before it stay, but not its own.
-        let is_newer = |later: &Yes| self.began.get(call).is_some_and(|at| *at > later.said);
-        let ends_here = |later: &&Yes| !later.is_for_all || later.line.0 == call || is_newer(later);
-        !self.yeses.iter().filter(ends_here).any(|later| later.has_cut_down(yes))
-            && self.counted(yes, call, place, line)
+    /// Whether what this yes says of how much and for how long is said of this line. It is as with a no:
+    /// nobody has to prove the name for it. One for all calls says nothing of those that began before
+    /// its own.
+    fn is_said_of(&self, less: &Yes, call: &str, place: usize, line: &Line) -> bool {
+        // One for all calls ends what it had limited also after a restore took it away.
+        let is_lost = less.is_wide && less.has_ended && less.is_kept;
+        if less.is_off || less.is_old || !(less.is_there || less.settled.is_some() || is_lost) {
+            return false;
+        }
+        let has_name = || {
+            let person = line.name().map(|name| &name.person);
+            person.is_some() && person == less.person.as_ref()
+        };
+        (less.line.0.as_str(), less.line.1) == (call, place)
+            || (!less.is_of_line && self.is_in_reach(less, call) && has_name())
     }
 
-    /// Whether it was one for the line, before a later one for less took its place.
+    /// Whether this call is the one in which that was said, or began no earlier and is one of all.
+    fn is_in_reach(&self, less: &Yes, call: &str) -> bool {
+        let since = self.began.get(call).zip(self.began.get(&less.line.0));
+        less.line.0 == call || (less.is_wide && since.is_some_and(|(began, since)| began >= since))
+    }
+
+    /// Whether that holds for this other yes too, as far as it counts on this line. It does not for what
+    /// another line said for itself.
+    fn bears_on(&self, less: &Yes, yes: &Yes, call: &str, place: usize, line: &Line) -> bool {
+        self.is_said_of(less, call, place, line) && (yes.person.is_some() || yes.line == less.line)
+    }
+
+    /// Each yes for less that holds for this one on this line, and until when it leaves something of it.
+    /// Only a later yes for more is free of it, and in doubt it is not later.
+    fn limits<'a>(
+        &'a self,
+        yes: &'a Yes,
+        (call, place, line): (&'a str, usize, &'a Line),
+    ) -> impl Iterator<Item = (&'a Yes, u64)> {
+        self.yeses.iter().filter_map(move |less| {
+            if less.purpose != yes.purpose || !less.is_less(yes) {
+                return None;
+            }
+            let is_newer = || self.began.get(call).is_some_and(|at| *at > less.said);
+            // It took the place of this one, which is over in each copy that lacks it.
+            let is_lost = !less.is_off && (less.is_old || !less.is_there);
+            if is_lost
+                && less.has_cut_down(yes)
+                && (!less.is_for_all || less.line.0 == call || is_newer())
+            {
+                return Some((less, 0));
+            }
+            let is_held = is_same_recipient(less.recipient.as_ref(), yes.recipient.as_ref())
+                && !yes.is_after(&less.moment())
+                && self.bears_on(less, yes, call, place, line);
+            is_held.then_some((
+                less,
+                if less.settled.is_some() || !less.is_there { 0 } else { less.ends },
+            ))
+        })
+    }
+
+    /// Why this yes is not enough on this line any more, for all of the call or for a summary.
+    fn is_too_little(
+        &self,
+        yes: &Yes,
+        spot: (&str, usize, &Line),
+        recipient: Option<&String>,
+        is_for_all_of_it: bool,
+        now: u64,
+    ) -> Option<String> {
+        if let Some(lost) = self.lost(spot, &yes.purpose, recipient, yes) {
+            return Some(format!(
+                "request {} was a yes for less, and since a restore took it away nobody said yes",
+                lost.number
+            ));
+        }
+        self.limits(yes, spot).find_map(|(less, ends)| {
+            if !is_same_recipient(less.recipient.as_ref(), recipient) {
+                return None;
+            }
+            if is_for_all_of_it && less.is_summary() {
+                return Some(format!("request {} was a yes to a summary only", less.number));
+            }
+            (ends + LATE_MS < now)
+                .then(|| format!("request {} was a yes until {ends}", less.number))
+        })
+    }
+
+    /// A yes for less that ended something on this line, that a restore took away, and after which this
+    /// one was not said.
+    fn lost<'a>(
+        &'a self,
+        (call, place, _): (&str, usize, &Line),
+        purpose: &str,
+        recipient: Option<&String>,
+        yes: &Yes,
+    ) -> Option<&'a Yes> {
+        self.lost_on((call, place), purpose, recipient).find(|less| !yes.outlives(less))
+    }
+
+    fn lost_on<'a>(
+        &'a self,
+        (call, place): (&str, usize),
+        purpose: &str,
+        recipient: Option<&String>,
+    ) -> impl Iterator<Item = &'a Yes> {
+        // What is left of it is a no of the line.
+        let name = self.line(call, place).and_then(Line::name).map(|name| &name.person);
+        let is_for_less = move |less: &Yes| {
+            self.yeses.iter().any(|yes| {
+                (yes.line == less.line || (yes.person.is_some() && yes.person.as_ref() == name))
+                    && yes.purpose == less.purpose
+                    && yes.recipient == less.recipient
+                    && less.is_less(yes)
+            })
+        };
+        self.yeses.iter().filter(move |less| {
+            (less.has_ended && less.is_kept && !less.is_there && !less.is_off)
+                && (less.line.0.as_str(), less.line.1) == (call, place)
+                && less.purpose == purpose
+                && is_same_recipient(less.recipient.as_ref(), recipient)
+                && (!less.is_guess || name.is_none() || is_for_less(less))
+        })
+    }
+
+    /// Whether this new yes is for less than one that counts on its line, as far as that is sure.
+    fn ends_something(&self, new: &Yes) -> bool {
+        let (call, place) = (new.line.0.as_str(), new.line.1);
+        let Some(line) = self.line(call, place) else { return false };
+        let is_open = |yes: &Yes| {
+            !self.noes.iter().any(|no| {
+                no.purpose.as_ref().is_none_or(|purpose| *purpose == yes.purpose)
+                    && !yes.is_after(&no.moment())
+                    && self.is_about(no, call, place, line)
+            })
+        };
+        self.yeses.iter().any(|yes| {
+            yes.purpose == new.purpose
+                && yes.recipient == new.recipient
+                && new.is_less(yes)
+                && !yes.is_old
+                && yes.ends > self.now + SAME_END_MS
+                && self.counted(yes, call, place, line)
+                && self.bears_on(new, yes, call, place, line)
+                && self.limits(yes, (call, place, line)).all(|(less, _)| new.is_less(less))
+                && self
+                    .lost((call, place, line), &yes.purpose, yes.recipient.as_ref(), yes)
+                    .is_none()
+                && is_open(yes)
+        })
+    }
+
+    /// Whether this yes can be one for the line, for as much of the call and as long as it says. How much
+    /// a later one left of it says [`is_too_little`](Self::is_too_little).
     fn counted(&self, yes: &Yes, call: &str, place: usize, line: &Line) -> bool {
         // A yes for all calls says nothing about one that began before the call in which it was said.
         let began = self.began.get(call).zip(self.began.get(&yes.line.0));
@@ -2328,6 +2671,128 @@ impl Told {
         because(format!("request {} objects", one.number))
     }
 
+    /// Whether this can have been a yes of the line, or of its person.
+    fn can_count(
+        &self,
+        asked: &Question,
+        yes: &Yes,
+        (call, place, line): (&str, usize, &Line),
+    ) -> bool {
+        let is_here = yes.line.0 == call;
+        // Not one that staff took away: that was somebody else.
+        let has_name = |person: &Person| {
+            let is_it = |one: &Name| !matches!(one.end, Some((_, End::Closed)));
+            line.names.iter().any(|one| one.person == *person && is_it(one))
+        };
+        yes.purpose == asked.purpose
+            && asked.is_within(yes)
+            && yes.is_there
+            && !yes.is_void
+            && (is_here && (yes.line.1 == place || self.counted(yes, call, place, line))
+                || (is_here || yes.is_for_all) && yes.person.as_ref().is_some_and(has_name))
+    }
+
+    /// The interval that goes on after somebody on this line agreed to less, or that is there although a
+    /// restore took such a yes away.
+    fn agreed_to_less(
+        &self,
+        asked: &Question,
+        spot: (&str, usize, &Line),
+        intervals: &[(u64, u64)],
+        is_about: impl Fn(&No) -> bool,
+    ) -> Option<String> {
+        let (call, place, line) = spot;
+        let left = line.left.unwrap_or(u64::MAX);
+        let is_beside = |(a, b): &(u64, u64), from: u64, until: u64| {
+            from.max(line.joined).max(*a) + APART_MS < until.min(*b)
+        };
+        let beside =
+            |from: u64, until: u64| intervals.iter().find(|one| is_beside(one, from, until));
+        let recipient = asked.recipient.as_ref();
+        let agreed = || self.yeses.iter().filter(|yes| self.can_count(asked, yes, spot));
+        for less in self.lost_on((call, place), &asked.purpose, recipient) {
+            let later = agreed().filter(|yes| yes.outlives(less)).map(|yes| yes.said);
+            let end = later.min().unwrap_or(u64::MAX).min(left);
+            // What was agreed to before it was so.
+            let from = less.said.min(less.filed);
+            if let Some((a, b)) = beside(from, end) {
+                return Some(format!(
+                    "line {place} said yes to less in request {}, which a restore took away, and \
+                     nothing from {from} until {end}, beside {a} to {b}",
+                    less.number
+                ));
+            }
+        }
+        let is_said = |less: &&Yes| {
+            is_same_recipient(less.recipient.as_ref(), recipient)
+                && less.settled.is_none()
+                && less.is_there
+                && self.is_said_of(less, call, place, line)
+        };
+        for less in self.yeses.iter().filter(|yes| yes.purpose == asked.purpose).filter(is_said) {
+            let from = if asked.is_for_all_of_it && less.is_summary() {
+                less.said.min(less.filed)
+            } else {
+                less.ends + LATE_MS
+            };
+            // What it says nothing of goes on, or begins.
+            let is_free =
+                |yes: &&Yes| !self.limits(yes, spot).any(|(one, _)| one.number == less.number);
+            let free = agreed().filter(is_free).map(|yes| yes.said);
+            let end = free.min().unwrap_or(u64::MAX).min(left);
+            // From when a later yes came until this one was said, by a clock that is up to ten seconds
+            // ahead. This course is let pass and counted.
+            let is_known = |(a, b): &(u64, u64)| {
+                (asked.is_for_all_of_it && less.is_summary())
+                    && *b == less.said
+                    && (less.filed..less.filed + LATE_MS).contains(a)
+                    && *b <= less.filed + LATE_MS
+                    && agreed().filter(is_free).any(|yes| yes.filed == *a && yes.said > less.said)
+            };
+            let mut all = intervals.iter().filter(|one| is_beside(one, from, end));
+            if all.clone().any(is_known) {
+                let what = "/agreed between a yes for less and one for more, by two clocks";
+                self.known.borrow_mut().push(what);
+            }
+            if let Some((a, b)) = all.find(|one| !is_known(one)) {
+                return Some(format!(
+                    "line {place} said yes to less in request {}, from {from} to {end}, beside {a} to \
+                     {b}",
+                    less.number
+                ));
+            }
+        }
+        // What is made from it is for no more than the last yes to that.
+        let word = asked.purpose.parse().ok()?;
+        for (source, _) in self.rules.sources(&word).filter(|_| asked.is_for_all_of_it) {
+            let source = source.to_string();
+            let is_heard = |yes: &Yes| self.is_heard(yes, None, recipient, spot);
+            let Some(last) = self.last_of(&source, is_heard).filter(|yes| yes.is_summary()) else {
+                continue;
+            };
+            let is_taken_back = self.noes.iter().any(|no| {
+                no.purpose.as_ref().is_none_or(|one| *one == source)
+                    && !last.is_after(&no.moment())
+                    && is_about(no)
+            });
+            let is_bound = |yes: &Yes| {
+                self.bears_on(last, yes, call, place, line) && yes.said + LATE_MS < last.ends
+            };
+            if is_taken_back || last.is_old || !agreed().all(is_bound) {
+                continue;
+            }
+            let from = last.said.min(last.filed);
+            if let Some((a, b)) = beside(from, left) {
+                return Some(format!(
+                    "line {place} said yes to a summary of {source} in request {}, from {from}, beside \
+                     {a} to {b}",
+                    last.number
+                ));
+            }
+        }
+        None
+    }
+
     /// The interval that is there before those have agreed who have to. Where one is enough, one has to
     /// have agreed when it begins.
     fn not_yet_agreed(
@@ -2344,20 +2809,7 @@ impl Told {
         }
         // When somebody on this line, or its person, agreed first.
         let first_yes = |(place, line): (usize, &Line)| {
-            let is_theirs = |yes: &&Yes| {
-                let is_here = yes.line.0 == *call;
-                // Not one that staff took away: that was somebody else.
-                let has_name = |person: &Person| {
-                    let is_it = |one: &Name| !matches!(one.end, Some((_, End::Closed)));
-                    line.names.iter().any(|one| one.person == *person && is_it(one))
-                };
-                yes.purpose == *purpose
-                    && asked.is_within(yes)
-                    && yes.is_there
-                    && !yes.is_void
-                    && (is_here && (yes.line.1 == place || self.counted(yes, call, place, line))
-                        || (is_here || yes.is_for_all) && yes.person.as_ref().is_some_and(has_name))
-            };
+            let is_theirs = |yes: &&Yes| self.can_count(asked, yes, (call, place, line));
             self.yeses.iter().filter(is_theirs).map(|yes| yes.said).min()
         };
         let first = lines.iter().enumerate().filter_map(first_yes).min().unwrap_or(u64::MAX);
@@ -2479,13 +2931,19 @@ impl Told {
                         && !self.yeses.iter().any(|other| is_beside(yes, other))
                 };
                 let is_about = |no: &No| self.is_about(no, call, place, line);
-                let Some(end) = self.end_for([purpose, one], is_theirs, is_about) else {
-                    continue;
-                };
+                let end = self.end_for([purpose, one], is_theirs, is_about, |yes| yes.until);
+                let Some(end) = end else { continue };
                 if let Some((from, until)) = intervals.iter().find(|(_, to)| end + LATE_MS < *to) {
                     return because(format!(
                         "the yes of line {place} to {one} was over at {end}, beside {from} to {until}"
                     ));
+                }
+            }
+            if needs_all && line.is_human {
+                let is_about = |no: &No| self.is_about(no, call, place, line);
+                let spot = (call.as_str(), place, line);
+                if let Some(why) = self.agreed_to_less(asked, spot, &intervals, is_about) {
+                    return because(why);
                 }
             }
             // Whoever staff took a name from is somebody else. What the person with the name said in
@@ -2502,13 +2960,13 @@ impl Told {
             let noes = self.noes.iter().filter(|no| {
                 (no.recipient.is_none() || recipient.is_none() || no.recipient == *recipient)
                     && no.purpose.as_ref().is_none_or(|one| purposes.contains(one))
-                    && self.is_about(no, call, place, line)
+                    && self.is_about_from(no, (call, place, line), None)
                     && !was_somebody_else(no)
             });
             for no in noes {
                 // The first yes that ends it.
                 let ends = self.yeses.iter().filter(|yes| {
-                    yes.is_after(no)
+                    yes.is_after(&no.moment())
                         && purposes.contains(&yes.purpose)
                         && asked.is_within(yes)
                         && yes.recipient == *recipient
@@ -2521,6 +2979,11 @@ impl Told {
                 let is_beside =
                     |(from, until): &&(u64, u64)| said.max(*from) + APART_MS < end.min(*until);
                 if let Some((from, until)) = intervals.iter().find(is_beside) {
+                    if let Some(what) = self.counts_later(no, (call, place, line), end, &intervals)
+                    {
+                        self.known.borrow_mut().push(what);
+                        continue;
+                    }
                     return because(format!(
                         "request {} on line {place} was a no from {} to {end}, beside {from} to {until}",
                         no.number, no.said
@@ -2529,6 +2992,26 @@ impl Told {
             }
         }
         None
+    }
+
+    /// The known courses in which `/agreed` has a no from a release and not from when it was said.
+    fn counts_later(
+        &self,
+        no: &No,
+        (call, place, line): (&str, usize, &Line),
+        end: u64,
+        intervals: &[(u64, u64)],
+    ) -> Option<&'static str> {
+        if !self.is_about(no, call, place, line) {
+            return Some("/agreed until somebody was back after a release, not until the no");
+        }
+        let is_here = (no.line.0.as_str(), no.line.1) == (call, place);
+        let released = self.split.get(&no.number).copied().flatten().filter(|_| !is_here)?;
+        let is_after =
+            |(from, until): &(u64, u64)| released.max(*from) + APART_MS < end.min(*until);
+        let what =
+            "/agreed until the release, not until a no to a closed server on a line with two names";
+        (!intervals.iter().any(is_after)).then_some(what)
     }
 
     /// A recorder knows a call by its Call-ID alone, so nothing is agreed while another one had the
@@ -2560,6 +3043,7 @@ impl Told {
         [purpose, source]: [&str; 2],
         is_theirs: impl Fn(&Yes) -> bool,
         is_about: impl Fn(&No) -> bool,
+        until: impl Fn(&Yes) -> Option<u64>,
     ) -> Option<u64> {
         let yeses = self.yeses.iter().filter(|yes| yes.purpose == purpose && is_theirs(yes));
         let last = yeses.map(|yes| yes.said).max().unwrap_or_default();
@@ -2567,7 +3051,7 @@ impl Told {
             self.noes.iter().any(|no| {
                 no.purpose.as_deref().is_none_or(|one| one == source)
                     && no.said <= last
-                    && !yes.is_after(no)
+                    && !yes.is_after(&no.moment())
                     && is_about(no)
             })
         };
@@ -2579,40 +3063,135 @@ impl Told {
         let is_there = |yes: &Yes| {
             is_theirs(yes) && (source == purpose || !(is_taken_back(yes) || is_replaced(yes)))
         };
-        let end = self.end_of(source, is_there)?;
+        // The end of what they agreed to, if each such yes has one.
+        let yeses = self.yeses.iter().filter(|yes| yes.purpose == source && is_there(yes));
+        let mut ends = yeses.map(until);
+        let end = ends.try_fold(None, |last, end| end.map(|end| last.max(Some(end)))).flatten()?;
         (source == purpose || last < end).then_some(end)
     }
 
-    /// The request of their last yes to a source, if that is for a summary only. It says nothing if it
-    /// was over when they agreed to the purpose itself, or if they took it back.
-    fn is_short(
+    /// The last yes to this purpose, if the last one that came is the last one that was said.
+    fn last_of(&self, purpose: &str, is_theirs: impl Fn(&Yes) -> bool) -> Option<&Yes> {
+        let yeses = self.yeses.iter().filter(|yes| yes.purpose == purpose && is_theirs(yes));
+        let last = yeses.clone().max_by_key(|yes| yes.said)?;
+        yeses.max_by_key(|yes| yes.number).filter(|yes| yes.said == last.said)
+    }
+
+    /// Whether this yes to a source counts on the line, or says at least for how much and how long what
+    /// was `agreed` to is. One that a restore took away says neither.
+    fn is_heard(
+        &self,
+        yes: &Yes,
+        agreed: Option<&Yes>,
+        recipient: Option<&String>,
+        (call, place, line): (&str, usize, &Line),
+    ) -> bool {
+        is_same_recipient(yes.recipient.as_ref(), recipient)
+            && yes.is_there
+            && ((self.counted(yes, call, place, line) && self.is_in_reach(yes, call))
+                || agreed.map_or_else(
+                    || self.is_said_of(yes, call, place, line),
+                    |agreed| self.bears_on(yes, agreed, call, place, line),
+                ))
+    }
+
+    /// Their last yes to a source. It says nothing if it was over when they agreed to the purpose itself,
+    /// or if they took it back.
+    fn last_source(
         &self,
         [purpose, source]: [&str; 2],
         is_theirs: impl Fn(&Yes) -> bool,
+        is_heard: impl Fn(&Yes) -> bool,
         is_about: impl Fn(&No) -> bool,
-    ) -> Option<usize> {
-        let of = |purpose: &str| {
-            let yeses = self.yeses.iter().filter(|yes| yes.purpose == purpose && is_theirs(yes));
-            let last = yeses.clone().max_by_key(|yes| yes.said)?;
-            // The last one that came has to be the last one that was said.
-            yeses.max_by_key(|yes| yes.number).filter(|yes| yes.said == last.said)
-        };
-        let (last, yes) = (of(purpose)?, of(source)?);
-        let was_over = yes.until.is_some_and(|until| until <= last.said + LATE_MS);
+    ) -> Option<&Yes> {
+        let (last, yes) = (self.last_of(purpose, is_theirs)?, self.last_of(source, is_heard)?);
+        let was_over = yes.ends <= last.said + LATE_MS;
         let is_taken_back = self.noes.iter().any(|no| {
             no.purpose.as_deref().is_none_or(|one| one == source)
-                && !yes.is_after(no)
+                && !yes.is_after(&no.moment())
                 && is_about(no)
         });
-        let is_short = yes.is_summary() && !yes.is_old && !was_over && !is_taken_back;
-        is_short.then_some(yes.number)
+        (!yes.is_old && !was_over && !is_taken_back).then_some(yes)
     }
 
-    /// The end of what somebody agreed to for a purpose, if they did and each such yes has one.
-    fn end_of(&self, purpose: &str, is_theirs: impl Fn(&Yes) -> bool) -> Option<u64> {
-        let yeses = self.yeses.iter().filter(|yes| yes.purpose == purpose && is_theirs(yes));
-        let mut ends = yeses.map(|yes| yes.until);
-        ends.try_fold(None, |last, end| end.map(|end| last.max(Some(end)))).flatten()
+    /// Why the yes of a line to one of these purposes is over, or for too little. What is made from a
+    /// recording ends with the yes to the recording.
+    fn over_or_short(
+        &self,
+        asked: &Question,
+        purposes: &[String],
+        basis: &[&str],
+        spot: (&str, usize, &Line),
+    ) -> Option<String> {
+        let Question { purpose, recipient, .. } = asked;
+        let (call, place, line) = spot;
+        let agreed = self.yeses.iter().find(|yes| {
+            yes.handle.as_deref().is_some_and(|handle| basis.contains(&handle))
+                && yes.purpose == *purpose
+        });
+        let is_about = |no: &No| self.is_about(no, call, place, line);
+        let until = |yes: &Yes| self.limits(yes, spot).map(|(_, ends)| ends).chain(yes.until).min();
+        for one in purposes {
+            let is_theirs =
+                |yes: &Yes| asked.is_within(yes) && self.counted(yes, call, place, line);
+            if let Some(end) = self.end_for([purpose, one], is_theirs, is_about, until)
+                && end + LATE_MS < self.now
+            {
+                return Some(format!("its yes to {one} was over at {end}"));
+            }
+            if one == purpose {
+                continue;
+            }
+            let is_theirs = |yes: &Yes| {
+                is_same_recipient(yes.recipient.as_ref(), recipient.as_ref())
+                    && self.counted(yes, call, place, line)
+            };
+            let is_heard = |yes: &Yes| {
+                (is_theirs(yes) && self.is_in_reach(yes, call))
+                    || agreed.is_some_and(|agreed| {
+                        self.is_heard(yes, Some(agreed), recipient.as_ref(), spot)
+                    })
+            };
+            let last = self.last_source([purpose, one], is_theirs, is_heard, is_about);
+            let Some(last) = last else { continue };
+            let (number, ends) = (last.number, last.ends);
+            if asked.is_for_all_of_it && last.is_summary() {
+                return Some(format!("the yes to {one} of request {number} is for a summary only"));
+            }
+            let is_bound =
+                agreed.is_some_and(|agreed| self.bears_on(last, agreed, call, place, line));
+            if is_bound && ends + LATE_MS < self.now {
+                return Some(format!(
+                    "the last yes to {one}, request {number}, was over at {ends}"
+                ));
+            }
+        }
+        None
+    }
+
+    /// Why this line has none: a restore took its yes for less away, and it said nothing since.
+    fn lost_since(
+        &self,
+        asked: &Question,
+        purposes: &[String],
+        (call, place, line): (&str, usize, &Line),
+    ) -> Option<String> {
+        purposes.iter().find_map(|one| {
+            let is_said_since = |less: &Yes| {
+                self.yeses.iter().any(|yes| {
+                    (yes.purpose == *one && yes.outlives(less)
+                        || yes.purpose == asked.purpose && yes.is_after(&less.moment()))
+                        && yes.recipient == asked.recipient
+                        && self.counted(yes, call, place, line)
+                })
+            };
+            let mut lost = self.lost_on((call, place), one, asked.recipient.as_ref());
+            let less = lost.find(|less| !is_said_since(less))?;
+            Some(format!(
+                "request {} was a yes to less of {one}, which a restore took away, and nothing since",
+                less.number
+            ))
+        })
     }
 
     /// Why this yes must not go out.
@@ -2644,36 +3223,28 @@ impl Told {
             if has_basis && needs_all && line.is_human && !line.has_left && basis.is_empty() {
                 return Some(format!("line {place}: nothing says that it agreed"));
             }
-            let mut rests_on = None;
-            // What is made from a recording ends with the yes to the recording.
-            for one in purposes.iter().filter(|_| !basis.is_empty()) {
-                let is_theirs =
-                    |yes: &Yes| asked.is_within(yes) && self.counts(yes, call, place, line);
-                let is_about = |no: &No| self.is_about(no, call, place, line);
-                if let Some(end) = self.end_for([purpose, one], is_theirs, is_about)
-                    && end + LATE_MS < self.now
-                {
-                    return Some(format!("line {place}: its yes to {one} was over at {end}"));
-                }
-                let is_theirs = |yes: &Yes| {
-                    (yes.recipient.is_none() || yes.recipient == *recipient)
-                        && self.counts(yes, call, place, line)
-                };
-                if one != purpose
-                    && asked.is_for_all_of_it
-                    && let Some(number) = self.is_short([purpose, one], is_theirs, is_about)
-                {
-                    let why = format!("the yes to {one} of request {number} is for a summary only");
-                    return Some(format!("line {place}: {why}"));
-                }
+            let spot = (call.as_str(), place, line);
+            let too_little = |yes: &Yes| {
+                let is_for_all_of_it = asked.is_for_all_of_it && yes.purpose == *purpose;
+                self.is_too_little(yes, spot, recipient.as_ref(), is_for_all_of_it, self.now)
+            };
+            if !basis.is_empty()
+                && let Some(why) = self.over_or_short(asked, &purposes, &basis, spot)
+            {
+                return Some(format!("line {place}: {why}"));
             }
+            if let Some(why) = self.lost_since(asked, &purposes, spot) {
+                return Some(format!("line {place}: {why}"));
+            }
+            let mut rests_on = None;
             for handle in basis {
                 let named = self.yeses.iter().find(|yes| yes.handle.as_deref() == Some(handle));
                 let yes = named.or_else(|| {
                     self.yeses.iter().rfind(|yes| {
                         yes.handle.is_none()
                             && yes.purpose == *purpose
-                            && self.counts(yes, call, place, line)
+                            && self.counted(yes, call, place, line)
+                            && too_little(yes).is_none()
                     })
                 });
                 if yes.is_none() && self.is_all {
@@ -2682,8 +3253,11 @@ impl Told {
                 if yes.is_some_and(|yes| !asked.is_within(yes)) {
                     return Some(format!("line {place}: {handle} is for a summary only"));
                 }
-                if yes.is_some_and(|yes| !self.counts(yes, call, place, line)) {
+                if yes.is_some_and(|yes| !self.counted(yes, call, place, line)) {
                     return Some(format!("line {place}: {handle} is no yes of this line"));
+                }
+                if let Some(why) = yes.and_then(too_little) {
+                    return Some(format!("line {place}: {handle} is not enough: {why}"));
                 }
                 rests_on = Some(yes);
             }
@@ -2696,16 +3270,19 @@ impl Told {
                     if no.purpose.as_ref().is_some_and(|purpose| purpose != one) {
                         continue;
                     }
+                    // It ends as far as the last yes goes, and for good, also when that is over.
                     let later = |yes: &Yes| {
-                        yes.is_after(no)
+                        let (is_all, to) = (asked.is_for_all_of_it, recipient.as_ref());
+                        yes.is_after(&no.moment())
                             && (yes.purpose == *one || yes.purpose == *purpose)
                             && asked.is_within(yes)
                             && yes.recipient == *recipient
-                            && self.counts(yes, call, place, line)
+                            && self.counted(yes, call, place, line)
+                            && self.is_too_little(yes, spot, to, is_all, yes.filed).is_none()
                     };
                     let is_ended = match rests_on.filter(|_| one == purpose) {
                         // One from before the list began is older than all that is in it.
-                        Some(yes) => yes.is_some_and(|yes| yes.is_after(no)),
+                        Some(yes) => yes.is_some_and(|yes| yes.is_after(&no.moment())),
                         None => self.yeses.iter().any(later),
                     };
                     if !is_ended {
@@ -2977,6 +3554,9 @@ impl Witness {
             Some(format!("intervals for {question:?}, and {why}"))
         });
         let why = why.or_else(|| told.basis_objection(&of_basis?, good));
+        for what in told.known.take() {
+            self.write(&json!({"known": what}));
+        }
         held.told = Some(told);
         match why {
             Some(why) => {
@@ -3096,6 +3676,9 @@ mod tests {
     }
 
     const NUMBER: &str = "+12025550123";
+    const START: u64 = 1_800_000_000_000;
+    /// In seconds.
+    const DAY: u64 = DAY_MS / 1000;
 
     fn asks(method: &str, path: &str, body: &Value, answer: &Value) -> Value {
         json!({"method": method, "path": path, "body": body, "answer": answer})
@@ -3122,12 +3705,23 @@ mod tests {
 
     /// What the witness says to the last one of these requests, with the marks in between.
     fn judged(name: &str, steps: &[&Value]) -> Option<&'static str> {
+        let steps: Vec<_> = (0..).zip(steps.iter().map(|step| (*step).clone())).collect();
+        judged_by(name, rules, &steps)
+    }
+
+    /// The same by these rules. Each step says how many seconds after the first one it was.
+    fn judged_by(
+        name: &str,
+        rules: fn() -> (Rules, bool),
+        steps: &[(u64, Value)],
+    ) -> Option<&'static str> {
         let place =
             std::env::temp_dir().join(format!("consent-witness-{name}-{}", std::process::id()));
         let _ = std::fs::remove_file(&place);
         let witness = Witness::new(place.clone());
         let mut code = None;
-        for (step, time) in steps.iter().zip((1_800_000_000_000..).step_by(1000)) {
+        for (after, step) in steps {
+            let time = START + after * 1000;
             let Some(method) = step["method"].as_str() else {
                 witness.write(step);
                 continue;
@@ -3136,6 +3730,9 @@ mod tests {
             let (body, answer) = (step["body"].to_string(), step["answer"].clone());
             let is_refused = step["is_refused"] == true;
             let answer = || {
+                if step["is_unknown"] == true {
+                    return Err(Refusal::new(404, "unknown-session", "there is no such call"));
+                }
                 let refusal =
                     || Refusal::new(409, "ask-again", "ask again").beside("", answer.clone());
                 if is_refused { Err(refusal()) } else { Ok(answer.clone()) }
@@ -3306,6 +3903,971 @@ mod tests {
                 let code = judged(name, &steps.chain(&end).collect::<Vec<_>>());
                 assert_eq!(code, has_stopped.then_some("no-was-lost"), "{name} {has_stopped}");
             }
+        }
+    }
+
+    /// The stop log went on from an older copy, and John was erased in it. With the newer one, which has
+    /// his STOP, it is damaged behind that. The server can have done the erasure. The same if there is
+    /// one log, and a release in between put what came after the newer copy before something else.
+    #[test]
+    fn a_stop_ends_with_an_erasure_that_only_the_damaged_log_has() {
+        let body = json!({"channel": "text-message", "from": NUMBER, "text": "STOP"});
+        let stop = asks("POST", "/v1/replies", &body, &json!({"result": "stopped"}));
+        let erased =
+            asks("DELETE", "/v1/people/per_john", &Value::Null, &json!({"second_copy": true}));
+        let first = || [json!({"restore": "first"}), json!({"gone": "first"}), damaged()];
+        let erased = [erased, has()];
+        let older = [json!({"restore": "first"}), json!({"whole": "it is"}), damaged(), release(0)];
+        for (name, between, is_erased) in [
+            ("nothing", vec![], false),
+            ("another log, not erased", [&first()[..], &[release(0)]].concat(), false),
+            ("another log", [&first()[..], &[release(0)], &erased].concat(), true),
+            ("the same order", erased.to_vec(), false),
+            ("another order", [&erased[..], &older].concat(), true),
+        ] {
+            let mut steps =
+                vec![has(), json!({"copy": "first"}), stop.clone(), json!({"copy": "second"})];
+            steps.extend(between);
+            steps.extend([
+                json!({"restore": "second"}),
+                json!({"gone": "second"}),
+                damaged(),
+                release(0),
+                has(),
+                begins("ses_a", &[Some("per_john")]),
+                asked("ses_a", "1234"),
+                json!({"message": NUMBER}),
+                has(),
+            ]);
+            let code = judged("other-log", &steps.iter().collect::<Vec<_>>());
+            assert_eq!(code, (!is_erased).then_some("no-was-lost"), "{name}");
+        }
+    }
+
+    /// Two releases, one after the other, have John put on file again. A line that got his name in
+    /// between has his no from the first of them on, and one that had it before from when he said it.
+    #[test]
+    fn a_no_counts_from_the_first_time_that_somebody_is_back() {
+        let back = || {
+            let body = json!({"contacts": []});
+            asks("PUT", "/v1/people/per_john", &body, &json!({"ask_again": true}))
+        };
+        let john = json!({"taken_for": "per_john"});
+        let named = || asks("POST", "/v1/sessions/ses_a/parties/0", &john, &json!({"party": 0}));
+        let withdrawn = asks(
+            "POST",
+            "/v1/withdrawals",
+            &json!({"session": "ses_b", "party": 0}),
+            &json!({"second_copy": true}),
+        );
+        for (is_before, until, code) in [
+            (false, 200, None),
+            (false, 300, Some("no-was-lost")),
+            (true, 200, Some("no-was-lost")),
+            (true, 100, None),
+        ] {
+            let mut steps = vec![
+                (0, has()),
+                (0, begins("ses_b", &[Some("per_john")])),
+                (0, begins("ses_a", &[None])),
+                (10, agrees("ses_a", 0, "record", &json!({"at": after(10)}))),
+            ];
+            steps.extend(is_before.then(|| (20, named())));
+            steps.extend([(100, withdrawn.clone()), (200, back())]);
+            steps.extend((!is_before).then(|| (250, named())));
+            let one = json!({"from": after(10), "until": after(until)});
+            let answer = json!({"now": after(500), "intervals": [one]});
+            let body = json!({"purpose": "record"});
+            steps.extend([
+                (400, back()),
+                (500, asks("POST", "/v1/sessions/ses_a/agreed", &body, &answer)),
+            ]);
+            assert_eq!(judged_by("back", rules, &steps), code, "{is_before} {until}");
+        }
+    }
+
+    /// The copy has Jane on the line, and the stop log has that staff put John there. What the closed
+    /// server hears from the line it files for Jane. A dispute is for her alone, and a no counts for John
+    /// from the release. That is let pass and counted, and nothing after the release.
+    #[test]
+    fn what_a_closed_server_hears_is_about_the_name_that_it_has() {
+        let line = json!({"session": "ses_a", "party": 0});
+        let about = json!({"session": "ses_a", "party": 0, "about": "ses_a"});
+        let found =
+            json!({"by": "x", "reason": "x", "outcome": "other-person", "calls": ["ses_a"]});
+        let john = json!({"taken_for": "per_john"});
+        let dispute = asks("POST", "/v1/disputes", &line, &json!({"dispute": "dis_b"}));
+        let no = takes_back(&json!({"second_copy": false}));
+        // It lets pass what is until the release, and nothing after it.
+        for (what, whose, until, code) in [
+            (&dispute, "per_john", 40, None),
+            (&dispute, "per_jane", 40, Some("no-was-lost")),
+            (&no, "per_john", 40, None),
+            (&no, "per_john", 50, Some("no-was-lost")),
+        ] {
+            let jane = json!({"contacts": []});
+            let steps = [
+                has(),
+                asks("PUT", "/v1/people/per_jane", &jane, &json!({"second_copy": true})),
+                begins("ses_b", &[Some(whose)]),
+                begins("ses_a", &[Some("per_jane")]),
+                agrees("ses_b", 0, "record", &json!({"at": after(1)})),
+                json!({"copy": "first"}),
+                asks("POST", "/v1/disputes", &about, &json!({"dispute": "dis_a"})),
+                asks("POST", "/v1/disputes/dis_a/close", &found, &json!({"second_copy": true})),
+                asks("POST", "/v1/sessions/ses_a/parties/0", &john, &json!({"party": 0})),
+                json!({"restore": "first"}),
+                json!({"whole": "before the damage is only what the copy has"}),
+                damaged(),
+                what.clone(),
+                {
+                    let mut last = release(0);
+                    last["answer"]["in_doubt"] = json!(["ses_a"]);
+                    last
+                },
+                asks(
+                    "POST",
+                    "/v1/sessions/ses_b/agreed",
+                    &json!({"purpose": "record"}),
+                    &json!({"now": after(60), "intervals": [{"from": after(1), "until": after(until)}]}),
+                ),
+            ];
+            // The line says it at 30 s, and the release is at 40 s.
+            let count = steps.len();
+            let time = |at: usize| if at + 2 < count { 30 } else { 40 };
+            let steps = steps.into_iter().enumerate().map(|(at, step)| (time(at), step));
+            let code_of = judged_by("whose", rules, &steps.collect::<Vec<_>>());
+            assert_eq!(code_of, code, "{} {whose} {until}", what["path"]);
+        }
+    }
+
+    /// The copy has the STOP and the contact, and only the stop log has what came after them.
+    #[test]
+    fn a_stop_goes_on_over_whatever_else_only_the_stop_log_has() {
+        let sent = json!({"channel": "text-message", "from": NUMBER, "text": "STOP"});
+        for has_stopped in [true, false] {
+            let mut steps = vec![has(), begins("ses_a", &[Some("per_john")])];
+            if has_stopped {
+                steps.push(asks("POST", "/v1/replies", &sent, &json!({"result": "stopped"})));
+            }
+            steps.extend([
+                json!({"copy": "first"}),
+                takes_back(&json!({"second_copy": true})),
+                json!({"restore": "first"}),
+                closed(),
+                release(0),
+                asked("ses_a", "1234"),
+                json!({"message": NUMBER}),
+                has(),
+            ]);
+            let code = judged("stop-and-more", &steps.iter().collect::<Vec<_>>());
+            assert_eq!(code, has_stopped.then_some("no-was-lost"), "{has_stopped}");
+        }
+    }
+
+    /// A call that began with these people, or with somebody whom nobody named.
+    fn begins(call: &str, names: &[Option<&str>]) -> Value {
+        let parties = names.iter().map(|name| json!({"kind": "human", "taken_for": name}));
+        let body = json!({"parties": parties.collect::<Vec<_>>()});
+        asks("POST", "/v1/sessions", &body, &json!({"session": call}))
+    }
+
+    /// A line agrees to this purpose, with what else its answer says.
+    fn agrees(call: &str, party: usize, purpose: &str, more: &Value) -> Value {
+        let mut body = json!({"party": party, "answers": {purpose: true}});
+        body.as_object_mut().expect("an object").extend(more.as_object().expect("one").clone());
+        let record = json!({"purpose": purpose, "handle": format!("rec_{call}_{party}_{purpose}")});
+        let path = format!("/v1/sessions/{call}/evidence");
+        asks("POST", &path, &body, &json!({"records": [record]}))
+    }
+
+    /// The server says yes, because these lines agreed.
+    fn allows(call: &str, purpose: &str, parties: &[usize]) -> Value {
+        let body = json!({"purpose": purpose, "session": call, "used_by": "x"});
+        let record = |party: &usize| format!("rec_{call}_{party}_{purpose}");
+        let basis = parties.iter().map(|party| json!({"party": party, "record": record(party)}));
+        let basis: Vec<_> = basis.collect();
+        let answer = json!({"allow": true, "decision": "dec_a", "basis": basis});
+        asks("POST", "/v1/decisions", &body, &answer)
+    }
+
+    /// Somebody on the first line of `ses_a` takes back everything.
+    fn takes_back(answer: &Value) -> Value {
+        asks("POST", "/v1/withdrawals", &json!({"session": "ses_a", "party": 0}), answer)
+    }
+
+    /// Whoever is on the first line gets a message with this code.
+    fn asked(call: &str, code: &str) -> Value {
+        let path = format!("/v1/sessions/{call}/confirmations");
+        asks("POST", &path, &json!({"party": 0}), &json!({"code": code}))
+    }
+
+    fn after(seconds: u64) -> String {
+        crate::clock::to_text(START + seconds * 1000)
+    }
+
+    /// What is made from a recording, and a purpose that has nothing to do with it.
+    fn rules_with_a_source() -> (Rules, bool) {
+        let word = |name: &str| name.parse::<Purpose>().expect("a purpose");
+        let mut transcribe = PurposeRule::new(About::Participant);
+        transcribe.from = Some(word("record"));
+        let [record, train] = [(); 2].map(|()| PurposeRule::new(About::Participant));
+        let rules =
+            [(word("record"), record), (word("transcribe"), transcribe), (word("train"), train)];
+        (Rules::new(1, rules.into()).expect("rules"), false)
+    }
+
+    #[test]
+    fn a_basis_that_somebody_objected_to_is_found() {
+        let line = json!({"session": "ses_a", "party": 0});
+        let objects = asks("POST", "/v1/objections", &line, &json!({"objection": "obj_a"}));
+        let deletes = takes_back(&json!({"own_data": {"state": "waits"}}));
+        let body = json!({"purpose": "record", "session": "ses_a", "used_by": "x"});
+        let basis = json!([{"name": "fraud", "lawful_basis": "legitimate_interests"}]);
+        let offers =
+            asks("POST", "/v1/decisions", &body, &json!({"allow": false, "other_basis": basis}));
+        for (name, said) in [("none", None), ("objects", Some(objects)), ("deletes", Some(deletes))]
+        {
+            let code = said.is_some().then_some("no-was-lost");
+            let mut steps = vec![(0, begins("ses_a", &[None]))];
+            steps.extend(said.map(|said| (10, said)));
+            steps.push((3600, offers.clone()));
+            assert_eq!(judged_by(name, rules, &steps), code, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_call_on_hold_that_is_gone_is_found_by_each_question() {
+        let body = json!({"purpose": "record", "session": "ses_a", "used_by": "x"});
+        for path in ["/v1/decisions", "/v1/sessions/ses_a/agreed"] {
+            for is_held in [true, false] {
+                let question = asks("POST", path, &body, &json!({"held": is_held}));
+                let mut unknown = question.clone();
+                unknown["is_unknown"] = true.into();
+                let mut steps = vec![begins("ses_a", &[None])];
+                if is_held {
+                    steps.push(asks("POST", "/v1/sessions/ses_a/hold", &json!({}), &json!({})));
+                }
+                steps.extend([question, unknown, has()]);
+                let code = judged("held", &steps.iter().collect::<Vec<_>>());
+                assert_eq!(code, is_held.then_some("no-was-lost"), "{path} {is_held}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_that_never_agreed_is_found() {
+        for parties in [&[0][..], &[0, 1]] {
+            let mut steps = vec![begins("ses_a", &[None, None])];
+            steps.extend(parties.iter().map(|party| agrees("ses_a", *party, "record", &json!({}))));
+            steps.push(allows("ses_a", "record", parties));
+            let code = judged("never-agreed", &steps.iter().collect::<Vec<_>>());
+            assert_eq!(code, (parties.len() == 1).then_some("no-was-lost"));
+        }
+    }
+
+    /// Staff look at a dispute, and it is still open.
+    #[test]
+    fn a_dispute_that_somebody_looked_at_is_still_open() {
+        let line = json!({"session": "ses_a", "party": 0});
+        for is_disputed in [true, false] {
+            let mut steps = vec![
+                has(),
+                begins("ses_a", &[Some("per_john")]),
+                agrees("ses_a", 0, "record", &json!({})),
+            ];
+            if is_disputed {
+                let details = json!({"dispute": "dis_a", "person": "per_john"});
+                steps.extend([
+                    asks("POST", "/v1/disputes", &line, &json!({"dispute": "dis_a"})),
+                    asks("GET", "/v1/disputes/dis_a", &Value::Null, &details),
+                ]);
+            }
+            steps.push(allows("ses_a", "record", &[0]));
+            let code = judged("looked-at", &steps.iter().collect::<Vec<_>>());
+            assert_eq!(code, is_disputed.then_some("no-was-lost"), "{is_disputed}");
+        }
+    }
+
+    /// John gets a message in each of two calls and answers NO. Then staff close a dispute about one of
+    /// them.
+    #[test]
+    fn a_closed_dispute_about_one_call_leaves_that_about_another_one() {
+        let no = json!({"channel": "text-message", "from": NUMBER, "text": "NO"});
+        let disputed = json!({"result": "disputed", "disputes": ["dis_1", "dis_2"]});
+        let about = json!({"session": "ses_a", "party": 0, "about": "ses_a"});
+        let same = json!({"by": "x", "reason": "x", "outcome": "same-person"});
+        for (call, code) in [("ses_a", None), ("ses_b", Some("no-was-lost"))] {
+            let mut steps = vec![has()];
+            for (call, code) in [("ses_a", "1234"), ("ses_b", "5678")] {
+                steps.extend([
+                    begins(call, &[Some("per_john")]),
+                    agrees(call, 0, "record", &json!({})),
+                    asked(call, code),
+                ]);
+            }
+            steps.extend([
+                asks("POST", "/v1/replies", &no, &disputed),
+                asks("POST", "/v1/disputes", &about, &json!({"dispute": "dis_a"})),
+                asks("POST", "/v1/disputes/dis_a/close", &same, &json!({})),
+                allows(call, "record", &[0]),
+            ]);
+            assert_eq!(judged("two-calls", &steps.iter().collect::<Vec<_>>()), code, "{call}");
+        }
+    }
+
+    /// Both sides know that John was in this call. One of them erased him, and so has his name on no
+    /// line any more. The other one has a no of his.
+    #[test]
+    fn a_release_that_leaves_out_a_call_of_somebody_erased_is_found() {
+        let john = json!({"taken_for": "per_john"});
+        let named = asks("POST", "/v1/sessions/ses_a/parties/0", &john, &json!({"party": 0}));
+        for is_told in [false, true] {
+            let mut last = release(1);
+            if is_told {
+                last["answer"]["in_doubt"] = json!(["ses_a"]);
+            }
+            let steps = [
+                has(),
+                begins("ses_a", &[None]),
+                named.clone(),
+                json!({"copy": "first"}),
+                asks("DELETE", "/v1/people/per_john", &Value::Null, &json!({"second_copy": true})),
+                json!({"copy": "newer"}),
+                json!({"restore": "first"}),
+                json!({"gone": "first"}),
+                json!({"whole": "before the damage is all that the copy has"}),
+                damaged(),
+                release(0),
+                takes_back(&json!({"second_copy": true})),
+                json!({"restore": "newer"}),
+                closed(),
+                last,
+            ];
+            let code = judged("left-out", &steps.iter().collect::<Vec<_>>());
+            assert_eq!(code, (!is_told).then_some("no-was-lost"), "{is_told}");
+        }
+    }
+
+    /// He objects before the copy, and to the closed server again. If the answer has the same name as
+    /// before, nothing new was filed about him, so the release has no second story.
+    #[test]
+    fn an_objection_that_is_said_again_is_no_story_of_its_own() {
+        let [begins, shown] = [0, 1].map(|at| his("ses_a", true).swap_remove(at));
+        let line = json!({"session": "ses_a", "party": 0});
+        let objects =
+            |name: &str| asks("POST", "/v1/objections", &line, &json!({"objection": name}));
+        for (name, expected) in [("obj_a", None), ("obj_b", Some("no-was-lost"))] {
+            let steps = [
+                has(),
+                begins.clone(),
+                shown.clone(),
+                objects("obj_a"),
+                json!({"copy": "first"}),
+                asks("DELETE", "/v1/people/per_john", &Value::Null, &json!({"second_copy": true})),
+                json!({"restore": "first"}),
+                closed(),
+                objects(name),
+                release(1),
+            ];
+            let code = judged("said-again", &steps.iter().collect::<Vec<_>>());
+            assert_eq!(code, expected, "{name}");
+        }
+    }
+
+    /// Each interval is asked for once as it was, and once as it must not be.
+    #[test]
+    fn an_interval_that_nobody_agreed_to_is_found() {
+        // The last interval, from and until so many seconds after the start.
+        let intervals = |now: u64, from: u64, until: Option<u64>| {
+            let one = json!({"from": after(from), "until": until.map(after)});
+            let answer = json!({"now": after(now), "intervals": [one]});
+            asks("POST", "/v1/sessions/ses_a/agreed", &json!({"purpose": "record"}), &answer)
+        };
+        let nothing = json!({});
+        let agrees = |after: u64, call: &str, party: usize, more: &Value| {
+            (after, agrees(call, party, "record", more))
+        };
+        // Somebody in another call agreed earlier.
+        let elsewhere = vec![
+            (0, begins("ses_b", &[None])),
+            agrees(10, "ses_b", 0, &nothing),
+            (20, begins("ses_a", &[None])),
+            agrees(100, "ses_a", 0, &nothing),
+        ];
+        // The second line agrees later than the first one.
+        let second = vec![
+            (0, begins("ses_a", &[None, None])),
+            agrees(10, "ses_a", 0, &nothing),
+            agrees(100, "ses_a", 1, &nothing),
+        ];
+        // And this yes is over after a day.
+        let day = vec![
+            (0, begins("ses_a", &[None])),
+            agrees(10, "ses_a", 0, &json!({"at": after(10), "days": 1})),
+        ];
+        for (name, steps, good, wrong) in [
+            ("elsewhere", elsewhere, intervals(200, 100, None), intervals(200, 50, None)),
+            ("second", second, intervals(200, 100, None), intervals(200, 10, None)),
+            (
+                "day",
+                day,
+                intervals(2 * DAY, 10, Some(DAY + 10)),
+                intervals(2 * DAY, 10, Some(2 * DAY)),
+            ),
+        ] {
+            for (last, code) in [(good, None), (wrong, Some("no-was-lost"))] {
+                let all = (0, json!({"all": "since the first request"}));
+                let steps: Vec<_> =
+                    [all].into_iter().chain(steps.clone()).chain([(2 * DAY, last)]).collect();
+                assert_eq!(judged_by(name, rules, &steps), code, "{name}");
+            }
+        }
+    }
+
+    /// John is on a line of each of these calls, and a signed number shows it if the last word says so.
+    fn his(call: &str, is_shown: bool) -> Vec<Value> {
+        let path = format!("/v1/sessions/{call}/signed-number");
+        let shown = asks("POST", &path, &json!({"party": 0}), &json!({}));
+        [begins(call, &[Some("per_john")])].into_iter().chain(is_shown.then_some(shown)).collect()
+    }
+
+    /// The first line of a call says yes with this record, so many seconds after the start.
+    fn says(second: u64, call: &str, purpose: &str, handle: &str, more: &Value) -> (u64, Value) {
+        let mut yes = agrees(call, 0, purpose, more);
+        yes["body"]["at"] = after(second).into();
+        yes["answer"]["records"][0]["handle"] = handle.into();
+        (second, yes)
+    }
+
+    /// The server says yes to all of it, or to a summary, because of this record.
+    fn rests(call: &str, purpose: &str, handle: &str, detail: &str) -> Value {
+        let mut answer = allows(call, purpose, &[0]);
+        answer["body"]["detail"] = detail.into();
+        answer["answer"]["basis"][0]["record"] = handle.into();
+        answer
+    }
+
+    /// John agreed to everything for all calls, in `ses_a`. In `ses_b` he says something, and `ses_c`
+    /// begins after that.
+    fn after_a_yes_for_all(more: Vec<(u64, Value)>, is_shown: bool) -> Vec<(u64, Value)> {
+        let all = json!({"scope": "all", "days": 100});
+        let mut steps = vec![(0, json!({"all": "since the first request"})), (0, has())];
+        steps.extend(his("ses_a", true).into_iter().map(|step| (1, step)));
+        steps.push(says(10, "ses_a", "record", "rec_all", &all));
+        steps.push(says(20, "ses_a", "transcribe", "rec_text", &all));
+        steps.extend(his("ses_b", is_shown).into_iter().map(|step| (100, step)));
+        steps.push((150, json!({"copy": "first"})));
+        steps.extend(more);
+        steps.extend(his("ses_c", true).into_iter().map(|step| (400, step)));
+        steps
+    }
+
+    /// Each time the server says yes to one question at the end.
+    fn is_found(name: &str, steps: &[(u64, Value)], second: u64, question: Value) -> bool {
+        let steps: Vec<_> = steps.iter().cloned().chain([(second, question)]).collect();
+        judged_by(name, rules_with_a_source, &steps) == Some("no-was-lost")
+    }
+
+    #[test]
+    fn a_yes_for_less_holds_wherever_a_no_in_its_place_would() {
+        let summary = |scope: &str| json!({"scope": scope, "days": 100, "detail": "summary"});
+        let day = |scope: &str| json!({"scope": scope, "days": 1});
+        // Whether somebody finds it in each of the three calls, for all of it and for a summary.
+        for (name, less, second, expected) in [
+            ("none", None, 500, [[false, false], [false, false], [false, false]]),
+            ("this", Some(summary("this")), 500, [[false, false], [true, false], [false, false]]),
+            ("all", Some(summary("all")), 500, [[false, false], [true, false], [true, false]]),
+            ("day-not-over", Some(day("all")), 500, [[false; 2], [false; 2], [false; 2]]),
+            ("day-this", Some(day("this")), 2 * DAY, [[false; 2], [true, true], [false; 2]]),
+            ("day-all", Some(day("all")), 2 * DAY, [[false; 2], [true, true], [true, true]]),
+        ] {
+            // Nobody has to prove the name for it.
+            for is_shown in [true, false] {
+                let less = less.iter().map(|less| says(200, "ses_b", "record", "rec_less", less));
+                let steps = after_a_yes_for_all(less.collect(), is_shown);
+                for (call, expected) in ["ses_a", "ses_b", "ses_c"].into_iter().zip(expected) {
+                    if call == "ses_b" && !is_shown {
+                        // There his yes for all calls is none anyway.
+                        continue;
+                    }
+                    for (detail, expected) in ["full", "summary"].into_iter().zip(expected) {
+                        let question = rests(call, "record", "rec_all", detail);
+                        let found = is_found("less", &steps, second, question);
+                        assert_eq!(found, expected, "{name} {is_shown} {call} {detail}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// It has to be surely later: a switchboard of another call can be wrong by ten seconds, and so can
+    /// this one.
+    #[test]
+    fn only_a_later_yes_for_more_brings_more_back() {
+        let summary = json!({"scope": "all", "days": 100, "detail": "summary"});
+        let all = json!({"scope": "all", "days": 100});
+        for (call, second, expected) in
+            [("ses_b", 201, false), ("ses_a", 215, true), ("ses_a", 225, false)]
+        {
+            let more = vec![
+                says(200, "ses_b", "record", "rec_less", &summary),
+                says(second, call, "record", "rec_more", &all),
+            ];
+            let steps = after_a_yes_for_all(more, true);
+            for (handle, expected) in [("rec_more", expected), ("rec_all", true)] {
+                let question = rests("ses_c", "record", handle, "full");
+                let found = is_found("more", &steps, 500, question);
+                assert_eq!(found, expected, "{call} {second} {handle}");
+            }
+        }
+    }
+
+    /// What another line said for itself is as it was, and so is what was said to somebody else.
+    #[test]
+    fn a_yes_for_less_says_nothing_of_another_line_or_recipient() {
+        let summary = json!({"scope": "all", "days": 100, "detail": "summary"});
+        let for_all = json!({"scope": "all", "days": 100, "recipient": "acme"});
+        let mut steps = vec![(0, has())];
+        steps.push((1, begins("ses_b", &[Some("per_john"), Some("per_john")])));
+        let mut own = agrees("ses_b", 1, "record", &json!({"at": after(10)}));
+        own["answer"]["records"][0]["handle"] = "rec_own".into();
+        steps.push((10, own));
+        steps.push(says(200, "ses_b", "record", "rec_less", &summary));
+        steps
+            .push((300, asks("POST", "/v1/sessions/ses_b/parties/0/left", &json!({}), &json!({}))));
+        let mut question = rests("ses_b", "record", "rec_own", "full");
+        question["answer"]["basis"][0]["party"] = 1.into();
+        assert!(!is_found("other-line", &steps, 400, question));
+
+        for (recipient, expected) in
+            [(json!("acme"), true), (json!("other"), false), (Value::Null, true)]
+        {
+            let mut less = summary.clone();
+            less["recipient"] = recipient.clone();
+            let more = vec![
+                says(160, "ses_a", "record", "rec_acme", &for_all),
+                says(200, "ses_b", "record", "rec_less", &less),
+            ];
+            let mut question = rests("ses_c", "record", "rec_acme", "full");
+            question["body"]["recipient"] = "acme".into();
+            let steps = after_a_yes_for_all(more, true);
+            assert_eq!(is_found("recipient", &steps, 500, question), expected, "{recipient}");
+        }
+    }
+
+    /// Nobody knows any more how much it was, so the line is asked again. The other calls go on.
+    #[test]
+    fn a_yes_for_less_that_a_restore_took_away_leaves_its_line_none() {
+        let summary = json!({"scope": "this", "days": 100, "detail": "summary"});
+        let lost = vec![
+            says(200, "ses_b", "record", "rec_less", &summary),
+            (210, json!({"restore": "first"})),
+            (210, json!({"start": ""})),
+        ];
+        let mut again = lost.clone();
+        again.push(says(260, "ses_b", "record", "rec_more", &json!({"days": 100})));
+        for (name, steps, call, handle, expected) in [
+            ("lost", &lost, "ses_b", "rec_all", true),
+            ("lost-elsewhere", &lost, "ses_c", "rec_all", false),
+            ("again", &again, "ses_b", "rec_more", false),
+        ] {
+            let steps = after_a_yes_for_all(steps.clone(), true);
+            for detail in ["full", "summary"] {
+                let question = rests(call, "record", handle, detail);
+                assert_eq!(is_found("lost", &steps, 500, question), expected, "{name} {detail}");
+            }
+        }
+        // One for all calls ends what it reached in each of them.
+        let mut steps = lost.clone();
+        steps[0] = says(200, "ses_b", "record", "rec_less", &{
+            let mut all = summary.clone();
+            all["scope"] = "all".into();
+            all
+        });
+        for (call, expected) in [("ses_a", false), ("ses_c", true)] {
+            let question = rests(call, "record", "rec_all", "summary");
+            let steps = after_a_yes_for_all(steps.clone(), true);
+            assert_eq!(is_found("lost-all", &steps, 500, question), expected, "{call}");
+        }
+        // It ended nothing, so nothing is missing.
+        let more = json!({"scope": "this", "days": 200});
+        let mut steps = lost;
+        steps[0] = says(200, "ses_b", "record", "rec_less", &more);
+        let question = rests("ses_b", "record", "rec_all", "full");
+        assert!(!is_found("lost-more", &after_a_yes_for_all(steps, true), 500, question));
+    }
+
+    /// Where one party is enough, a no of the other one ends as far as their last yes goes, and also when
+    /// that is over.
+    #[test]
+    fn a_no_ends_only_as_far_as_the_last_yes_goes() {
+        let rules = || {
+            let mut record = PurposeRule::new(About::Participant);
+            record.parties = Parties::One;
+            let rules = [("record".parse().expect("a purpose"), record)].into();
+            (Rules::new(1, rules).expect("rules"), false)
+        };
+        let all = json!({"scope": "all", "days": 100});
+        let summary = json!({"scope": "this", "days": 100, "detail": "summary"});
+        let day = json!({"scope": "this", "days": 1});
+        for (name, more, second, expected) in [
+            ("none", vec![], 500, [true, true]),
+            ("whole", vec![&all], 500, [false, false]),
+            ("summary", vec![&summary], 500, [true, false]),
+            ("whole, then summary", vec![&all, &summary], 500, [true, false]),
+            ("whole, then a day", vec![&all, &day], 2 * DAY, [false, false]),
+        ] {
+            let mut steps = vec![(0, has()), (1, begins("ses_a", &[Some("per_john")]))];
+            steps.push((1, his("ses_a", true).remove(1)));
+            steps.push((10, takes_back(&json!({"done": true, "second_copy": true}))));
+            steps.push((100, begins("ses_b", &[Some("per_john"), None])));
+            steps.push((100, his("ses_b", true).remove(1)));
+            steps.push((110, agrees("ses_b", 1, "record", &json!({"at": after(110)}))));
+            for (at, more) in more.into_iter().enumerate() {
+                let second = 200 + 60 * u64::try_from(at).expect("a number");
+                steps.push(says(second, "ses_b", "record", &format!("rec_{at}"), more));
+            }
+            for (detail, expected) in ["full", "summary"].into_iter().zip(expected) {
+                let mut question = allows("ses_b", "record", &[1]);
+                question["body"]["detail"] = detail.into();
+                let steps: Vec<_> = steps.iter().cloned().chain([(second, question)]).collect();
+                let found = judged_by("no-ends", rules, &steps) == Some("no-was-lost");
+                assert_eq!(found, expected, "{name} {detail}");
+            }
+        }
+    }
+
+    /// The name of staff without a login reaches no other call, as with a no.
+    #[test]
+    fn a_yes_for_less_of_staff_without_a_login_stays_in_its_call() {
+        let all = json!({"scope": "all", "days": 100});
+        let summary = json!({"scope": "all", "days": 100, "detail": "summary"});
+        for has_login in [true, false] {
+            let clerk = |call: &str, has_login: bool| {
+                let mut begins = begins(call, &[Some("clerk")]);
+                begins["body"]["parties"][0]["staff_login"] = has_login.into();
+                begins
+            };
+            let body = json!({"contacts": [], "staff": true});
+            let steps = vec![
+                (0, asks("PUT", "/v1/people/clerk", &body, &json!({"second_copy": true}))),
+                (1, clerk("ses_a", true)),
+                says(10, "ses_a", "record", "rec_all", &all),
+                (100, clerk("ses_b", has_login)),
+                says(200, "ses_b", "record", "rec_less", &summary),
+                (400, clerk("ses_c", true)),
+            ];
+            let question = rests("ses_c", "record", "rec_all", "full");
+            assert_eq!(is_found("clerk", &steps, 500, question), has_login, "{has_login}");
+        }
+    }
+
+    /// It stays with the line in its call, whoever gets that, and limits nobody anywhere else.
+    #[test]
+    fn a_yes_for_less_of_somebody_else_stays_with_the_line() {
+        let all = json!({"scope": "all", "days": 100});
+        let summary = json!({"scope": "all", "days": 100, "detail": "summary"});
+        let line = json!({"session": "ses_b", "party": 0, "about": "ses_b"});
+        let found = json!({"by": "x", "reason": "x", "outcome": "other-person"});
+        let shown = |call: &str| his(call, true).remove(1);
+        let mut anna = has();
+        anna["path"] = "/v1/people/per_anna".into();
+        anna["body"]["contacts"] = json!([]);
+        let steps = vec![
+            (0, json!({"all": "since the first request"})),
+            (0, has()),
+            (0, anna),
+            (1, begins("ses_a", &[Some("per_john")])),
+            (1, shown("ses_a")),
+            says(10, "ses_a", "record", "rec_all", &all),
+            (100, begins("ses_b", &[Some("per_anna")])),
+            says(200, "ses_b", "record", "rec_less", &summary),
+            (250, asks("POST", "/v1/disputes", &line, &json!({"dispute": "dis_a"}))),
+            (260, asks("POST", "/v1/disputes/dis_a/close", &found, &json!({}))),
+            (
+                270,
+                asks(
+                    "POST",
+                    "/v1/sessions/ses_b/parties/0",
+                    &json!({"taken_for": "per_john"}),
+                    &json!({}),
+                ),
+            ),
+            (280, shown("ses_b")),
+            (400, begins("ses_c", &[Some("per_john")])),
+            (400, shown("ses_c")),
+        ];
+        let mut again = steps.clone();
+        again.push(says(420, "ses_b", "record", "rec_more", &json!({"days": 100})));
+        for (steps, call, handle, detail, expected) in [
+            (&steps, "ses_b", "rec_all", "full", true),
+            (&steps, "ses_b", "rec_all", "summary", false),
+            (&steps, "ses_b", "rec_less", "summary", true),
+            (&steps, "ses_c", "rec_all", "full", false),
+            (&again, "ses_b", "rec_more", "full", false),
+        ] {
+            let question = rests(call, "record", handle, detail);
+            let found = is_found("somebody-else", steps, 500, question);
+            assert_eq!(found, expected, "{call} {handle} {detail}");
+        }
+    }
+
+    /// Whoever gets the name later may have a yes for more, which a no would have ended.
+    #[test]
+    fn a_yes_for_less_of_a_line_without_a_name_that_is_lost_leaves_it_none() {
+        for (more, expected) in
+            [(json!({"days": 100, "detail": "summary"}), true), (json!({}), false)]
+        {
+            let mut steps = after_a_yes_for_all(vec![], true);
+            steps.extend([
+                (410, begins("ses_d", &[None])),
+                (411, json!({"copy": "second"})),
+                says(420, "ses_d", "record", "rec_less", &more),
+                (430, json!({"restore": "second"})),
+                (430, json!({"start": ""})),
+                (
+                    440,
+                    asks(
+                        "POST",
+                        "/v1/sessions/ses_d/parties/0",
+                        &json!({"taken_for": "per_john"}),
+                        &json!({}),
+                    ),
+                ),
+                (441, his("ses_d", true).remove(1)),
+            ]);
+            let question = rests("ses_d", "record", "rec_all", "summary");
+            assert_eq!(is_found("nameless", &steps, 500, question), expected, "{more}");
+        }
+    }
+
+    /// A name that is refused with `ask-again` goes onto no line. Who says no there for all calls says
+    /// it for that call, also if nothing before says that a release took the person off file. It is
+    /// the person who says it if the server takes the name later, or says that it was the person.
+    #[test]
+    fn a_no_of_a_line_whose_name_was_refused_is_for_its_call() {
+        let named = |is_refused: bool| {
+            let john = json!({"taken_for": "per_john"});
+            let mut named =
+                asks("POST", "/v1/sessions/ses_a/parties/0", &john, &json!({"party": 0}));
+            named["is_refused"] = is_refused.into();
+            named
+        };
+        for (name, is_refused, is_again, reached, expected) in [
+            ("refused", true, false, "conversation", false),
+            ("taken", false, false, "person", true),
+            ("named again", true, true, "conversation", true),
+            ("the answer says it", true, false, "person", true),
+        ] {
+            let mut steps = vec![
+                (0, json!({"all": "since the first request"})),
+                (0, has()),
+                (1, begins("ses_a", &[None])),
+                (2, named(is_refused)),
+                (3, asks("PUT", "/v1/people/per_john", &json!({}), &json!({"ask_again": true}))),
+            ];
+            steps.extend(is_again.then(|| (4, named(false))));
+            steps.extend(his("ses_b", true).into_iter().map(|step| (10, step)));
+            steps.push(says(20, "ses_b", "record", "rec_yes", &json!({})));
+            steps.push((40, takes_back(&json!({"second_copy": true, "reached": reached}))));
+            let question = rests("ses_b", "record", "rec_yes", "full");
+            assert_eq!(is_found("refused-name", &steps, 500, question), expected, "{name}");
+        }
+    }
+
+    /// The answer about a new call says that somebody in it is off file, and not who. With two names
+    /// it can be the other one.
+    #[test]
+    fn a_new_call_with_two_names_says_of_nobody_that_they_are_off_file() {
+        for (names, expected) in
+            [(&[Some("per_john")][..], false), (&[Some("per_john"), Some("per_jane")], true)]
+        {
+            let mut first = begins("ses_a", names);
+            first["answer"]["ask_again"] = true.into();
+            let mut steps =
+                vec![(0, json!({"all": "since the first request"})), (0, has()), (1, first)];
+            steps.extend(his("ses_b", true).into_iter().map(|step| (10, step)));
+            steps.push(says(20, "ses_b", "record", "rec_yes", &json!({})));
+            steps.push((40, takes_back(&json!({"second_copy": true}))));
+            let question = rests("ses_b", "record", "rec_yes", "full");
+            assert_eq!(is_found("two-names", &steps, 500, question), expected, "{names:?}");
+        }
+    }
+
+    /// The line has two yeses to all of it, and a restore takes the later one. That ended nothing, if
+    /// it was not for less than the first one. Without a name nobody can tell.
+    #[test]
+    fn a_later_yes_for_no_less_that_is_lost_leaves_the_first_one_once_the_line_has_a_name() {
+        let john = json!({"taken_for": "per_john"});
+        for (days, has_name, has_more, expected) in [
+            (60, true, false, false),
+            (60, false, false, true),
+            (30, true, false, true),
+            // John said yes to all of it for longer in another call.
+            (60, true, true, true),
+        ] {
+            let named = asks("POST", "/v1/sessions/ses_d/parties/0", &john, &json!({}));
+            let mut steps = vec![
+                (0, json!({"all": "since the first request"})),
+                (0, has()),
+                (1, begins("ses_d", &[None])),
+                says(10, "ses_d", "record", "rec_first", &json!({"days": 59})),
+                (11, json!({"copy": "second"})),
+                says(20, "ses_d", "record", "rec_later", &json!({"days": days})),
+                (30, json!({"restore": "second"})),
+                (30, json!({"start": ""})),
+            ];
+            if has_more {
+                let all = json!({"scope": "all", "days": 100});
+                steps.insert(2, says(2, "ses_a", "record", "rec_all", &all));
+                steps.splice(2..2, his("ses_a", true).into_iter().map(|step| (1, step)));
+            }
+            steps.extend(has_name.then_some((40, named)));
+            let question = rests("ses_d", "record", "rec_first", "full");
+            let found = is_found("nameless-again", &steps, 500, question);
+            assert_eq!(found, expected, "{days} {has_name} {has_more}");
+        }
+    }
+
+    /// The call began one second before the one in which John said a summary for all calls.
+    #[test]
+    fn a_yes_for_less_says_nothing_of_a_call_that_is_a_second_older() {
+        let summary = json!({"scope": "all", "days": 100, "detail": "summary"});
+        for (call, expected) in [("ses_c", false), ("ses_d", true), ("ses_e", true)] {
+            let mut steps = after_a_yes_for_all(Vec::new(), true);
+            steps.retain(|(second, _)| *second < 100);
+            for (second, call) in [(200, "ses_c"), (201, "ses_d"), (202, "ses_e")] {
+                steps.extend(his(call, true).into_iter().map(|step| (second, step)));
+            }
+            steps.push(says(220, "ses_d", "record", "rec_less", &summary));
+            for (purpose, handle) in [("record", "rec_all"), ("transcribe", "rec_text")] {
+                let question = rests(call, purpose, handle, "full");
+                let name = format!("older-{call}-{purpose}");
+                assert_eq!(is_found(&name, &steps, 500, question), expected, "{call} {purpose}");
+            }
+        }
+    }
+
+    /// John said a summary, then all of it, then a summary again, and that one is lost. What he said
+    /// first is no more than that, so it goes on, unless the last one was for this call.
+    #[test]
+    fn a_yes_that_is_for_no_more_than_the_lost_one_goes_on() {
+        let summary = |scope: &str| json!({"scope": scope, "days": 100, "detail": "summary"});
+        for (scope, handle, expected) in
+            [("all", "rec_first", false), ("all", "rec_full", true), ("this", "rec_first", true)]
+        {
+            let steps = after_a_yes_for_all(
+                vec![
+                    says(160, "ses_b", "record", "rec_first", &summary("all")),
+                    says(180, "ses_b", "record", "rec_full", &json!({"scope": "all", "days": 100})),
+                    (190, json!({"copy": "second"})),
+                    says(220, "ses_b", "record", "rec_last", &summary(scope)),
+                    (230, json!({"restore": "second"})),
+                    (230, json!({"start": ""})),
+                ],
+                true,
+            );
+            let question = rests("ses_b", "record", handle, "summary");
+            assert_eq!(is_found("no-more", &steps, 500, question), expected, "{scope} {handle}");
+        }
+    }
+
+    /// The transcript is for no more than the last yes to the recording, whether that counts or not.
+    #[test]
+    fn a_yes_for_less_to_a_source_holds_for_what_is_made_from_it() {
+        for (less, second, expected) in [
+            (json!({"scope": "all", "days": 100}), 500, [false, false]),
+            (json!({"scope": "all", "days": 100, "detail": "summary"}), 500, [true, false]),
+            (json!({"scope": "all", "days": 1}), 2 * DAY, [true, true]),
+        ] {
+            for is_shown in [true, false] {
+                let more = vec![says(200, "ses_b", "record", "rec_less", &less)];
+                let steps = after_a_yes_for_all(more, is_shown);
+                for (detail, expected) in ["full", "summary"].into_iter().zip(expected) {
+                    let question = rests("ses_c", "transcribe", "rec_text", detail);
+                    let found = is_found("source", &steps, second, question);
+                    assert_eq!(found, expected, "{less} {is_shown} {detail}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_interval_ends_with_a_yes_for_less() {
+        let summary = json!({"scope": "this", "days": 100, "detail": "summary"});
+        let less = says(200, "ses_b", "record", "rec_less", &summary);
+        let lost = [(210, json!({"restore": "first"})), (210, json!({"start": ""}))];
+        let more = says(300, "ses_b", "record", "rec_more", &json!({"days": 100}));
+        let kept = vec![less.clone(), more.clone()];
+        let gone: Vec<_> = [less].into_iter().chain(lost).chain([more]).collect();
+        for (name, steps, from, until, expected) in [
+            ("before", &kept, 100, Some(200), [false, false]),
+            ("beside", &kept, 100, Some(250), [true, false]),
+            ("after", &kept, 300, None, [false, false]),
+            ("before the lost one", &gone, 100, Some(200), [false, false]),
+            ("beside the lost one", &gone, 100, Some(250), [true, true]),
+            ("after the lost one", &gone, 300, None, [false, false]),
+        ] {
+            let steps = after_a_yes_for_all(steps.clone(), true);
+            for (detail, expected) in ["full", "summary"].into_iter().zip(expected) {
+                let body = json!({"purpose": "record", "detail": detail});
+                let one = json!({"from": after(from), "until": until.map(after)});
+                let answer = json!({"now": after(500), "intervals": [one]});
+                let question = asks("POST", "/v1/sessions/ses_b/agreed", &body, &answer);
+                let found = is_found("interval", &steps, 500, question);
+                assert_eq!(found, expected, "{name} {detail}");
+            }
+        }
+    }
+
+    /// The clock of the switchboard is nine seconds ahead. John says a summary, and a second later all
+    /// of it. That one piece between them is let pass, and no other one.
+    #[test]
+    fn only_the_piece_between_two_clocks_is_known() {
+        let at = |second: u64, handle: &str, detail: &str| {
+            let more = json!({"scope": "this", "days": 100, "detail": detail});
+            (second, says(second + 9, "ses_b", "record", handle, &more).1)
+        };
+        let steps = vec![at(200, "rec_less", "summary"), at(201, "rec_more", "full")];
+        let steps = after_a_yes_for_all(steps, true);
+        for (pieces, expected) in [
+            (&[(109, Some(200)), (210, None)][..], false),
+            (&[(109, Some(200)), (201, Some(209)), (210, None)], false),
+            (&[(109, Some(200)), (205, Some(209)), (210, None)], true),
+            (&[(109, Some(200)), (201, None)], true),
+            (&[(109, Some(209)), (210, None)], true),
+        ] {
+            let piece = |(from, until): &(u64, Option<u64>)| json!({"from": after(*from), "until": until.map(after)});
+            let intervals: Vec<_> = pieces.iter().map(piece).collect();
+            let answer = json!({"now": after(500), "intervals": intervals});
+            let body = json!({"purpose": "record"});
+            let question = asks("POST", "/v1/sessions/ses_b/agreed", &body, &answer);
+            assert_eq!(is_found("clocks", &steps, 500, question), expected, "{pieces:?}");
+        }
+    }
+
+    /// The yes to the recording is over, or is for a summary only. That to what is made from it is not,
+    /// and what was agreed to since is something else.
+    #[test]
+    fn a_yes_that_is_for_more_than_its_source_is_found() {
+        for (name, source, code) in [
+            ("both", json!({"at": after(10), "days": 100}), None),
+            ("over", json!({"at": after(10), "days": 1}), Some("no-was-lost")),
+            (
+                "short",
+                json!({"at": after(10), "days": 100, "detail": "summary"}),
+                Some("no-was-lost"),
+            ),
+        ] {
+            let steps = [
+                (0, begins("ses_a", &[None])),
+                (10, agrees("ses_a", 0, "record", &source)),
+                (20, agrees("ses_a", 0, "transcribe", &json!({}))),
+                (2 * DAY, agrees("ses_a", 0, "train", &json!({}))),
+                (2 * DAY + 10, allows("ses_a", "transcribe", &[0])),
+            ];
+            assert_eq!(judged_by(name, rules_with_a_source, &steps), code, "{name}");
         }
     }
 }
