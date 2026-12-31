@@ -228,6 +228,10 @@ that. What the end of the hold changes: the data of the call go when they are to
 **Look at the [open disputes](@/docs/disputes.md) too.** If a person went off file, a dispute about them that you closed with `other-person` after the
 backup can be open again. Close it again.
 
+**A dispute can also be left without a name.** If somebody with an open dispute goes off file, the dispute stays, and nobody is named in it. It keeps
+the recordings that it can be about. If it was about all calls, that is each deleted call that this server no longer has. So look at it, and close
+it with `same-person`: `other-person` needs a name.
+
 ## What you should know
 
 - **A code stays for each of these people,** also if they asked for their erasure. It is there so that a no is not forgotten when the same id comes

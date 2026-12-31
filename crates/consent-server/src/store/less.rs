@@ -114,10 +114,11 @@ impl Store {
     /// little already.
     pub(crate) fn takes_away(&self, act: &Act) -> Result<bool, Error> {
         let mut more = for_more(&self.db, act)?;
-        let mut is_void = self.db.prepare_cached("SELECT void FROM record WHERE seq = ?1")?;
+        let sql = "SELECT void OR ends_for IS 0 FROM record WHERE seq = ?1";
+        let mut is_over = self.db.prepare_cached(sql)?;
         let mut left = Vec::with_capacity(more.len());
         for seq in more.drain(..) {
-            if !is_void.query_row([seq], |row| row.get::<_, bool>(0))? {
+            if !is_over.query_row([seq], |row| row.get::<_, bool>(0))? {
                 left.push(seq);
             }
         }

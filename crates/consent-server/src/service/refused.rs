@@ -16,6 +16,7 @@ use crate::store::{Session, Store};
 const REFUSED_YES: &str = "refused-yes";
 
 /// A yes that is not filed and says for how much or for how long it is.
+#[derive(Clone, Copy)]
 pub(super) struct RefusedYes<'a> {
     pub(super) session: &'a Session,
     pub(super) line: usize,
@@ -69,6 +70,26 @@ impl RefusedYes<'_> {
             why: LessWord::Refused,
             heard: Some(self.heard.clone()),
         };
+        let is_program = |line| -> Result<bool, Refusal> {
+            let kind = party(self.session, line)?.kind;
+            Ok(!matches!(kind, KindWord::Human | KindWord::Unknown))
+        };
+        // A program can never agree again, so a no on its line stays. If nobody agreed to more, the report
+        // can only mean somebody whose name is not known yet.
+        if is_program(self.line)?
+            && !self.somebody_said_more(store, |about| less(about, self.session.began))?
+        {
+            let (mut acts, mut handles) = nothing()?;
+            for (line, party) in self.session.parties.iter().enumerate() {
+                if party.person.is_none() && !is_program(line)? {
+                    let (more, names) =
+                        RefusedYes { line, all: false, ..*self }.acts(store, now)?;
+                    acts.extend(more);
+                    handles.extend(names);
+                }
+            }
+            return Ok((acts, handles));
+        }
         // Another copy can have a yes for more that this one lacks.
         let can_lack =
             store.closed.is_some() || store.was_restored_since(filed.saturating_sub(most))?;
@@ -89,14 +110,10 @@ impl RefusedYes<'_> {
                 is_needed |= store.takes_away(&less(about.clone(), began))?;
             }
             if let (Some(about), None) = (&of_line, person) {
-                let kind = party(self.session, self.line)?.kind;
-                is_needed |= if matches!(kind, KindWord::Human | KindWord::Unknown) {
-                    // Whoever gets the name of this line later can have agreed to more.
-                    !store.says_less(&less(about.clone(), began))?
-                } else {
-                    // A program can never agree again. The report can mean another line of the call.
-                    self.somebody_said_more(store, |about| less(about, began))?
-                };
+                // Whoever gets the name of this line later can have agreed to more. On the line of a
+                // program it can mean each other line, and somebody did there.
+                is_needed |=
+                    is_program(self.line)? || !store.says_less(&less(about.clone(), began))?;
             }
             // The line comes last, as for each other no.
             for about in of_person.into_iter().chain(of_line) {

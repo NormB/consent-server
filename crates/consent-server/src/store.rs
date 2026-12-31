@@ -308,7 +308,7 @@ const FORMAT_5: &str = "
     -- What the recorder of a call has to hear, or staff if nobody knows who recorded it: that the
     -- recording has to go (deleted), or that somebody in it was erased and on which lines. It stays when
     -- the call is gone, and can be about one that this copy never had. The number is that of its
-    -- last change, as in session. The bits of held: 1 a hold, 2 two stories. can_be_lost is since when
+    -- last change, as in session. The bits of held: 1 a hold, 2 two stories, 4 a dispute. can_be_lost is since when
     -- a hold of a deleted call can be lost.
     CREATE TABLE recording (
         session TEXT PRIMARY KEY, recorder TEXT, number INTEGER NOT NULL, day INTEGER NOT NULL,
@@ -327,6 +327,10 @@ const FORMAT_5: &str = "
     ALTER TABLE session ADD COLUMN is_named INTEGER NOT NULL DEFAULT 0;
     UPDATE session SET is_named = 1;
     CREATE UNIQUE INDEX session_key ON session (key) WHERE key IS NOT NULL;
+    -- A yes of which nobody can say who gave it is no yes, and still says for how much. Before this
+    -- step it was marked as one of somebody else.
+    UPDATE record SET void = 0, ends_for = 0
+        WHERE void AND session IS NULL AND origin IS NULL;
 ";
 
 /// The steps from the tables of 0.1 to those of this version. The first one leads to format 2.
@@ -2083,11 +2087,12 @@ impl Store {
         restored: Option<u64>,
     ) -> Result<usize, Refusal> {
         let Lacking { merge, again, .. } = lacking;
-        let merge::Merge { mut acts, torn, calls, marks, .. } = merge;
+        let merge::Merge { mut acts, torn, calls, marks, mut erased, .. } = merge;
         acts.extend(restored.map(|time| Act::Restored { time }.into()));
         for code in &torn {
             let objects = marks.get(code).is_some_and(|mark| mark.objection);
-            acts.push(self.erase_torn(code, objects)?.into());
+            let elsewhere = erased.remove(code).unwrap_or_default();
+            acts.push(self.erase_torn(code, objects, elsewhere)?.into());
         }
         // A call whose data is not here has nothing to look at, and nobody could end its hold.
         let is_gone = |one: &ToFile| match &one.act {

@@ -18,7 +18,9 @@ use crate::Error;
 use crate::clock::to_text;
 use crate::crypto::{StoreKeys, base64url, random_name, unseal};
 use crate::error::Refusal;
-use crate::model::{About, Act, AnswerWord, Found, Hearings, HoldWord, Mark, NO_MS, word};
+use crate::model::{
+    About, Act, AnswerWord, Found, Hearings, HoldWord, Mark, NO_MS, TheirCall, word,
+};
 use crate::place::Place;
 use crate::stop_log::Line;
 
@@ -101,6 +103,9 @@ pub(super) struct Merge {
     pub(super) marks: BTreeMap<String, Mark>,
     /// The holds and open disputes that are not taken over, as their call was deleted.
     pub(super) left_out: Vec<Value>,
+    /// The calls of each of these whom the stop log erased, by their code. This copy can lack the call,
+    /// or the name on its line.
+    pub(super) erased: HashMap<String, Vec<TheirCall>>,
 }
 
 type Spot = (String, usize);
@@ -332,6 +337,7 @@ impl Store {
         merge.left_out = left_out(here, &there);
         let mut there = there;
         let nameless = self.without_name(here, &mut there, &merge.torn);
+        merge.erased = calls_of_erased(&there, &merge.torn);
         merge.acts = self.to_do(here, there, numbers, (&merge.torn, &nameless));
         merge.acts.extend(stopped.into_iter().map(ToFile::from));
         Ok(merge)
@@ -852,7 +858,12 @@ impl Store {
 
     /// The erasure that takes somebody off file of whom there are two stories. It blanks each act about
     /// them that is here.
-    pub(super) fn erase_torn(&self, code: &str, objects: bool) -> Result<Act, Error> {
+    pub(super) fn erase_torn(
+        &self,
+        code: &str,
+        objects: bool,
+        elsewhere: Vec<TheirCall>,
+    ) -> Result<Act, Error> {
         let (mut blanks, mut lines) = (Vec::new(), Vec::new());
         self.see_acts(|number, act| {
             if act.person().is_some_and(|person| person_code(&self.keys, person) == code) {
@@ -866,7 +877,8 @@ impl Store {
         let person = code.to_owned();
         let is_theirs = |id: &String| person_code(&self.keys, id) == code;
         let id = self.persons()?.into_iter().find(is_theirs);
-        let calls = id.map_or_else(|| Ok(Vec::new()), |id| self.calls_of(&id))?;
+        let mut calls = id.map_or_else(|| Ok(Vec::new()), |id| self.calls_of(&id))?;
+        calls.extend(elsewhere);
         let noes = Vec::new();
         Ok(Act::Erase { person, keep: true, blanks, lines, noes, calls, objects })
     }
@@ -888,6 +900,24 @@ fn deleted(here: &[(u64, Act)]) -> HashSet<&str> {
         _ => None,
     });
     calls.collect()
+}
+
+/// The calls that each erasure of the stop log names, if it is that of somebody who goes off file.
+fn calls_of_erased(there: &[Named], torn: &BTreeSet<String>) -> HashMap<String, Vec<TheirCall>> {
+    let mut erased: HashMap<String, Vec<TheirCall>> = HashMap::new();
+    for one in there {
+        let Act::Erase { person, lines, calls, .. } = &one.act else { continue };
+        if !torn.contains(person) {
+            continue;
+        }
+        let of_lines = lines.iter().map(|(session, party)| TheirCall {
+            session: session.clone(),
+            lines: vec![*party],
+            recorder: None,
+        });
+        erased.entry(person.clone()).or_default().extend(calls.iter().cloned().chain(of_lines));
+    }
+    erased
 }
 
 /// An act that lists the numbers of others has other ones here. Everything else is filed as it is.

@@ -2770,6 +2770,51 @@ fn with_john(name: &str) -> (Server, String) {
     (server, hers)
 }
 
+/// The stop log has his erasure from a call on whose line the copy does not know his name, and the closed
+/// server heard that he is on another one.
+#[test]
+fn the_recorder_hears_of_an_erasure_also_if_somebody_goes_off_file() {
+    let (mut server, hers) = with_john("off-file-erased");
+    let late = server.call(None, JOHNS_NUMBER);
+    let older = copy(&mut server);
+    let name = |server: &Server, call: &str| {
+        let line = format!("/v1/sessions/{call}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+    };
+    name(&server, &late);
+    erase_john(&server);
+    let good = close_beside(&mut server, &older);
+    name(&server, &hers);
+    release_with(&server, &good);
+    let path = format!("/v1/sessions/{late}/agreed");
+    let told = server.post("recorder", &path, &json!({"purpose": "record"})).expect("told");
+    assert_eq!(told["erased"], json!([0]), "{told}");
+}
+
+/// A dispute keeps the data of a call after its deletion. The copy is from before the deletion, and the
+/// closed server heard something about the call.
+#[test]
+fn a_release_removes_no_data_that_a_dispute_keeps() {
+    let mut server = server("disputed-data");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &json!({"record": true})).expect("filed");
+    server.post("switchboard", &format!("/v1/sessions/{call}/end"), &json!({})).expect("over");
+    let whose = json!({"session": call, "party": 0});
+    let dispute = server.post("website", "/v1/disputes", &whose).expect("opened");
+    let older = copy(&mut server);
+    let body = json!({"by": "Ann", "reason": "asked"});
+    let done = server.post("staff", &format!("/v1/sessions/{call}/delete"), &body).expect("done");
+    assert_eq!(done["own_data"], json!({"state": "held", "why": "dispute"}));
+    let good = close_beside(&mut server, &older);
+    withdraw(&server, &call, 0);
+    release_with(&server, &good);
+    let left = format!("SELECT count(*) FROM party WHERE session = '{call}'");
+    assert!(number(&server, &left) > 0, "the lines are still there");
+    let holds = server.get("staff", "/v1/holds");
+    let mut holds = holds["holds"].as_array().expect("a list").iter();
+    assert!(holds.any(|one| one["dispute"] == dispute["dispute"]), "and so is the dispute");
+}
+
 /// The database has the erasure of John, and lacks the call that he disputes in the stop log. The
 /// recording of it is kept until staff have closed the dispute.
 #[test]

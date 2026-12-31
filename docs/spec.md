@@ -408,6 +408,10 @@ decision that got a no before.
 | SRV-405 | A hold, a dispute or two stories MUST keep the recording also on a server that lacks the call. | `what_keeps_a_file_keeps_it_when_the_copy_lacks_the_call` |
 | SRV-406 | A `detail` or `days` that is there twice MUST count as the one for less. | `a_term_that_is_there_twice_is_the_one_for_less` |
 | SRV-407 | A dispute of a person whom a release takes off file MUST stay open without the name, and keep the recording until staff close it. | `a_dispute_of_somebody_who_goes_off_file_still_keeps_the_recording` |
+| SRV-408 | A yes for all calls whose own call is deleted MUST be no yes any more when staff find somebody else in a dispute about all calls, and MUST go on limiting the other ones (LIB-433). | `a_yes_that_nobody_can_place_is_no_yes_and_still_limits` |
+| SRV-409 | A release MUST NOT remove the data of a call whose deletion waits for a hold or a dispute, whatever the closed server heard about it. | `a_release_removes_no_data_that_a_dispute_keeps` |
+| SRV-410 | A release MUST keep for the recorder each line that an erasure in the stop log names, also if it takes the person off file and the copy does not know the name on that line. | `the_recorder_hears_of_an_erasure_also_if_somebody_goes_off_file` |
+| SRV-411 | A refused yes for less on the line of a program MUST count on that line if somebody in the call agreed to more, and otherwise on each line that has no name and is no program. | `a_refused_yes_for_less_of_a_program_is_one_of_each_line_without_a_name` |
 | SRV-371 | A closed server MUST take it too, for the time after the release and for each other copy. | `a_closed_server_hears_a_yes_for_less_too` |
 | SRV-338 | A call whose data was removed MUST get nobody and no answer by a release. | `nobody_joins_a_call_that_was_removed` |
 | SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |

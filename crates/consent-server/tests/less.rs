@@ -501,12 +501,9 @@ fn a_yes_that_nobody_can_place_is_no_yes_and_still_limits() {
     server.advance(MINUTE);
     let deleted = johns(&server);
     say(&server, &deleted, "train", &json!({"scope": "all", "days": 1}));
-    let own = server.press(&deleted, 0, &json!({"record": true})).expect("filed");
     server.post("switchboard", &format!("/v1/sessions/{deleted}/end"), &json!({})).expect("over");
-    let day = &server.time()[..10];
-    let body = json!({"reference": own["reference"], "call_date": day, "delete": true});
-    let done = server.post("website", "/v1/withdrawals", &body).expect("deleted");
-    assert_eq!(done["own_data"]["state"], "removed");
+    let body = json!({"by": "A. Clerk", "reason": "asked"});
+    server.post("staff", &format!("/v1/sessions/{deleted}/delete"), &body).expect("deleted");
     let same_day = johns(&server);
     assert!(is_yes(&server, &same_day, "train", None, "full"));
     server.advance(2 * DAY);
@@ -1406,6 +1403,31 @@ fn a_yes_for_less_that_is_refused_ends_the_one_for_more() {
             assert!(is_yes(&server, &call, "train", None, "full"), "{name}: a new yes");
         }
     }
+}
+
+/// The report names the line of a program, and nobody has agreed yet. It can mean the one whose name is
+/// not known: that line can agree again, and if it gets the name of somebody who agreed to more, that is over.
+#[test]
+fn a_refused_yes_for_less_of_a_program_is_one_of_each_line_without_a_name() {
+    let server = start("less-refused-nameless");
+    let before = johns(&server);
+    server.advance(MINUTE);
+    say(&server, &before, "record", &json!({"scope": "all"}));
+    server.advance(MINUTE);
+    let report = json!({"party": 1, "detail": "summary"});
+    let [first, second] = [(); 2].map(|()| server.call(None, JOHNS_NUMBER));
+    for call in [&first, &second] {
+        let answer = refused(&server, call, "record", &report);
+        assert_eq!(answer["code"], "not-a-person");
+        assert_eq!(answer["records"].as_array().map(Vec::len), Some(1), "{answer}");
+    }
+    server.advance(MINUTE);
+    say(&server, &first, "record", &json!({}));
+    assert!(is_yes(&server, &first, "record", None, "full"), "a new yes");
+    let line = format!("/v1/sessions/{second}/parties/0");
+    server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+    server.john_confirms(&second, &json!({"party": 0, "link": true}));
+    assert!(!is_yes(&server, &second, "record", None, "full"), "he can have said it");
 }
 
 /// Nobody can tell which of the two was meant.
