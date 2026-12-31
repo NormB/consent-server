@@ -2849,6 +2849,12 @@ fn a_dispute_of_somebody_who_goes_off_file_still_keeps_the_recording() {
         let holds = server.get("staff", "/v1/holds");
         let holds = holds["holds"].as_array().expect("a list");
         assert_eq!(holds.len(), 1, "{holds:?}");
+        // Nor does the stop log bring the name back to an older copy.
+        let named = "SELECT count(*) FROM dispute WHERE person IS NOT NULL";
+        assert_eq!(number(&server, named), 0);
+        server.restart(|files| files.restore(&newer));
+        assert_eq!((is_ready(&server), number(&server, named)), (true, 0));
+        assert_eq!(agreed(&server)["held"], true);
         let id = holds[0]["dispute"].as_str().expect("a dispute");
         server.get("staff", &format!("/v1/disputes/{id}"));
         let close = json!({"by": "Ann", "reason": "looked", "outcome": "same-person"});

@@ -4357,6 +4357,67 @@ mod tests {
         }
     }
 
+    /// Somebody goes off file. Their open dispute is written anew without the name, also about a call that
+    /// is deleted here, and one that staff have closed is not kept.
+    #[test]
+    fn an_open_dispute_is_filed_again_without_the_name() {
+        let place = std::env::temp_dir().join(format!("consent-nameless-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let store = Store::open(&data, &stops, false).expect("a store");
+        let erase = Act::Erase {
+            person: person_code(&store.keys, "per_john"),
+            keep: false,
+            blanks: Vec::new(),
+            lines: Vec::new(),
+            noes: Vec::new(),
+            calls: Vec::new(),
+            objects: false,
+        };
+        let delete = Act::Delete {
+            session: "call".to_owned(),
+            blanks: Vec::new(),
+            gone: true,
+            recorder: None,
+        };
+        let dispute = |id: &str| Act::Dispute {
+            id: id.to_owned(),
+            time: 1000,
+            person: Some("per_john".to_owned()),
+            session: Some("call".to_owned()),
+            party: 0,
+            refused: Vec::new(),
+            lines: Vec::new(),
+            heard: None,
+            through: None,
+        };
+        let closed = Act::DisputeClosed {
+            id: "closed".to_owned(),
+            time: 2000,
+            outcome: Found::SamePerson,
+            calls: Vec::new(),
+            person: None,
+            lines: None,
+        };
+        let named =
+            |act: Act| merge::Named { name: String::new(), filed: None, act, sealed: vec![1] };
+        let there = vec![named(dispute("open")), named(dispute("closed")), named(closed)];
+        let merged = store.merge(&[], &[(1, erase), (2, delete)], there, &HashMap::new());
+        let acts = merged.expect("one story").acts;
+        let left: Vec<_> = acts
+            .iter()
+            .filter_map(|one| match &one.act {
+                Act::Dispute { id, person, .. } => Some((id.as_str(), person, &one.sealed)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(left, [("open", &None, &None)]);
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
     /// An act says where it was filed first, and keeps that wherever it is filed again.
     #[test]
     fn an_act_that_is_filed_again_keeps_its_first_place() {
