@@ -1414,8 +1414,8 @@ fn a_refused_yes_for_less_of_a_program_is_one_of_each_line_without_a_name() {
     server.advance(MINUTE);
     say(&server, &before, "record", &json!({"scope": "all"}));
     server.advance(MINUTE);
-    let report = json!({"party": 1, "detail": "summary"});
     let [first, second] = [(); 2].map(|()| server.call(None, JOHNS_NUMBER));
+    let report = json!({"party": 1, "detail": "summary", "at": server.time()});
     for call in [&first, &second] {
         let answer = refused(&server, call, "record", &report);
         assert_eq!(answer["code"], "not-a-person");
@@ -1424,6 +1424,10 @@ fn a_refused_yes_for_less_of_a_program_is_one_of_each_line_without_a_name() {
     server.advance(MINUTE);
     say(&server, &first, "record", &json!({}));
     assert!(is_yes(&server, &first, "record", None, "full"), "a new yes");
+    // The report comes once more, and that yes was said after it.
+    server.advance(MINUTE);
+    refused(&server, &first, "record", &report);
+    assert!(is_yes(&server, &first, "record", None, "full"), "the same report again");
     let line = format!("/v1/sessions/{second}/parties/0");
     server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
     server.john_confirms(&second, &json!({"party": 0, "link": true}));
@@ -1657,8 +1661,9 @@ fn a_refused_yes_for_less_of_a_line_without_a_name_limits_the_name_of_later() {
 /// in a copy that has the yes for more, if this one lacks it.
 #[test]
 fn a_closed_server_hears_a_yes_for_less_too() {
-    for has_it in [true, false] {
-        let mut server = start(&format!("less-refused-closed-{has_it}"));
+    // The report can name the line of the program and mean John.
+    for (has_it, line) in [(true, 0), (false, 0), (true, 1), (false, 1)] {
+        let mut server = start(&format!("less-refused-closed-{has_it}-{line}"));
         let call = johns(&server);
         server.stop();
         let without = server.files.back_up();
@@ -1674,17 +1679,17 @@ fn a_closed_server_hears_a_yes_for_less_too() {
             files.restore(if has_it { &with } else { &without });
             std::fs::write(&path, "1 - x y\n").expect("written");
         });
-        let answer = refused(&server, &call, "train", &json!({"detail": "summary"}));
-        assert_eq!(answer["code"], "not-ready");
+        let answer = refused(&server, &call, "train", &json!({"party": line, "detail": "summary"}));
+        assert_eq!(answer["code"], if line == 0 { "not-ready" } else { "not-a-person" });
         std::fs::write(&path, &good).expect("written");
         let release = json!({"by": "A. Clerk", "reason": "looked at it"});
         let released = server.open(&release);
-        assert!(released.is_ok(), "{has_it}: {released:?}");
-        assert!(!is_yes(&server, &call, "train", None, "full"));
+        assert!(released.is_ok(), "{has_it} {line}: {released:?}");
+        assert!(!is_yes(&server, &call, "train", None, "full"), "{has_it} {line}");
         // The stop log has it for the other copy.
         server.advance(MINUTE);
         server.restart(|files| files.restore(&with));
         assert!(server.is_ready());
-        assert!(!is_yes(&server, &call, "train", None, "full"), "{has_it}, the other copy");
+        assert!(!is_yes(&server, &call, "train", None, "full"), "{has_it} {line}, the other copy");
     }
 }

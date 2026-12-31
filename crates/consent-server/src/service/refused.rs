@@ -74,25 +74,24 @@ impl RefusedYes<'_> {
             let kind = party(self.session, line)?.kind;
             Ok(!matches!(kind, KindWord::Human | KindWord::Unknown))
         };
+        // Another copy can have a yes for more that this one lacks.
+        let can_lack =
+            store.closed.is_some() || store.was_restored_since(filed.saturating_sub(most))?;
         // A program can never agree again, so a no on its line stays. If nobody agreed to more, the report
-        // can only mean somebody whose name is not known yet.
+        // can only mean somebody whose name is not known yet, or whose yes another copy has.
         if is_program(self.line)?
             && !self.somebody_said_more(store, |about| less(about, self.session.began))?
         {
             let (mut acts, mut handles) = nothing()?;
             for (line, party) in self.session.parties.iter().enumerate() {
-                if party.person.is_none() && !is_program(line)? {
-                    let (more, names) =
-                        RefusedYes { line, all: false, ..*self }.acts(store, now)?;
+                if !is_program(line)? && (party.person.is_none() || can_lack) {
+                    let (more, names) = self.on(line).acts(store, now)?;
                     acts.extend(more);
                     handles.extend(names);
                 }
             }
             return Ok((acts, handles));
         }
-        // Another copy can have a yes for more that this one lacks.
-        let can_lack =
-            store.closed.is_some() || store.was_restored_since(filed.saturating_sub(most))?;
         let mut calls = vec![self.session.id.clone()];
         if let Some(person) = person.filter(|_| self.all) {
             calls.extend(store.calls_since(person, self.session)?);
@@ -138,7 +137,12 @@ impl RefusedYes<'_> {
         Ok((acts, handles))
     }
 
-    /// Whether it would take something away on any line of this call.
+    /// The same, said on another line of this call.
+    const fn on(&self, line: usize) -> Self {
+        Self { line, all: false, ..*self }
+    }
+
+    /// Whether it would take something away on any line of this call on which nothing was said after it.
     fn somebody_said_more(
         &self,
         store: &Store,
@@ -146,7 +150,7 @@ impl RefusedYes<'_> {
     ) -> Result<bool, Refusal> {
         for party in 0..self.session.parties.len() {
             let about = About::Participant { session: self.session.id.clone(), party };
-            if store.takes_away(&less(about))? {
+            if store.takes_away(&less(about))? && !self.on(party).is_overtaken(store)? {
                 return Ok(true);
             }
         }
