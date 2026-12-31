@@ -973,6 +973,8 @@
                         "not-confirmed",
                         "disputed",
                         "stopped",
+                        "started",
+                        "not-stopped",
                         "kept",
                         "not-on-file",
                         "nothing-asked"
@@ -2879,6 +2881,13 @@
                     "test": {
                       "type": "boolean",
                       "description": "The server emulates signed numbers: nothing of it is about real people."
+                    },
+                    "stopped": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      },
+                      "description": "The places in contacts, from 0, of numbers from which STOP came. No message goes there before START comes from the number."
                     }
                   },
                   "additionalProperties": false

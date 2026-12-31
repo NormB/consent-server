@@ -8,6 +8,25 @@ where to read more.
 
 ## [Unreleased]
 
+### Changed
+
+- **`consent-server`: a STOP holds for the number, whoever has it, until START comes from it.**
+  - Effect: `POST /v1/replies` can answer `started` and `not-stopped`. `PUT /v1/people/ID` says in `stopped` which contacts get no messages.
+  - Do: Tell people that START allows messages again. Staff cannot end a STOP.
+  - Limit: It also ends when the last person who had the number is erased.
+  - Docs: [Put a person on file](https://consent-server.com/docs/requests/)
+- **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**
+  - Effect: Also if somebody else has the number on file. It is done for each of them who is put on file again.
+  - Docs: [Two stories](crates/consent-server/README.md#two-stories)
+- **`consent-server`: the first start changes the format of the database, and 0.4 cannot open it.**
+  - Effect: The start prints how many more contacts get no messages, because a STOP holds for the number.
+  - Do: Stop the server and copy the data and the stop log together before the update.
+  - Limit: The way back is both copies. What was taken back since then has to be sent again.
+  - Docs: [Before an update](crates/consent-server/README.md#before-an-update-to-05)
+- **`consent-server`: an error names the wrong member and those that can stand there.**
+  - Effect: `partys` gets the answer that `parties` was expected. A value is never repeated, because it can be about a person.
+  - Docs: [`400 bad-request`](https://consent-server.com/docs/errors/#bad-request)
+
 ### Added
 
 - **Website: a page lists the standards and drafts, each with its status.**

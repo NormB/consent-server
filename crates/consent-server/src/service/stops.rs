@@ -383,8 +383,9 @@ impl Service {
         }
         line_last(&mut acts);
         if delete && (store.closed.is_some() || !session.deleted) {
+            let recorder = store.recorder_of(&session.id)?;
             let session = session.id.clone();
-            acts.push(Act::Delete { session, blanks: Vec::new(), gone: false });
+            acts.push(Act::Delete { session, blanks: Vec::new(), gone: false, recorder });
         }
         let copied = if acts.is_empty() && known.is_empty() {
             store.copy_stops()
@@ -487,6 +488,7 @@ impl Service {
         let mut store = self.store();
         let session = store.session(session)?;
         let person = reached(&store, &session, party)?.map(ToOwned::to_owned);
+        let through = Some((session.id.clone(), party));
         // Without a person whom it reaches, it is about this line in this call.
         let (session, place) = match &new.about {
             Some(about) => {
@@ -520,6 +522,7 @@ impl Service {
             refused: Vec::new(),
             lines: Vec::new(),
             heard: None,
+            through,
         };
         let ((), copied) = store.stop(now, &[act], |_| Ok(()))?;
         done(json!({"dispute": id, "second_copy": copied}))

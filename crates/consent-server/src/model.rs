@@ -9,10 +9,12 @@ use consent::{
     Answer, AnswerId, Attestation, Channel, Contact, ConversationId, Detail, Evidence, PartyKind,
     PersonId, Prompt, Purpose, Recipient, Record, Scope, Subject, Time,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Error;
 use crate::place::Place;
+use crate::store::FORMAT;
 
 /// Of a time at which something begins: in whole seconds it is never too early.
 pub(crate) const fn secs_up(ms: u64) -> u64 {
@@ -691,6 +693,42 @@ pub(crate) struct Mark {
     pub(crate) stopped: bool,
     #[serde(default)]
     pub(crate) purposes: Vec<String>,
+    /// When they said no to a purpose. One that is not in it was refused at a time that nobody knows.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) heard: BTreeMap<String, Hearings>,
+    /// The lines that this name was refused for while they were off file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) lines: Vec<(String, usize)>,
+}
+
+/// Why an act ends each yes for more.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum LessWord {
+    /// A yes for less was filed, and a copy can lack it.
+    #[default]
+    Filed,
+    /// Somebody said a yes for less that could not be filed.
+    Refused,
+}
+
+/// What a recorder says it did with a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum DoneWord {
+    /// The recording is gone, as a deletion asked for.
+    Removed,
+    /// Somebody in it was erased, and the operator did what follows from that.
+    Erased,
+}
+
+/// The number of a format, if this version knows it.
+fn known_format<'de, D: Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(from)?;
+    if version > FORMAT.unsigned_abs() {
+        return Err(D::Error::custom("this file is one of a later version of consent-server"));
+    }
+    Ok(version)
 }
 
 /// An act that ends a yes, or could. It is in the stop log before anybody hears that
@@ -743,6 +781,10 @@ pub(crate) enum Act {
         /// When that was refused. One of 0.3 does not say it: at the time of this act.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         heard: Option<Hearings>,
+        /// The line through which it came, also if it is about all of a person. One of 0.4 does not
+        /// say it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through: Option<(String, usize)>,
     },
     /// A member of staff has looked at a dispute. It is no stop, but without it a restore would
     /// open the dispute again, and that would keep what was deleted since.
@@ -780,6 +822,17 @@ pub(crate) enum Act {
         /// there are any.
         #[serde(default)]
         gone: bool,
+        /// Who recorded it, if the report named a program. One of 0.4 does not say it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recorder: Option<String>,
+    },
+    /// A recorder has done what the entry of the journal at this place asked for. It is filed only
+    /// while that is the last word on this conversation.
+    RecordingRemoved {
+        session: String,
+        time: u64,
+        what: DoneWord,
+        place: Place,
     },
     /// Nothing about this conversation is removed, for this reason.
     Hold {
@@ -832,6 +885,11 @@ pub(crate) enum Act {
         /// Whose it is. One from before 0.4 does not say it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
+    },
+    /// Messages to this contact again: START came from its number. Only that ends a STOP.
+    ContactStarted {
+        id: String,
+        person: String,
     },
     /// Nobody can tell who said what in this call, so each answer about it is no for good. If it is
     /// `held` since a time, nothing of it is removed until staff have looked.
@@ -906,10 +964,21 @@ pub(crate) enum Act {
         detail: DetailWord,
         until: u64,
         since: u64,
+        #[serde(default)]
+        why: LessWord,
+        /// When that yes was said. One of 0.4 does not say it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<Hearings>,
     },
     /// The first act of 0.4. An earlier version cannot read it, so it does not go on with these
     /// files: it would leave out what it does not know.
     Format {
+        version: u32,
+    },
+    /// The same for each later format. 0.4 reads the number in the act above and goes on, so this is
+    /// one that it does not know. From here on a version refuses a number that is not its own.
+    NewFormat {
+        #[serde(deserialize_with = "known_format")]
         version: u32,
     },
     /// The database was a backup, and nobody knows what was taken back after it. So whatever it
@@ -934,6 +1003,7 @@ impl Act {
             | Self::CutDown { about, .. } => about.person(),
             Self::Dispute { person, .. } | Self::ContactStopped { person, .. } => person.as_deref(),
             Self::ContactAdded { person, .. }
+            | Self::ContactStarted { person, .. }
             | Self::NoStaff { person }
             | Self::TakenFor { person, .. } => Some(person),
             Self::Delete { .. }
@@ -947,10 +1017,12 @@ impl Act {
             | Self::StoriesEnded { .. }
             | Self::Mark { .. }
             | Self::FromNumber { .. }
+            | Self::RecordingRemoved { .. }
             | Self::Joined { .. }
             | Self::Left { .. }
             | Self::Child { .. }
             | Self::Format { .. }
+            | Self::NewFormat { .. }
             | Self::Restored { .. }
             | Self::Settled { .. }
             | Self::Replayed { .. } => None,
@@ -969,6 +1041,7 @@ impl Act {
             | Self::HoldEnded { session }
             | Self::InDoubt { session, .. }
             | Self::StoriesEnded { session }
+            | Self::RecordingRemoved { session, .. }
             | Self::Joined { session, .. }
             | Self::Left { session, .. }
             | Self::Child { session, .. }
@@ -979,10 +1052,12 @@ impl Act {
             | Self::ContactAdded { .. }
             | Self::ContactEnded { .. }
             | Self::ContactStopped { .. }
+            | Self::ContactStarted { .. }
             | Self::Mark { .. }
             | Self::FromNumber { .. }
             | Self::NoStaff { .. }
             | Self::Format { .. }
+            | Self::NewFormat { .. }
             | Self::Restored { .. }
             | Self::Settled { .. }
             | Self::Replayed { .. } => None,
@@ -1003,14 +1078,15 @@ impl Act {
         }
     }
 
-    /// Whether the deletion of this conversation takes the act out of the stop log. Two kinds stay,
-    /// because a copy of the database can need them: the end of a hold, and a dispute of a person,
-    /// which also reaches what was agreed to for other calls.
+    /// Whether the deletion of this conversation takes the act out of the stop log. Three kinds
+    /// stay, because a copy of the database can need them: the end of a hold, what a recorder did, and
+    /// a dispute of a person, which also reaches what was agreed to for other calls.
     pub(crate) fn goes_with(&self, session: &str) -> bool {
         let stays = matches!(
             self,
             Self::HoldEnded { .. }
                 | Self::StoriesEnded { .. }
+                | Self::RecordingRemoved { .. }
                 | Self::Dispute { person: Some(_), .. }
         );
         !stays && self.session() == Some(session)
@@ -1027,6 +1103,7 @@ impl Act {
             | Self::Joined { time, .. }
             | Self::Left { time, .. }
             | Self::FromNumber { time, .. }
+            | Self::RecordingRemoved { time, .. }
             | Self::Restored { time } => Some(*time),
             _ => None,
         }

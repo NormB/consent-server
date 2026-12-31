@@ -18,7 +18,7 @@ use crate::Error;
 use crate::clock::to_text;
 use crate::crypto::{StoreKeys, base64url, random_name, unseal};
 use crate::error::Refusal;
-use crate::model::{About, Act, AnswerWord, Found, Mark, NO_MS, word};
+use crate::model::{About, Act, AnswerWord, Found, Hearings, Mark, NO_MS, word};
 use crate::stop_log::Line;
 
 /// An act with its name.
@@ -253,10 +253,34 @@ impl Sides<'_> {
 impl Mark {
     /// Without a time. That is safe only because each call of somebody with two stories is in doubt,
     /// so nothing in it was ever agreed.
-    fn says_no_to(&mut self, purpose: &str) {
-        if !self.purposes.iter().any(|one| one == purpose) {
+    /// If one of these noes has no time, nobody knows when the last one was said.
+    fn says_no_to(&mut self, purpose: &str, heard: Option<&Hearings>) {
+        let is_known = self.purposes.iter().any(|one| one == purpose);
+        if !is_known {
             self.purposes.push(purpose.to_owned());
         }
+        match (self.heard.get_mut(purpose), heard) {
+            (Some(all), Some(heard)) => all.add(&heard.to_log()),
+            (Some(_), None) => _ = self.heard.remove(purpose),
+            (None, Some(heard)) if !is_known => {
+                self.heard.insert(purpose.to_owned(), heard.to_log());
+            }
+            (None, _) => {}
+        }
+    }
+
+    /// Adds what another mark for the same person says.
+    pub(super) fn add(&mut self, other: &Self) {
+        self.dispute |= other.dispute;
+        self.objection |= other.objection;
+        self.stopped |= other.stopped;
+        for purpose in &other.purposes {
+            self.says_no_to(purpose, other.heard.get(purpose));
+        }
+        self.purposes.sort_unstable();
+        self.lines.extend(other.lines.iter().cloned());
+        self.lines.sort_unstable();
+        self.lines.dedup();
     }
 }
 
@@ -375,19 +399,19 @@ impl Store {
             for code in codes {
                 let Some(mark) = marks.get_mut(&code) else { continue };
                 match act {
-                    Act::No { purpose, .. } | Act::CutDown { purpose, .. } => {
-                        mark.says_no_to(purpose);
+                    Act::No { purpose, heard, .. } | Act::CutDown { purpose, heard, .. } => {
+                        mark.says_no_to(purpose, heard.as_ref());
                     }
                     Act::Erase { noes, objects, .. } => {
                         for no in noes {
-                            mark.says_no_to(&no.what.purpose);
+                            mark.says_no_to(&no.what.purpose, None);
                         }
                         mark.objection |= *objects;
                     }
-                    Act::Dispute { id, refused, .. } => {
+                    Act::Dispute { id, refused, heard, .. } => {
                         mark.dispute |= !closed.contains(id);
                         for no in refused {
-                            mark.says_no_to(&no.purpose);
+                            mark.says_no_to(&no.purpose, heard.as_ref());
                         }
                     }
                     Act::FromNumber { no: true, .. } => mark.dispute = true,
@@ -435,7 +459,7 @@ impl Store {
             Ok(())
         };
         see("SELECT DISTINCT person, session, party, purpose FROM record", &|mark, _, purpose| {
-            mark.says_no_to(purpose);
+            mark.says_no_to(purpose, None);
         })?;
         see(
             "SELECT person, session, party, '' FROM dispute WHERE closed IS NULL",
@@ -460,8 +484,16 @@ impl Store {
     ) -> Result<Vec<Act>, Error> {
         let (mut stopped, mut refused) = (BTreeSet::new(), BTreeMap::new());
         let mut done = HashSet::new();
-        for act in sides.here.iter().chain(&sides.there) {
+        let here = sides.here.iter().map(|act| (act, true));
+        for (act, is_here) in here.chain(sides.there.iter().map(|act| (act, false))) {
             match act {
+                // One of the other side is not taken over: nobody knows which came last.
+                Act::ContactStarted { id, .. } if is_here => {
+                    done.remove(id);
+                    if let Some((_, number)) = sides.contacts.get(id) {
+                        stopped.remove(number);
+                    }
+                }
                 Act::ContactStopped { id, .. } => {
                     done.insert(id.clone());
                     stopped.extend(sides.contacts.get(id).map(|(_, number)| number.clone()));
@@ -522,6 +554,7 @@ impl Store {
                     refused: Vec::new(),
                     lines: Vec::new(),
                     heard: None,
+                    through: None,
                 });
             }
         }
@@ -569,6 +602,8 @@ impl Store {
                         .session()
                         .is_some_and(|call| deleted.contains(call) && act.goes_with(call))
                     && match act {
+                        // A STOP of here can be the later one. Whoever sent START can send it again.
+                        Act::ContactStarted { .. } => false,
                         Act::HoldEnded { session } => !held.contains(session),
                         Act::StoriesEnded { session } => !doubted.contains(session),
                         _ => true,
@@ -622,6 +657,7 @@ impl Store {
                 refused: Vec::new(),
                 lines: Vec::new(),
                 heard: None,
+                through: None,
             });
         }
         if mark.objection {
@@ -641,7 +677,7 @@ impl Store {
     }
 
     /// Whether somebody with a mark is not on file. Until then a number that nobody has can be theirs.
-    pub(crate) fn has_waiting(&self) -> Result<bool, Error> {
+    pub(crate) fn has_waiting(&self, beside: Option<&str>) -> Result<bool, Error> {
         let mut statement = self.db.prepare("SELECT person FROM mark")?;
         let marks = statement.query_map([], |row| row.get(0))?;
         let mut marks: HashSet<String> = marks.collect::<Result<_, _>>()?;
@@ -650,7 +686,16 @@ impl Store {
                 marks.remove(&person_code(&self.keys, &person));
             }
         }
+        if let Some(person) = beside {
+            marks.remove(&person_code(&self.keys, person));
+        }
         Ok(!marks.is_empty())
+    }
+
+    /// Whether a STOP came from this number, and no START since. Whoever had it can have it no more.
+    pub(crate) fn is_stopped(&self, search: &str) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM contact WHERE search = ?1 AND stopped)";
+        Ok(self.db.query_row(sql, [search], |row| row.get(0))?)
     }
 
     /// Whether anybody has this number.

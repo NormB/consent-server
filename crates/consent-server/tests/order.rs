@@ -1533,6 +1533,53 @@ fn nobody_goes_on_without_somebody_who_waits() {
     assert!(!server.is_yes(&call, "record") && !server.is_yes(&late, "record"));
 }
 
+/// John and Jane have one number. A release takes John off file, and what comes from the number then
+/// can be his. When he is on file again he has said it.
+#[test]
+fn what_a_shared_number_said_while_somebody_waits_is_theirs_too() {
+    for word in ["NO", "STOP"] {
+        let (mut server, _) = with_john(&format!("shared-number-{word}"));
+        let shared = json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]);
+        server.put(JANE, &shared);
+        let his = server.call(Some(JOHN), JOHNS_NUMBER);
+        let older = copy(&mut server);
+        erase_john(&server);
+        server.put(JOHN, &shared);
+        let good = close_beside(&mut server, &older);
+        withdraw(&server, &his, 0);
+        std::fs::write(log(&server), &good).expect("written");
+        let (_, stories) = release_told(&server);
+        assert_eq!(stories["off_file"], 1, "{stories}");
+        server.advance(MINUTE);
+        server.reply(JOHNS_NUMBER, word);
+        for hold in server.get("staff", "/v1/holds")["holds"].as_array().expect("a list") {
+            if hold["reason"] == "two-stories" {
+                let session = hold["session"].as_str().expect("a name");
+                let body = json!({"by": "x", "reason": "two-stories"});
+                let path = format!("/v1/sessions/{session}/hold/end");
+                server.post("staff", &path, &body).expect("over");
+            }
+        }
+        // Without her the STOP would have nobody. After a NO there is a dispute about her.
+        if word == "STOP" {
+            let path = format!("/v1/people/{JANE}");
+            server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
+        }
+        server.advance(MINUTE);
+        server.put(JOHN, &shared);
+        if word == "STOP" {
+            let sql = "SELECT count(*) FROM contact WHERE NOT stopped";
+            assert_eq!(number(&server, sql), 0);
+            continue;
+        }
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.advance(MINUTE);
+        // It is about all that he said, so a new yes waits until staff have looked.
+        let _ = server.press(&call, 0, &json!({"record": true}));
+        assert!(server.why(&call, "record").contains(&"disputed".to_owned()));
+    }
+}
+
 /// It has a reason of its own, and it is there beside another hold.
 #[test]
 fn the_hold_of_a_release_ends_only_by_its_name() {
@@ -1940,16 +1987,17 @@ fn a_stop_to_a_closed_server_waits_for_whoever_has_the_number_next() {
         release_with(&server, &good);
         let sql = "SELECT count(*) FROM contact WHERE ended IS NULL AND stopped";
         assert_eq!(number(&server, sql), 0);
-        // Whoever sends it now has to know that it holds for nobody.
-        assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "not-on-file");
+        // He had it once, so it holds for the number.
+        assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+        assert_eq!(server.reply("+12025550199", "STOP"), "not-on-file");
         server.put(person, &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
         assert_eq!(number(&server, sql), 1);
         server.restart(|_| ());
-        // It is done, so it is nothing for the next one.
+        // And for the next one too.
         let next = json!([{"kind": "personal-mobile", "value": "+12025550178"}]);
         server.put(person, &next);
         server.put("per_next", &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
-        assert_eq!(number(&server, sql), 0);
+        assert_eq!(number(&server, sql), 1);
     }
 }
 
@@ -2098,11 +2146,14 @@ fn a_dispute_about_a_call_reaches_both_names_that_its_line_had() {
     assert!(!server.is_yes(&call, "record"));
 }
 
-/// The copy is older than a year and the days of a call. It waits as long from the release on.
+/// The copy is older than a year and the days of a call. A NO waits as long from the release on, and a
+/// STOP has no end.
 #[test]
 fn what_a_number_said_to_a_very_old_copy_waits_for_whoever_has_it_next() {
     let rules = format!("{RULES}[keep]\nrecord_days = 10\n");
-    for (word, days, is_kept) in [("STOP", 0, true), ("NO", 0, true), ("STOP", 380, false)] {
+    for (word, days, is_kept) in
+        [("STOP", 0, true), ("NO", 0, true), ("STOP", 380, true), ("NO", 380, false)]
+    {
         let mut server = Server::plain(&format!("number-of-a-very-old-copy-{word}-{days}"), &rules);
         server.john_is_known();
         server.confirm_time();
@@ -2422,6 +2473,88 @@ fn a_stop_stays_with_a_number_after_a_change_and_a_restore() {
     assert_eq!(number(&server, count), 0);
     server.restart(|files| files.restore(&older));
     assert_eq!(number(&server, count), 0);
+}
+
+/// It is the number that wants no messages, and nobody but whoever has it can say otherwise.
+#[test]
+fn a_stop_holds_for_a_number_until_a_start_comes_from_it() {
+    let mut server = server("until-a-start");
+    let mobile = json!({"contacts": [{"kind": "personal-mobile", "value": JOHNS_NUMBER}]});
+    let put = |server: &Server, person: &str, body: &Value| {
+        let path = format!("/v1/people/{person}");
+        server.send("customers", "PUT", &path, body).expect("on file")["stopped"].clone()
+    };
+    assert_eq!(server.reply(JOHNS_NUMBER, "START"), "not-stopped");
+    assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+    let older = copy(&mut server);
+    // Taken out, and in again later, and for somebody else.
+    put(&server, JOHN, &json!({"contacts": []}));
+    assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+    assert_eq!(put(&server, "per_jane", &mobile), json!([0]));
+    put(&server, "per_jane", &json!({"contacts": []}));
+    assert_eq!(put(&server, JOHN, &mobile), json!([0]));
+    server.advance(30 * DAY);
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    assert_eq!(server.confirm(&call, &share()).expect_err("no message").1, "no-contact");
+    server.restart(|files| files.restore(&older));
+    let open = "SELECT count(*) FROM contact WHERE NOT stopped";
+    assert_eq!(number(&server, open), 0, "the copy lacks who has it now");
+
+    let stopped = copy(&mut server);
+    assert_eq!(server.reply(JOHNS_NUMBER, "start"), "started");
+    assert_eq!(server.reply(JOHNS_NUMBER, "START"), "not-stopped");
+    assert_eq!(number(&server, "SELECT count(*) FROM contact WHERE stopped"), 0);
+    server.restart(|files| files.restore(&stopped));
+    assert_eq!(number(&server, "SELECT count(*) FROM contact WHERE stopped"), 0);
+    // A restore can leave a number without its value.
+    assert_eq!(put(&server, JOHN, &mobile), Value::Null);
+    server.advance(30 * DAY);
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.confirm(&call, &share()).expect("a message");
+}
+
+/// In the lost part START came from the number, and Jane got it. Nobody can tell whether the STOP to
+/// the closed server came after that.
+#[test]
+fn a_start_that_only_the_stop_log_has_ends_no_stop() {
+    let mut server = server("start-in-the-log");
+    assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+    let older = copy(&mut server);
+    assert_eq!(server.reply(JOHNS_NUMBER, "START"), "started");
+    server.put(JANE, &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
+    let open = "SELECT count(*) FROM contact WHERE ended IS NULL AND NOT stopped";
+    assert_eq!(number(&server, open), 2);
+    let good = close_beside(&mut server, &older);
+    assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+    release_with(&server, &good);
+    assert_eq!(number(&server, "SELECT count(*) FROM contact WHERE ended IS NULL"), 2);
+    assert_eq!(number(&server, open), 0);
+    assert_eq!(server.reply(JOHNS_NUMBER, "START"), "started");
+    assert_eq!(number(&server, open), 2);
+}
+
+/// After an erasure nothing is left that says from which number it came.
+#[test]
+fn a_stop_goes_with_the_last_person_who_had_the_number() {
+    let server = server("the-last-one");
+    let mobile = json!({"contacts": [{"kind": "household", "value": JOHNS_NUMBER}]});
+    let put = |person: &str| {
+        let path = format!("/v1/people/{person}");
+        server.send("customers", "PUT", &path, &mobile).expect("on file")["stopped"].clone()
+    };
+    let erase = |person: &str| {
+        let path = format!("/v1/people/{person}");
+        server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
+    };
+    assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+    assert_eq!(put("per_jane"), json!([0]));
+    erase(JOHN);
+    assert_eq!(put("per_mary"), json!([0]), "Jane still has it");
+    erase("per_jane");
+    erase("per_mary");
+    assert_eq!(server.reply(JOHNS_NUMBER, "START"), "not-stopped");
+    assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "not-on-file");
+    assert_eq!(put("per_jane"), Value::Null);
 }
 
 /// The question of a message was asked before it, and the copy knows only the first one.
@@ -2988,7 +3121,7 @@ fn a_stop_log_says_its_format_once() {
     };
     let before = count(&server);
     let format = |server: &Server| number(server, "SELECT format FROM head");
-    assert_eq!(format(&server), 4);
+    assert_eq!(format(&server), 5);
     server.restart(|_| ());
     assert_eq!(count(&server), before);
     // One that lacks it, as one of 0.3 after its update.
@@ -2997,7 +3130,7 @@ fn a_stop_log_says_its_format_once() {
         let database = rusqlite::Connection::open(path).expect("the database");
         database.execute("UPDATE head SET format = 0", []).expect("done");
     });
-    assert_eq!((count(&server), format(&server)), (before + 1, 4));
+    assert_eq!((count(&server), format(&server)), (before + 1, 5));
 }
 
 /// The yeses of after the update

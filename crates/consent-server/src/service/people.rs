@@ -70,6 +70,7 @@ fn dispute_about_all(person: &str, time: u64) -> Result<Act, Refusal> {
         refused: Vec::new(),
         lines: Vec::new(),
         heard: None,
+        through: None,
     })
 }
 
@@ -144,6 +145,7 @@ impl Service {
         }
         let mut fresh = Vec::new();
         let kept_numbers = store.numbers_kept()?;
+        let waits = !kept_numbers.is_empty() && store.has_waiting(Some(id))?;
         let mut says_no = false;
         let mut done = Vec::new();
         for (kind, value, search, confirmed) in &wanted {
@@ -156,11 +158,14 @@ impl Service {
             let mut has_stopped = false;
             for (number, _, no) in kept_numbers.iter().filter(|(_, from, _)| from == search) {
                 (says_no, has_stopped) = (says_no || *no, has_stopped || !no);
-                done.push(*number);
+                // It can be the number of somebody else who waits.
+                if !waits {
+                    done.push(*number);
+                }
             }
             let stopped = has_stopped
-                || mark.as_ref().is_some_and(|mark| mark.stopped)
-                || ended.iter().any(|one| one.stopped && one.search == *search);
+                || store.is_stopped(search)?
+                || mark.as_ref().is_some_and(|mark| mark.stopped);
             fresh.push((contact.clone(), Some(value), *confirmed, stopped));
             let person = Some(id.to_owned());
             let stop = stopped.then(|| Act::ContactStopped { id: contact.clone(), person });
@@ -232,9 +237,19 @@ impl Service {
             }
             Ok(notices)
         })?;
+        // Staff have to know why no message goes there.
+        let mut stopped = Vec::new();
+        for (place, (_, _, search, _)) in wanted.iter().enumerate() {
+            if store.is_stopped(search)? {
+                stopped.push(place);
+            }
+        }
         drop(store);
         self.notify(notices);
         let mut answer = json!({"second_copy": copied});
+        if !stopped.is_empty() {
+            answer["stopped"] = stopped.into();
+        }
         if asked_again {
             answer["ask_again"] = true.into();
         }

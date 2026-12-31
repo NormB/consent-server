@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // SPDX-FileCopyrightText: The consent-server contributors
 //! Databases and stop logs that released versions made, and what this version makes of them.
-//! Whoever is in `made-by-0.2.1`, `made-by-0.3.1` and `made-by-0.3.3` is invented, and their keys
-//! are used nowhere else. The last one is for the random sequences of `restore.rs`.
+//! Whoever is in `made-by-0.2.1`, `made-by-0.3.1`, `made-by-0.3.3` and `made-by-0.4.1` is invented, and their keys
+//! are used nowhere else. The one of 0.3.3 is for the random sequences of `restore.rs`.
 //!
 //! In `made-by-0.2.1` six calls came in. Everybody said yes to `record` and `transcribe`, but in
 //! the second call only to `transcribe`. `before/consent.sqlite` is a copy from then. After it the
@@ -11,6 +11,13 @@
 //!
 //! In `made-by-0.3.1` are the calls that `calls.json` names, with what 0.3.1 answered to each
 //! question about them.
+//!
+//! In `made-by-0.4.1` are the calls that `calls.json` names, each with a yes to `record`.
+//! `before/consent.sqlite` is a copy from then, with one of them on hold. After it John and Jane sent
+//! STOP and Jane got another number, two calls were deleted, of which one names a recorder, Mary was
+//! erased, and the first call was disputed. Then 0.4.1 was asked about each call.
+//! The last checkpoint is not in these files, as in the older ones: a search for secrets takes a signed
+//! text for one.
 
 mod common;
 
@@ -49,7 +56,11 @@ fn files(name: &str, version: &str, database: &str) -> Files {
         put(&format!("stop-log/{path}"), &format!("stop-log/{path}"));
     }
     // Before 0.4 there was no such file.
-    std::fs::remove_file(files.place.join("stop-log/repeated.log")).expect("removed");
+    if made.join("stop-log/repeated.log").exists() {
+        put("stop-log/repeated.log", "stop-log/repeated.log");
+    } else {
+        std::fs::remove_file(files.place.join("stop-log/repeated.log")).expect("removed");
+    }
     put(&format!("{database}/consent.sqlite"), "data/consent.sqlite");
     let key = std::fs::read_to_string(made.join("data/signing-key")).expect("the key");
     let line = |word: &str| format!("-----{word} {} KEY-----", "PRIVATE");
@@ -175,8 +186,8 @@ fn what_0_3_1_wrote_means_the_same_after_the_update() {
 
 /// Whoever makes the backup before the update can look at it with the new program.
 #[test]
-fn verify_reads_a_database_and_a_stop_log_of_0_3_before_the_update() {
-    for (version, number) in [("0.2.1", 2), ("0.3.1", 3)] {
+fn verify_reads_an_older_database_and_stop_log_before_the_update() {
+    for (version, number) in [("0.2.1", 2), ("0.3.1", 3), ("0.4.1", 4)] {
         let files = files("verify-before", version, "data");
         let before = format(&files);
         let (data, stop_log) = (files.place.join("data"), files.place.join("stop-log"));
@@ -241,7 +252,7 @@ fn a_restore_is_found_once() {
 
 #[test]
 fn an_update_that_is_cut_off_leaves_the_database_as_it_was() {
-    for (version, number) in [("0.2.1", 2), ("0.3.1", 3)] {
+    for (version, number) in [("0.2.1", 2), ("0.3.1", 3), ("0.4.1", 4)] {
         let files = files("update-crash", version, "data");
         let before = format(&files);
         assert_eq!(before.0, number);
@@ -253,6 +264,83 @@ fn an_update_that_is_cut_off_leaves_the_database_as_it_was() {
         // The next start does all of it.
         let mut server = Server::on(files, 0);
         server.stop();
-        assert_eq!(format(&server.files).0, 4, "{version}");
+        assert_eq!(format(&server.files).0, 5, "{version}");
     }
+}
+
+/// The files of 0.4.1 with this database, how far their time is ahead, and what `calls.json` says.
+fn of_0_4_1(name: &str, database: &str) -> (Files, i64, Value) {
+    let made = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/made-by-0.4.1/calls.json");
+    let made = std::fs::read_to_string(made).expect("the calls");
+    let made: Value = serde_json::from_str(&made).expect("JSON");
+    let ahead = ahead(made["time"].as_u64().expect("a time"));
+    (files(name, "0.4.1", database), ahead, made)
+}
+
+/// What this format has more, and what is known of it from before, also in an older copy.
+#[test]
+fn what_0_4_1_wrote_gets_its_place_in_the_new_format() {
+    for database in ["data", "before"] {
+        let (files, ahead, made) = of_0_4_1("update-0.4.1", database);
+        let (calls, answers) = (&made["calls"], &made["why"]);
+        let path = files.place.join("data/consent.sqlite");
+        if database == "data" {
+            // 0.4 removed a contact that had ended when it was old enough. The acts still have it.
+            let database = rusqlite::Connection::open(&path).expect("the database");
+            let gone = database.execute("DELETE FROM contact WHERE ended IS NOT NULL", []);
+            assert_eq!(gone.expect("done"), 1);
+        }
+        let mut server = Server::on(files, ahead);
+        assert!(server.is_ready(), "{database}: {:?}", server.not_ready());
+        let name = |call: &str| calls[call].as_str().expect("a name");
+        let count = |sql: &str| {
+            let database = rusqlite::Connection::open(&path).expect("the database");
+            database.query_row(sql, [], |row| row.get::<_, u64>(0)).expect("a number")
+        };
+        assert_eq!(count("SELECT count(*) FROM session WHERE NOT old OR NOT is_named"), 0);
+        assert_eq!(count("SELECT count(*) FROM session WHERE recorder = ''"), 0);
+        assert!(count("SELECT old_until FROM head") > 0, "{database}");
+        // Jane's STOP holds for the number that she has no more, and not for her new one.
+        let stopped = "SELECT count(*) FROM contact WHERE stopped";
+        assert_eq!(count(stopped), 2, "{database}");
+        assert_eq!(count("SELECT count(*) FROM contact WHERE ended IS NULL AND NOT stopped"), 1);
+        let waits = |call: &str| {
+            count(&format!(
+                "SELECT count(*) FROM recording WHERE deleted AND session = '{}'",
+                name(call)
+            ))
+        };
+        // Somebody has to hear of each deletion: the recorder, or staff if nobody knows one.
+        let counts = ["agreed", "deleted", "nobody", "erased", "held"].map(waits);
+        assert_eq!(counts, [0, 1, 1, 0, 0], "{database}");
+        let gate = "SELECT count(*) FROM recording WHERE recorder = 'gate' AND deleted";
+        assert_eq!(count(gate), 1, "{database}");
+        let same = "SELECT count(*) FROM recording r JOIN session s ON s.id = r.session
+            WHERE r.number != s.changed";
+        assert_eq!(count(same), 0, "{database}");
+        for (call, then) in answers.as_object().expect("the answers") {
+            assert_eq!(&server.ask(name(call), "record")["reasons"], then, "{database} {call}");
+        }
+        server.stop();
+        let (data, stop_log) =
+            (server.files.place.join("data"), server.files.place.join("stop-log"));
+        verify(&data, Some(&stop_log), None).expect("a good journal");
+    }
+}
+
+/// The copy gets the new tables at its start, and then what the stop log says since.
+#[test]
+fn a_copy_of_0_4_fits_a_stop_log_that_went_on_since() {
+    let (files, ahead, made) = of_0_4_1("copy-of-0.4", "data");
+    let backup = files.back_up();
+    let mut server = Server::on(files, ahead);
+    let held = made["calls"]["held"].as_str().expect("a name");
+    server.press(held, 0, &json!({"record": false})).expect("a no");
+    assert!(!server.is_yes(held, "record"));
+    server.restart(|files| files.restore(&backup));
+    assert_eq!(format(&server.files).0, 5);
+    assert!(!server.is_yes(held, "record"), "the no came after the copy");
+    server.stop();
+    let (data, stop_log) = (server.files.place.join("data"), server.files.place.join("stop-log"));
+    verify(&data, Some(&stop_log), None).expect("nothing is behind");
 }

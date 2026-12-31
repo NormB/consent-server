@@ -13,10 +13,13 @@ use crate::Error;
 use crate::clock::{day, to_text};
 use crate::crypto::{base64url, mac, random, random_name};
 use crate::error::Refusal;
-use crate::model::{Act, DAY_MS, HoldWord, MAX_DAYS, from_word, word};
+use crate::model::{Act, DAY_MS, DoneWord, HoldWord, MAX_DAYS, from_word, word};
 use crate::place::Place;
 use crate::rules_file::Keep;
 
+/// Why a recording is held whose call is not here, as bits: a hold, or two stories.
+const HOLD: u8 = 1;
+pub(super) const TWO_STORIES: u8 = 2;
 /// The most conversations that one change removes, so that nobody waits long for an answer.
 const MAX_AT_ONCE: u64 = 1000;
 /// How long the token of a signed number is remembered. It cannot be good any more long before.
@@ -148,11 +151,17 @@ impl Store {
             }
             true
         })?;
-        let deletion = |id: &String| {
+        let deletion = |id: &String| -> Result<Act, Refusal> {
             let blanks = found.remove(id.as_str()).unwrap_or_default();
-            Act::Delete { session: id.clone(), blanks, gone: true }
+            let recorder = self.recorder_of(id)?;
+            Ok(Act::Delete { session: id.clone(), blanks, gone: true, recorder })
         };
-        Ok(ids.iter().map(deletion).collect())
+        ids.iter().map(deletion).collect()
+    }
+
+    /// The program that records this conversation, also when its data is gone.
+    pub(crate) fn recorder_of(&self, id: &str) -> Result<Option<String>, Error> {
+        recorder_of(&self.db, id)
     }
 
     /// Overwrites what an act has removed, in both files. Returns whether the stop log has it
@@ -200,7 +209,7 @@ impl Store {
             Ok(())
         };
         let sql = "SELECT EXISTS (SELECT 1 FROM session
-            WHERE recorder = '' AND coalesce(ended, began) < ?1)
+            WHERE codes_only AND coalesce(ended, began) < ?1)
             OR EXISTS (SELECT 1 FROM asked WHERE session IS NULL AND time < ?1)";
         if self.db.query_row(sql, [now.saturating_sub(DAY_MS)], |row| row.get(0))? {
             self.change(now, |change| change.end_day())?;
@@ -293,7 +302,7 @@ impl Store {
     /// is still there, or is a no for all conversations that is. A closed dispute goes before its act,
     /// unless a hold keeps it. What came from a number waits for whoever has to be put on file again.
     fn is_needed(&self, act: &Act) -> Result<bool, Refusal> {
-        if matches!(act, Act::FromNumber { .. }) && self.has_waiting()? {
+        if matches!(act, Act::FromNumber { .. }) && self.has_waiting(None)? {
             return Ok(true);
         }
         let dispute = if let Act::Dispute { id, .. } = act { Some(id) } else { None };
@@ -355,7 +364,94 @@ fn old_calls() -> String {
     )
 }
 
+fn recorder_of(db: &Connection, id: &str) -> Result<Option<String>, Error> {
+    let sql = "SELECT coalesce((SELECT recorder FROM session WHERE id = ?1),
+        (SELECT recorder FROM recording WHERE session = ?1))";
+    Ok(db.prepare_cached(sql)?.query_row([id], |row| row.get(0))?)
+}
+
 impl Change<'_> {
+    /// The program that records this conversation, before its data goes: an act of 0.4 does not say it.
+    pub(super) fn recorder_of(&self, id: &str) -> Result<Option<String>, Error> {
+        recorder_of(&self.db, id)
+    }
+
+    /// Keeps that this recording has to go, for the program that made it. The act can be all that is
+    /// here of the call. What that program has done stays done.
+    pub(super) fn await_deletion(&self, id: &str, recorder: Option<&str>) -> Result<(), Refusal> {
+        self.recording(id, recorder)?;
+        let sql = "UPDATE recording SET deleted = 1 WHERE session = ?1";
+        self.db.execute(sql, [id])?;
+        Ok(())
+    }
+
+    /// Keeps that the person on this line was erased. What was done for an earlier one is done.
+    pub(super) fn await_erasure(&self, id: &str, place: usize) -> Result<(), Refusal> {
+        self.recording(id, self.recorder_of(id)?.as_deref())?;
+        let sql = "UPDATE recording SET erased = 1, number = ?3, lines = (
+                SELECT json_group_array(value) FROM (
+                    SELECT value FROM json_each(lines) UNION SELECT ?2 ORDER BY value))
+            WHERE session = ?1";
+        self.db.execute(sql, params![id, place, self.head.seq])?;
+        Ok(())
+    }
+
+    /// The row for the recording of this call, with the number of the call.
+    fn recording(&self, id: &str, recorder: Option<&str>) -> Result<(), Refusal> {
+        let sql = "INSERT INTO recording (session, recorder, number, day) VALUES (?1, ?2,
+                coalesce((SELECT changed FROM session WHERE id = ?1), ?3),
+                coalesce((SELECT coalesce(ended, began) FROM session WHERE id = ?1), ?4)
+                    / 86400000 * 86400000)
+            ON CONFLICT (session) DO UPDATE SET recorder = coalesce(recorder, excluded.recorder)";
+        self.db.execute(sql, params![id, recorder, self.head.seq, self.now])?;
+        Ok(())
+    }
+
+    /// A hold of a call whose data is not here, or its end. The recording can still be there.
+    pub(super) fn hold_recording(&self, id: &str, bit: u8, is_held: bool) -> Result<(), Refusal> {
+        if self.exists("SELECT 1 FROM session WHERE id = ?1 AND NOT removed", id)? {
+            return Ok(());
+        }
+        if is_held {
+            self.recording(id, self.recorder_of(id)?.as_deref())?;
+        }
+        let sql = "UPDATE recording SET held = iif(?3, held | ?2, held & ~?2), number = ?4
+            WHERE session = ?1";
+        self.db.execute(sql, params![id, bit, is_held, self.head.seq])?;
+        let sql = "DELETE FROM recording
+            WHERE session = ?1 AND NOT (deleted OR erased OR held) AND lines = '[]'";
+        self.db.execute(sql, [id])?;
+        Ok(())
+    }
+
+    /// A recorder has done what the entry at this place asked for. A place that is not in this journal
+    /// comes from acts that are done again in their order, and there nothing came between. Only a
+    /// release puts acts of two journals together, and then the recorder is asked once more.
+    pub(super) fn recording_removed(
+        &mut self,
+        (id, time): (&str, u64),
+        what: DoneWord,
+        place: &Place,
+    ) -> Result<(), Refusal> {
+        let number = place.find(&self.db)?;
+        if number.is_none() && self.is_closed {
+            return Ok(());
+        }
+        // Where nothing is left, nobody was erased in it any more.
+        let done = match what {
+            DoneWord::Removed => "confirmed = ?2, erased = 0 WHERE deleted AND confirmed IS NULL",
+            DoneWord::Erased => "erased = 0 WHERE erased AND ?2 IS NOT NULL",
+        };
+        let sql = format!(
+            "UPDATE recording SET {done} AND session = ?1 AND number = coalesce(?3, number)"
+        );
+        if self.db.execute(&sql, params![id, time, number])? > 0 {
+            self.event("recording-removed", &json!({"what": what}))?;
+            self.touch(Some(id), None)?;
+        }
+        Ok(())
+    }
+
     /// Nothing of a conversation is removed from now on, or with `None` it can be again.
     pub(super) fn hold(&mut self, id: &str, hold: Option<(HoldWord, u64)>) -> Result<(), Refusal> {
         let (reason, since) = hold.unzip();
@@ -363,7 +459,9 @@ impl Change<'_> {
         self.event(kind, &json!({"reason": reason}))?;
         let sql = "UPDATE session SET hold = ?2, held_since = ?3 WHERE id = ?1";
         self.db.execute(sql, params![id, reason.as_ref().map(word), since])?;
-        Ok(())
+        self.hold_recording(id, HOLD, reason.is_some())?;
+        // A recorder has to hear of both.
+        self.touch(Some(id), None)
     }
 
     /// Marks a conversation as deleted. If it was `gone` when the act was done first, its data goes
@@ -525,13 +623,14 @@ impl Change<'_> {
             "DELETE FROM asked WHERE session = ?1",
             "UPDATE token SET session = '' WHERE session = ?1",
             "DELETE FROM party WHERE session = ?1",
+            "UPDATE dispute SET through = NULL, through_party = NULL WHERE through = ?1",
             "UPDATE decision SET time = time - time % 86400000,
                     ended = ended - ended % 86400000 WHERE session = ?1",
         ] {
             self.db.execute(sql, [id])?;
         }
         let sql = "UPDATE session SET began = ?2, ended = ?3, recorder = NULL, calls = NULL,
-            aged = 1, removed = 1 WHERE id = ?1";
+            codes_only = 0, aged = 1, removed = 1 WHERE id = ?1";
         self.db.execute(sql, params![id, day_start(began), day_start(ended.unwrap_or(began))])?;
         Ok(())
     }
@@ -636,7 +735,9 @@ impl Change<'_> {
                 "DELETE FROM disputed WHERE dispute IN (SELECT id FROM dispute WHERE {is_closed})"
             ),
             format!("DELETE FROM dispute WHERE {is_closed}"),
-            format!("DELETE FROM contact WHERE ended < ?1 AND person NOT IN {HELD_PERSONS}"),
+            format!(
+                "DELETE FROM contact WHERE ended < ?1 AND NOT stopped AND person NOT IN {HELD_PERSONS}"
+            ),
             format!(
                 "DELETE FROM staff_act WHERE {is_free}
                     AND (SELECT time FROM event WHERE event.seq = staff_act.seq) < ?1"

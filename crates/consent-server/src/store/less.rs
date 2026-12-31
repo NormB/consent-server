@@ -10,7 +10,7 @@ use crate::Error;
 use crate::crypto::random_name;
 use crate::error::Refusal;
 use crate::model::{
-    About, Act, AnswerWord, Body, DAY_MS, DetailWord, Hearings, MAX_DAYS, Refused, word,
+    About, Act, AnswerWord, Body, DAY_MS, DetailWord, Hearings, LessWord, MAX_DAYS, Refused, word,
 };
 
 /// What is told by a no that stands for a yes for less.
@@ -48,7 +48,7 @@ fn name_of(db: &Connection, session: &str, party: usize) -> Result<Option<String
 
 /// The numbers of the yeses for more that this one reaches.
 fn for_more(db: &Connection, act: &Act) -> Result<Vec<u64>, Error> {
-    let Act::CutDown { about, purpose, recipient, detail, until, since } = act else {
+    let Act::CutDown { about, purpose, recipient, detail, until, since, .. } = act else {
         return Ok(Vec::new());
     };
     let person = match about {
@@ -98,6 +98,8 @@ impl Store {
                 detail: if is_whole { DetailWord::Full } else { DetailWord::Summary },
                 until: row.get(3)?,
                 since: session.began,
+                why: LessWord::Filed,
+                heard: None,
             })
         })?;
         Ok(acts.collect::<Result<_, _>>()?)
@@ -133,7 +135,7 @@ impl Change<'_> {
     /// The yes for less is not in this copy, so what was for more ends. One for this call alone is a
     /// no in its place: what it reached can be for other calls too, and there it goes on.
     pub(super) fn cut_down(&mut self, act: &Act) -> Result<(), Refusal> {
-        let Act::CutDown { about, purpose, recipient, detail, until, since } = act else {
+        let Act::CutDown { about, purpose, recipient, detail, until, since, .. } = act else {
             return Ok(());
         };
         let Some(session) = about.session() else { return self.end_for_more(act) };

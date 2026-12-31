@@ -517,9 +517,9 @@ the list is empty.
 
 The id in the address has 1 to 64 letters, digits, `_`, `.` and `-`. It should say nothing about the person. Never give it to somebody else later.
 
-If you take a number out, and put it in again later, an earlier STOP from it does not count any more. So ask the person first.
-A STOP is about the contact for which it came. Before you put a number on file for somebody else, look in your own records whether
-STOP came from it.
+**A STOP holds for the number,** whoever has it now or later. `"stopped":[0]` in the answer says at which place in `contacts` such a
+number is. No message goes there and it confirms nothing, until START comes from it. You cannot end a STOP yourself. It also ends when
+the last person who had the number is erased.
 
 `"ask_again":true` in the answer comes only after some [restores](@/docs/two-stories.md): ask this person again.
 

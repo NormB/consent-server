@@ -234,9 +234,9 @@ backup can be open again. Close it again.
   back. It names nobody: only somebody with the secret key of this server can compare it with an id that they already have. It goes when the database
   and the stop log go.
 - **Never give an id to a second person.** They would begin with the no of the first one.
-- **Whoever sent STOP gets no messages under this id any more.** If they want some again, they need a new id.
-- **Until all are on file again,** the answer to a STOP or a NO from an unknown number can be `kept`. It is done for whoever is put on
-  file with this number next.
+- **Whoever sent STOP gets no messages under this id any more.** If they want some again, they send START from the number.
+- **Until all are on file again,** a STOP or a NO is also kept for whoever is put on file with this number next. From an
+  unknown number the answer is `kept`.
 - **A hold with the reason `two-stories` can also come from the clock.** [The clock](@/docs/service.md#clock) says when.
 
 ## Afterwards: a new backup

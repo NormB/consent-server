@@ -16,7 +16,8 @@ use crate::crypto::{StoreKeys, base64url, random_below, random_name, seal};
 use crate::error::{Error, Refusal};
 use crate::members::{Members, Tree, WRONG_TYPE, read_by_members};
 use crate::model::{
-    About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, MAX_DAYS, PromptWord, Proof, word,
+    About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, LessWord, MAX_DAYS, PromptWord,
+    Proof, word,
 };
 use crate::store::{
     CallIds, Change, Filed, Filing, MAX_PARTIES, OPEN_SESSIONS, Party, Session, Store, call_code,
@@ -1065,6 +1066,7 @@ impl Given<'_> {
         now: u64,
         began: u64,
     ) -> Result<Option<Act>, Error> {
+        let heard = Some(store.hearing(now, None));
         let (now, most) = (store.act_time(now), MAX_DAYS * DAY_MS);
         let act = Act::CutDown {
             about: self.about.clone(),
@@ -1073,6 +1075,8 @@ impl Given<'_> {
             detail: self.detail,
             until: self.until,
             since: began,
+            why: LessWord::Filed,
+            heard,
         };
         let is_for_less = self.detail == DetailWord::Summary || self.until < now + most;
         let can_be_for_less = is_for_less

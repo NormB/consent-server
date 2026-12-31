@@ -235,8 +235,10 @@ confirmed a minute ago.
 |---|---|---|
 | Sends a wrong word or wrong digits | `not-confirmed` | Nothing. After 5 wrong tries this question is over |
 | Sends nothing | | The question ends after 10 minutes. The answer to "may I?" stays no |
-| Sends STOP | `stopped` | They get no more messages, and this contact does not count any more |
-| Sends STOP from a number that nobody has | `not-on-file` | Nothing. There is nobody for whom it could count |
+| Sends STOP | `stopped` | This number gets no more messages and does not count any more, whoever has it |
+| Sends START after that | `started` | The number gets messages again. It is no yes to anything |
+| Sends START without a STOP before | `not-stopped` | Nothing |
+| Sends STOP from a number that nobody has or had | `not-on-file` | Nothing. There is nobody for whom it could count |
 | Said no somewhere else after the question was sent | `not-confirmed` | The no counts. Ask again |
 
 One person gets at most 3 messages in an hour. After that the answer is `429 too-many-messages`.
@@ -267,7 +269,7 @@ the trial with `rm -r consent-try`.
 
 ## If it does not work
 
-- `409 no-contact`: the number is too new, or not theirs alone, or they sent STOP, or nobody confirmed it for a year.
+- `409 no-contact`: the number is too new, or not theirs alone, or STOP came from it, or nobody confirmed it for a year.
 - `409 no-messages`: the server was started without `--message-command`.
 - `409 no-operator`: `rules.toml` has no `operator`, and a message has to say who asks.
 - `409 no-person`: the call has no `taken_for`.
