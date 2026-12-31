@@ -411,6 +411,7 @@ whether they are gone.
 | No. | Rule | Test |
 |---|---|---|
 | SRV-171 | A person who asked for a deletion MUST be told that all is gone only if each store has said so. | *0.5* |
+| SRV-409 | A release MUST NOT remove the data of a call whose deletion waits for a hold or a dispute, whatever the closed server heard about it. | `a_release_removes_no_data_that_a_dispute_keeps` |
 
 - **The server calls nobody.** A store fetches the orders that wait for it, with a token that has the
   right `store` and no other. An order has the random name of the session and nothing about a person.

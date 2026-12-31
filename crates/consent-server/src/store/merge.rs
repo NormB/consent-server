@@ -744,15 +744,22 @@ fn rewritten(one: Named, here: &[(u64, Act)], numbers: &HashMap<u64, u64>) -> To
             .collect(),
         _ => Vec::new(),
     };
-    if let Act::Delete { blanks, gone, .. } = &mut act {
+    // One that waits for the end of a hold or a dispute has taken nothing away yet. An act that lists
+    // others says that the data is gone.
+    let has_taken = if let Act::Delete { blanks, gone, .. } = &mut act {
         *gone |= !blanks.is_empty();
-    }
+        *gone
+    } else {
+        true
+    };
     let (Act::Delete { blanks, .. } | Act::Erase { blanks, .. } | Act::Aged { blanks }) = &mut act
     else {
         return ToFile { act, sealed: Some(sealed), first: None };
     };
     *blanks = blanks.iter().filter_map(|number| numbers.get(number).copied()).collect();
-    blanks.extend(theirs);
+    if has_taken {
+        blanks.extend(theirs);
+    }
     ToFile { act, sealed: None, first: Some(name) }
 }
 

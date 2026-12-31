@@ -60,6 +60,9 @@ This release contains security fixes. Install it.
 - **`consent-server`: after an erasure, a line keeps each no that a restore filed again.**
   - Effect: `/agreed` ends at it, also if another copy of the database comes back later.
   - Limit: Only for an erasure from this version on. For a yes that only the other copy had, `/agreed` can say less than was agreed.
+- **`consent-server`: a release keeps the data that a dispute or a hold needs.**
+  - Effect: A deletion that waits for the end of one takes nothing away, whatever the closed server heard about the call.
+  - Docs: [Restore](https://consent-server.com/docs/restore/)
 
 ### Added
 

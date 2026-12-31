@@ -2521,6 +2521,31 @@ fn erase_john(server: &Server) {
     server.send("customers", "DELETE", &john, &Value::Null).expect("erased");
 }
 
+/// A dispute keeps the data of a call after its deletion. The copy is from before the deletion, and the
+/// closed server heard something about the call.
+#[test]
+fn a_release_removes_no_data_that_a_dispute_keeps() {
+    let mut server = server("disputed-data");
+    let call = server.call(None, JANES_NUMBER);
+    let yes = server.press(&call, 0, &json!({"record": true})).expect("filed");
+    server.post("switchboard", &format!("/v1/sessions/{call}/end"), &json!({})).expect("over");
+    let whose = json!({"session": call, "party": 0});
+    let dispute = server.post("website", "/v1/disputes", &whose).expect("opened");
+    let older = copy(&mut server);
+    let day = &server.time()[..10];
+    let body = json!({"reference": yes["reference"], "call_date": day, "delete": true});
+    let done = server.post("website", "/v1/withdrawals", &body).expect("done");
+    assert_eq!(done["own_data"], json!({"state": "held", "why": "dispute"}));
+    let good = close_beside(&mut server, &older);
+    withdraw(&server, &call, 0);
+    release_with(&server, &good);
+    let left = format!("SELECT count(*) FROM party WHERE session = '{call}'");
+    assert!(number(&server, &left) > 0, "the lines are still there");
+    let holds = server.get("staff", "/v1/holds");
+    let mut holds = holds["holds"].as_array().expect("a list").iter();
+    assert!(holds.any(|one| one["dispute"] == dispute["dispute"]), "and so is the dispute");
+}
+
 /// A server on which it is enough that one agrees, and a call of Jane.
 fn with_john(name: &str) -> (Server, String) {
     let one = RULES.replace("\nabout = ", "\nparties = 'one'\nabout = ");
