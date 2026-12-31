@@ -48,6 +48,8 @@ it were for good.
 oldest glibc to run on, and it is the whole content of the image. They are compiled in the
 container image of Rust that the script names by its digest, without a network. The version
 of Rust there has to be that of `rust-toolchain.toml`: change both together.
+`consent-server` has mimalloc in place of the allocator of musl, with which each answer takes about
+half as much processor time again.
 
 The Debian packages are made from the content of the archives, with what is in
 `packaging/`. The package of the server makes its user and two directories. It starts
@@ -56,8 +58,8 @@ format of the database, and the way back is a backup from before. It deletes no 
 when it is purged.
 
 The SBOM lists the crates that `cargo tree` finds in the program, with their checksums and
-licenses. The C code of AWS-LC and of SQLite is part of the crates `aws-lc-sys` and
-`libsqlite3-sys`; Rust's standard library and musl are not listed.
+licenses. The C code of AWS-LC, of SQLite and of mimalloc is part of the crates `aws-lc-sys`,
+`libsqlite3-sys` and `libmimalloc-sys`; Rust's standard library and musl are not listed.
 
 ## What a version promises
 

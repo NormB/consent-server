@@ -42,6 +42,12 @@ BUILDKIT = "moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e2
 ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
 PLATFORMS = {"amd64": "linux/amd64", "arm64": "linux/arm64"}
 
+# Where a crate has the license file that is not at its top or not in it. The two are of
+# one project with one license.
+LICENSE_ELSEWHERE = {
+    "libmimalloc-sys": ("libmimalloc-sys", "mimalloc"),
+    "mimalloc": ("libmimalloc-sys", "mimalloc"),
+}
 LICENSE_FILE = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense)", re.I)
 
 
@@ -118,8 +124,12 @@ def sbom(packages, needs, checksums, target, time):
 def licenses(packages, directories):
     """The license files of the crates in the program, each text once."""
     texts = {}
+    by_name = {name: directory for (name, _), directory in directories.items()}
     for key in sorted(packages):
         directory = directories[key]
+        if key[0] in LICENSE_ELSEWHERE:
+            crate, inside = LICENSE_ELSEWHERE[key[0]]
+            directory = by_name[crate] / inside
         files = [f for f in sorted(directory.iterdir()) if LICENSE_FILE.match(f.name) and f.is_file()]
         if not files:
             raise Refused(f"{key[0]} {key[1]} has no license file")
@@ -330,7 +340,7 @@ def image(arches):
             "docker", "buildx", "build", "--builder", builder, "--file", "packaging/Dockerfile",
             "--platform", ",".join(PLATFORMS[arch] for arch in arches), "--provenance=false", "--sbom=false", *words,
             "--output", f"type=oci,dest={WORK / 'image.tar'},rewrite-timestamp=true", context,
-            env=os.environ | {"SOURCE_DATE_EPOCH": str(seconds)},
+            env=os.environ | {"SOURCE_DATE_EPOCH": str(int(time.timestamp()))},
         )  # fmt: skip
     finally:
         run("docker", "buildx", "rm", "--force", builder)

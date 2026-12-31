@@ -17,6 +17,10 @@ use consent_server::{
     describe_trust, identity, init, make_certificate, serve, serve_certificates, verify,
 };
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const LIMITS: &str = "\
 A yes means that consent of the quality that the rules ask for is on file. It \
 does not make a recording lawful.";
