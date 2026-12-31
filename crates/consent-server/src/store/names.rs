@@ -129,13 +129,40 @@ fn is_less(less: &Filed, line: &About, records: &[Filed]) -> bool {
     own.any(|one| (is_part(less) && !is_part(one)) || less.body.until < one.body.until)
 }
 
+/// Where this journal can lack a yes that another copy has: the first entry that a restore or a
+/// release did again, and the one after the last of them. All entries of the same time are taken for
+/// done again, which only keeps more noes.
+fn gaps(db: &Connection) -> Result<Vec<(u64, u64)>, Error> {
+    // A restore does the acts again after its epoch began, and a release before that.
+    let sql = "SELECT
+            (SELECT coalesce(max(e.seq), 0) + 1 FROM event e
+                WHERE e.seq < epoch.since AND e.time != before.time),
+            (SELECT coalesce((SELECT min(e.seq) FROM event e
+                WHERE e.seq > epoch.since AND e.time != first.time),
+                (SELECT max(seq) + 1 FROM event)))
+        FROM epoch JOIN event first ON first.seq = epoch.since
+            JOIN event before ON before.seq = epoch.since - 1";
+    let mut statement = db.prepare_cached(sql)?;
+    let gaps = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(gaps.collect::<Result<_, _>>()?)
+}
+
+/// When a no was said. One from before the update can have no such time.
+fn times_of(no: &Filed) -> Hearings {
+    if no.hearings == Hearings::default() {
+        return Hearings::old(no.body.time);
+    }
+    no.hearings.clone()
+}
+
 /// The noes that reach a line only through the name on it, as acts that make them noes of this
 /// line. They name nobody, so they stay when the name goes. If it was somebody else, only those
 /// are its own that were said on it or on another line which that finding names.
 ///
 /// Of those to the same purpose the last one is needed, and after each yes the first one: it says
-/// until when that was agreed. Each has its time, and its place before what was agreed to later. One
-/// that cannot be read is a no, to all recipients.
+/// until when that was agreed. A yes can be lost with a restore and come back with another copy, so
+/// each no that was filed again then is needed too, and the first one after them. Each has its time,
+/// and its place before what was agreed to later. One that cannot be read is a no, to all recipients.
 pub(crate) fn noes_of_line(
     view: &View<'_>,
     session: &Session,
@@ -188,6 +215,7 @@ pub(crate) fn noes_of_line(
         .filter(|one| is_yes(one.body.answer) && !limits(one))
         .map(|one| one.seq)
         .collect();
+    let gaps = gaps(view.db)?;
     // The one in the place of a lost yes for less is in no stop log, so another copy does not get it.
     let is_everywhere = |one: &&Filed| one.about == line && one.body.by != CUT_DOWN;
     let mut own: Vec<_> = noes().filter(is_everywhere).collect();
@@ -199,14 +227,21 @@ pub(crate) fn noes_of_line(
             one.body.purpose == no.body.purpose
                 && (one.body.recipient.is_none() || one.body.recipient == no.body.recipient)
         };
+        let heard = times_of(no);
+        // Said at the same times: it is this one on the line. Done again it has another place.
+        let in_log = heard.to_log();
+        let is_copy = |one: &Filed| one.hearings.to_log() == in_log;
         let is_after_same_yes = |one: &Filed| {
             let (first, last) = (one.seq.min(no.seq), one.seq.max(no.seq));
+            // Between the two a yes was filed, or can have been lost.
             !yeses.iter().any(|yes| (first..=last).contains(yes))
+                && (!gaps.iter().any(|(from, to)| first < *to && last >= *from) || is_copy(one))
         };
         let has_later = own.iter().copied().filter(is_same).any(|one| one.seq >= no.seq)
             || theirs.iter().copied().filter(is_same).any(|one| one.seq > no.seq);
         // Before the first yes nothing was agreed that it could end, so there a later one is enough.
-        let is_first = yeses.iter().all(|yes| *yes > no.seq);
+        let is_first =
+            yeses.iter().chain(gaps.iter().map(|(from, _)| from)).all(|yes| *yes > no.seq);
         let has_time = own
             .iter()
             .copied()
@@ -218,17 +253,15 @@ pub(crate) fn noes_of_line(
                     .copied()
                     .filter(is_same)
                     .any(|one| one.seq > no.seq && is_after_same_yes(one));
-        if has_later && has_time {
+        // An erasure that is done again gives a no the last place without its being said again. Then
+        // the one that the line has is enough: a no that is really said again has other times.
+        let is_there =
+            own.iter().copied().filter(is_same).any(|one| is_copy(one) && is_after_same_yes(one));
+        if is_there || (has_later && has_time) {
             continue;
         }
         own.push(*no);
         let is_no = !is_yes(no.body.answer);
-        // From before the update it can have no such time.
-        let heard = if no.hearings == Hearings::default() {
-            Hearings::old(no.body.time)
-        } else {
-            no.hearings.clone()
-        };
         acts.push(Act::No {
             handle: random_name("rec_")?,
             time: if is_no { no.body.time } else { no.takes_from() },

@@ -14,6 +14,12 @@ where to read more.
   - Effect: `partys` gets the answer that `parties` was expected. A value is never repeated, because it can be about a person.
   - Docs: [`400 bad-request`](https://consent-server.com/docs/errors/#bad-request)
 
+### Fixed
+
+- **`consent-server`: after an erasure, a line keeps each no that a restore filed again.**
+  - Effect: `/agreed` ends at it, also if another copy of the database comes back later.
+  - Limit: Only for an erasure from this version on. For a yes that only the other copy had, `/agreed` can say less than was agreed.
+
 ### Added
 
 - **`consent-server`, `consent-client`: `GET /ready` and `consent-client ready` say whether an answer can be yes.**

@@ -3618,3 +3618,122 @@ fn a_no_for_all_calls_to_a_closed_server_counts_for_both_names_of_its_line() {
         }
     }
 }
+
+/// The yes is only in the newer copy, so the server that erases John cannot know what his no ended.
+/// He says it before that copy was made, or after the older one is back. That one comes back with a
+/// good stop log, or staff release the server with it.
+#[test]
+fn a_no_beside_a_yes_that_is_only_in_another_copy_stays_when_the_name_goes() {
+    for (how, is_before, days) in [
+        ("day", true, 1),
+        ("no-before-it", true, 60),
+        ("long", true, 60),
+        ("after", false, 60),
+        ("release", true, 60),
+        ("release-after", false, 60),
+    ] {
+        let mut server = server(&format!("no-beside-lost-yes-{how}"));
+        let call = server.call(None, JANES_NUMBER);
+        let agree = |server: &Server, days: u64| {
+            let mut yes = said(&server.time(), 0, "record", true);
+            yes["days"] = days.into();
+            send(server, &call, &yes).expect("filed");
+            server.advance(MINUTE);
+        };
+        let stop = |server: &Server| {
+            let his = server.call(Some(JOHN), JOHNS_NUMBER);
+            let no = server.now();
+            withdraw(server, &his, 0);
+            server.advance(HOUR);
+            no
+        };
+        agree(&server, 60);
+        stop(&server);
+        let older = copy(&mut server);
+        if how == "no-before-it" {
+            stop(&server);
+        }
+        agree(&server, days);
+        let before = is_before.then(|| stop(&server));
+        let newer = copy(&mut server);
+        if is_before {
+            stop(&server);
+        }
+        let is_released = how.starts_with("release");
+        if is_released {
+            let good = close_beside(&mut server, &older);
+            release_with(&server, &good);
+        } else {
+            server.restart(|files| files.restore(&older));
+        }
+        let no = before.unwrap_or_else(|| stop(&server));
+        stop(&server);
+        let line = format!("/v1/sessions/{call}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        erase_john(&server);
+        // A release ends what was agreed before it, so there the answers cannot show it.
+        let last = no + SECOND.unsigned_abs();
+        let sql = format!(
+            "SELECT count(*) FROM record r JOIN event e USING (seq) WHERE r.session = '{call}'
+                AND r.party = 0 AND r.purpose = 'record'
+                AND e.body ->> '$.record.time' BETWEEN {no} AND {last}"
+        );
+        assert_eq!(number(&server, &sql), 1, "{how}");
+        server.restart(|files| files.restore(&newer));
+        assert!(is_ready(&server), "{how}");
+        let path = format!("/v1/sessions/{call}/agreed");
+        let told = server.post("recorder", &path, &json!({"purpose": "record"})).expect("told");
+        let all = told["intervals"].as_array().expect("some");
+        // One from before the yes is filed again too, after all that is in the copy. In doubt it ends
+        // the yes.
+        let has_yes = !is_released && how != "no-before-it";
+        assert!(!has_yes || all.len() == 2, "{how}: {told}");
+        assert!(all.iter().all(|one| common::ms(&one["until"]) <= last), "{how} {no}: {told}");
+        assert!(!server.is_yes(&call, "record"), "{how}");
+    }
+}
+
+/// One no is in the copy, with the time of its switchboard, and one is only in the stop log. Both
+/// are on the line already when the erasure is done again.
+#[test]
+fn a_line_gets_no_no_twice_when_an_erasure_is_done_again() {
+    let mut server = server("no-no-twice");
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    send(&server, &call, &said(&server.time(), 0, "record", true)).expect("filed");
+    server.advance(MINUTE);
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    let mut no = said(&server.time(), 0, "record", false);
+    no["scope"] = "all".into();
+    send(&server, &his, &no).expect("filed");
+    let backup = copy(&mut server);
+    server.advance(MINUTE);
+    let later = server.call(Some(JOHN), JOHNS_NUMBER);
+    withdraw(&server, &later, 0);
+    erase_john(&server);
+    let sql = format!(
+        "SELECT count(*) FROM record WHERE session = '{call}' AND party = 0
+            AND purpose = 'record' AND person IS NULL"
+    );
+    let count = number(&server, &sql);
+    assert_eq!(count, 3, "a yes, and the first and the last no");
+    server.restart(|files| files.restore(&backup));
+    assert_eq!(number(&server, &sql), count);
+}
+
+/// The yes was on its way when he said no in another call. The no is one of the line then, with the
+/// time at which he said it.
+#[test]
+fn a_no_that_stays_when_the_name_goes_keeps_its_time() {
+    let server = server("no-keeps-time");
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    let yes = said(&server.time(), 0, "record", true);
+    server.advance(5 * SECOND);
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    withdraw(&server, &his, 0);
+    erase_john(&server);
+    assert_eq!(send(&server, &call, &yes), refused(409, "said-before"));
+    assert!(!server.is_yes(&call, "record"));
+    server.advance(20 * SECOND);
+    send(&server, &call, &said(&server.time(), 0, "record", true)).expect("filed");
+    assert!(server.is_yes(&call, "record"));
+}

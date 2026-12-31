@@ -283,6 +283,11 @@ fn the_metrics_say_what_waits_and_name_nobody() {
         assert!(!text.contains(name), "{name}: {text}");
     }
     server.stop();
+    // The next start says the same.
+    let service = Service::open(&server.files.places(), None, Clock::default(), None);
+    let waiting = service.expect("a service").count_holds().expect("a count");
+    let (disputes, holds, said) = waiting.expect("some wait");
+    assert_eq!((disputes, holds, ms(&said.into()) / 1000), (1, 1, oldest));
 }
 
 #[test]
