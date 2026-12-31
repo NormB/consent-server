@@ -38,6 +38,7 @@ consent-client --help > /dev/null
 | `ask` | Asks "may I?" and prints the answer. Exit status 0 is a yes, 1 a no, 3 no answer |
 | `run ... -- COMMAND` | Starts a command only after a yes. If the yes has an age limit, it is renewed, and the command is ended when the yes ends. It is told to end up to 5 seconds before. It also ends when `consent-client` itself is ended, in whatever way, and what it leaves behind ends with it. A process that begins a process group of its own is not reached |
 | `gate` | Lets rtpengine record only while there is a yes |
+| `watch ... -- COMMAND` | Starts a command for each call whose files have to go, stay or be looked at: [the page about it](https://consent-server.com/docs/files/) |
 | `withdraw` | Takes back what was agreed to, for a line or with a reference |
 | `ready` | Says whether the server can answer yes to anybody. Exit status 0 if so, 1 if every answer is no, 3 no answer |
 | `request` | Sends any request of the [interface](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#the-interface) |
