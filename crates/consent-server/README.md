@@ -171,7 +171,7 @@ place than beside the database:
 ```sh
 kill "$(cat server.pid)"
 while kill -0 "$(cat server.pid)" 2> /dev/null; do sleep 0.1; done
-consent-server verify --data data --stop-log stop-log | head -1
+consent-server verify --data data --stop-log stop-log | sed -n 1p
 ```
 
 ```text
@@ -259,6 +259,9 @@ from = "record"
   `source-withdrawn`. It ends with a yes to this purpose in a later answer: somebody can choose the
   text and not the sound. In one answer the no wins.
 - **A yes holds only while that to the source does.** A yes names both records, the source in `sources`.
+- **A yes to the source for less limits this one.** After "a summary only" of the recording, or a yes to it for
+  fewer days, this one is for no more, whichever of the two came first. It reaches as far as a no to the source
+  would, and it needs no level.
 - **Nobody has to be asked for the source.** For captions that are not stored, a yes to `transcribe`
   is enough. So is one that somebody gives when their yes to the source is over.
 - **The rule may not be weaker than that of the source**, as with a transcript.
@@ -492,7 +495,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/replies` | `reply` | `channel`, `from` and `text` of an answer. A NO counts for each question of the last day to somebody with this contact, whichever way the question went. For a day after a restore, a NO is one to all that is in this person's name, and `reached` is `person` |
 | `POST /v1/decisions` | `ask` | May I? `purpose`, `session`, `used_by`, and if wanted `recipient`, `detail` |
 | `POST /v1/decisions/ID/renew`, `/end` | `ask` | The same question again; the act is over |
-| `POST /v1/sessions/ID/agreed` | `record` | The intervals in which the consent that the rule needs was there, without the time in which another call had the same Call-ID, as long as both began within a day. A no ends one when it was said, if its `at` is earlier than the request. A yes for less does the same to the one whose place it takes. **What an answer gave you before a late no came, nobody can take back:** ask again before you hand the recording on |
+| `POST /v1/sessions/ID/agreed` | `record` | The intervals in which the consent that the rule needs was there, without the time in which another call had the same Call-ID, as long as both began within a day. A no ends one when it was said, if its `at` is earlier than the request. A yes for less does the same to [each one that it reaches](#for-how-much). The times are as exact as the clocks: to within 10 seconds. **What an answer gave you before a late no came, nobody can take back:** ask again before you hand the recording on |
 | `GET /v1/recordings?recorder=NAME` | `record` | The calls that a gate is to look after |
 | `POST /v1/withdrawals` | `stop` | `session` and `party`, or `reference` and `call_date`, and then `delete` and `client` too if wanted; `purpose` for one use only, `recipient` for one recipient. If one of these is wrong, the answer is 400 and the stop counts all the same, for everything if need be. Beside `code` and `detail` it has the members of a good answer, so `reached` says whether it was for this call only. The same holds for an objection, a dispute and a no in an answer. After 64 for single recipients or for purposes that the rules do not name, the next one is for all |
 | `POST /v1/objections` | `stop` | Ends each [legitimate interest](#call-data-without-a-yes) in the data of a call, or of all calls of a person: `session` and `party`, or `reference`, `call_date` and `client` |
@@ -504,7 +507,7 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about`. While it is open, each answer about this line or person is no, also if one party is enough and this one did not answer. The same one again has `already` and the same `dispute` |
 | `GET /v1/disputes/ID` | `audit` | The calls in which the name was claimed, the records, and who relied on them |
 | `POST /v1/disputes/ID/close` | `resolve` | `by`, `reason`, `outcome` (`same-person` or `other-person`), `calls`. With `other-person`, `calls` are those in which it was somebody else, or the one that the dispute is about. A call in which nobody was taken for this person gives 404, and the dispute stays open. If a call has the name on more than one line, the answer is 409 `which-lines` with their places: say in `lines` which it was, each as `session` and `party`. What was said on a line stays with it, and what was said there for all calls stays with each line that is named. A yes for all calls from a call that is deleted never counts again |
-| `PUT /v1/people/ID`, `DELETE` | `contacts` | All `contacts` of a person, and `staff`; a number that was taken out and is put in again, or whose person was erased and is on file again, has no STOP of before; erases a person |
+| `PUT /v1/people/ID`, `DELETE` | `contacts` | All `contacts` of a person, and `staff`; a number that was taken out and is put in again, or whose person was erased and is on file again, has no STOP of before; a STOP is about the contact for which it came, so before you put a number on file for somebody else, look in your own records whether STOP came from it; erases a person |
 | `POST /v1/release` | `resolve` | Opens a server that is closed, or confirms its clock [after 7 days without an entry](#how-long-it-is-kept): `by`, `reason`. If no copy of a stop can be read, the answer is 409 `unread-acts` with the numbers. Name them in `give_up` if there is no better copy. Without a good stop log it is 409 `which-database`: say in [`database`](#without-a-good-stop-log) which one this is |
 | `GET /v1/journal?from=N` | `audit` | The entries, which name nobody |
 | `GET /v1/records/HANDLE/decisions` | `audit` | Every program that was told yes because of a record |
@@ -551,6 +554,26 @@ Otherwise the answer is 409 `said-before`, and to a code it is `not-confirmed`. 
 counts if it is said again. A yes that was seen more than 10 seconds before or after it came is `late` for each
 purpose, and is not filed. A late no counts. A yes for less that is refused changes nothing: the earlier yes goes
 on until you ask again. If you cannot ask, send a no.
+
+### For how much
+
+The last answer says for how much and for how long, wherever a no in its place would count:
+
+- After "a summary only" in this call, the whole of this call is a no, also if there is an earlier yes for all
+  calls. Other calls go on. After "a summary only" for all calls it is so in each call from this one on.
+- Without a `recipient` it is about each of them. A summary for Acme says nothing about Globex. A question that
+  names no recipient is reached by each one.
+- It counts for each line with the name of the person, also if nobody has shown that it is them, and for
+  whoever gets the name of the line later. What another line of theirs agreed to for itself goes on. As a
+  yes it counts only where a yes does.
+- A yes for fewer days ends each earlier one that it reaches no later than itself. Without `days` a yes of a
+  line is for 90 days, so it ends an earlier one for 365 days in this call then too.
+- After a no, a yes to "a summary only" ends that no for a summary. For the whole the no stays, also with
+  `parties = "one"`. A yes whose days are over has ended the no all the same: the reason is then `expired`, and with
+  `parties = "one"` the yes of somebody else is enough.
+- A later yes for more brings it back. If it came less than 10 seconds after the one for less, from another
+  call 20, nobody can tell which was the last one, and the one for less holds. The answer is still 200: it is
+  filed. **What counts now, only `POST /v1/decisions` says.** If it is a no, ask again.
 
 ### Two lines of one person
 
@@ -713,7 +736,10 @@ in the stop log, before the server says that it is done.
   apart from it: whoever has both can read the contacts.
 - At each start the server compares both. If the database is behind, it does again what the
   stop log has, and begins a new epoch. A yes that was lost stays lost. If it was for less than an earlier
-  one, for fewer days or only for a summary, the earlier one ends too, from the call of the lost one on.
+  one, for fewer days or only for a summary, the earlier one ends too: for all calls from the call of the
+  lost one on, or for this call alone. In that call the line then is `withdrawn` until it says a yes again, and
+  with `parties = "one"` that is a no for the whole call. What it said here before a release, when two
+  stop logs came together, has to be said again too.
 - For a day after that, a NO from a known contact opens a dispute about all that is in this person's name,
   because nobody can tell any more what was asked. It is no until staff have closed it. The answer names it
   in `disputes`.
@@ -740,6 +766,8 @@ in the stop log, before the server says that it is done.
 - A copy from before a deletion has the call again if the deletion is older than `record_days` and a year. If
   somebody disputes that call before the server removes it, or a NO by text message opens a dispute about all
   that they said, its data stays until staff close the dispute. Nothing is allowed meanwhile.
+  A hold on a call that such an old copy brought back keeps it as that copy had it: what was said about it since is
+  not in its answers.
 - If the stop log is missing, older or changed, **every answer is no** until a member of staff
   has looked and sent `POST /v1/release`. That is in the journal.
 
@@ -755,6 +783,10 @@ do not put the release off, and do not lose this database before it.
 login of staff and a signed number show nothing then, nor does a number that was signed before the
 release: report the login again, and send a new token. A deletion of a call counts as a no at once, and its data go after
 the release. What is too old stays until then too. All else that somebody takes back, and a hold, is taken.
+**While the server is closed, send each dispute as always, and once more with `about` and the same call.** The database can
+have another name on that line than the stop log: then the dispute is open for both after the release. If the line has no
+name here, the second one gets 404 `unknown-party`, and the first one is filed. A no of the line counts for the other name
+from the release.
 A STOP or a NO from a number that only the stop log has on file is done at the release. After a NO the staff
 then finds a dispute about all in this person's name.
 
@@ -774,8 +806,8 @@ If the mark or the last checkpoint beside the stop log is of a later time than t
 backup: `current` gets 409 `older-database`. **What the server cannot prove, it takes from you. If you say
 `current` about a backup, what was taken back since then can count again.** After `restored`, do again
 each deletion and each erasure since the backup, from your own records: nothing here knows of them. The answer
-says that too. **If an erasure gets 404, send `PUT /v1/people/ID` with `"contacts":[]` first, and then the erasure
-again:** the stop log can still have the id of somebody whom the backup does not have on file.
+says that too. **If an erasure after a restore gets 404, that does not say that nothing is held about them: send
+`PUT /v1/people/ID` with `"contacts":[]`, and then the erasure again.** The stop log can still have their id.
 A reference that somebody got after the backup is not known here either, so it deletes nothing. A call that has
 no other one stays until `[keep]` ends its data, if `record_days` is set. An erasure of the person takes what
 names them out of it, and does not delete the call.
@@ -802,7 +834,12 @@ line. The server does not guess. The release gets 409 `two-stories`, nothing is 
 2. Send the same release again, with these numbers in `two_stories`. If they have changed since, it is refused again.
 3. Send `PUT /v1/people/ID` for everybody in your own system. `"ask_again":true` in the answer says that the
    server still knew a no of theirs. It counts again until they agree anew. Whoever sent STOP gets no messages under
-   this id any more.
+   this id any more. A STOP or a NO that comes from their number before this request is kept for them only if nobody else
+   has that number on file, so send it soon after the release. Then name again each line whose name got `ask-again`:
+   the server did not keep that name. Until then a no that is said on that line for all calls reaches only that call, and
+   its answer says so. The no of before counts from this request. If a call was still going on then, and its line gets the name
+   only afterwards, `/agreed` names the time until this request: remove by hand what was recorded after the person said
+   no. If you do not know when that was, remove the recording from its beginning.
 4. Look at `GET /v1/holds`. The calls whose data this server has are there with the `reason` `two-stories`. They do not
    age, and nobody in them can be erased until you end that hold: `POST /v1/sessions/ID/hold/end` with `by` and
    `"reason":"two-stories"`. The call stays in doubt. A dispute about somebody who went off file that was closed since
@@ -836,6 +873,27 @@ taken over. The answer names it in `left_out`, with the call, why and since when
 **0.3 starts with neither of the two.** So the way back is the backup of both, together. What was taken
 back after the update is in none of them, and 0.3 cannot tell: send those stops again, from your own records,
 before you let anybody ask.
+
+### Before an update to 0.4.1
+
+The format of the database stays the same. What changes is what a yes on file is good for: the
+[last one says for how much](#for-how-much). No command lists the calls that this concerns, so go through
+these steps before the first start of 0.4.1:
+
+1. **Back up.** Stop the server, and copy the directory of `--data` and that of `--stop-log` in one go. Start it
+   again for the next steps.
+2. **Look who can be concerned,** in your own records of what people were asked: whoever said "a summary only", or
+   a yes for fewer days or without `days`, and has another yes for more. From 0.4.1 on the one for less counts.
+3. **Recordings that must stay:** put a hold on each of these calls while the old version still runs. A recorder can
+   remove what `/agreed` no longer names, and a hold stops that. It is no yes, and it does not end by itself:
+
+   ```sh
+   curl --cacert ca.pem -H "Authorization: Bearer $(cat staff.token)" -H "Content-Type: application/json" \
+     -d '{"by": "A. Clerk", "reason": "legal-hold"}' https://localhost:8443/v1/sessions/ID/hold
+   ```
+
+4. **If you need more than a summary, or for longer:** ask these people again, after the update. A new yes counts at
+   once, and an earlier recording gets no yes by it for the time before.
 
 ## Certificates
 

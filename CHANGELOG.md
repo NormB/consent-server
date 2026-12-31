@@ -8,14 +8,6 @@ where to read more.
 
 ## [Unreleased]
 
-### Changed
-
-- **`consent-server`: an answer checks the signature of each record once, not each time.**
-  - Effect: A renewed yes with 22 records took 0.27 ms in place of 1.56. A record changed in the database is still an error.
-  - Limit: The first question after a start checks all of them.
-- **`consent-server`: a start with a long stop log and many deletions is faster.**
-  - Effect: With 88,000 acts, 16,000 of them deleted, this check takes 0.09 seconds in place of 0.9. `verify` does it too.
-
 ### Added
 
 - **Website: a page lists the standards and drafts, each with its status.**
@@ -52,6 +44,63 @@ where to read more.
   - Effect: Both people of a call hear a text and press a key, and the call is recorded after a yes.
   - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
   - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
+
+## [consent-server 0.4.1] - 2026-12-31
+
+This release contains security fixes. Install it.
+
+### Changed
+
+- **`consent-server`: the last yes says for how much, wherever a no would count.**
+  - Effect: After "a summary only" the whole is a no, also beside a yes for all calls. That holds for each yes on file too.
+  - Do: Before the first start of 0.4.1, follow the four steps in the README.
+  - Limit: `/agreed` for the whole then ends at that answer. A recorder can remove what came after it, unless the call is on hold.
+  - Docs: [Before an update to 0.4.1](crates/consent-server/README.md#before-an-update-to-041), [for how much](crates/consent-server/README.md#for-how-much)
+- **`consent-server`: after a no, "a summary" ends it for a summary only.**
+  - Effect: For the whole the no stays, also after a yes to all of it in between, and also with `parties = "one"`.
+- **`consent-server`: a yes without a recipient limits those that name one.**
+  - Effect: After "a summary" without a name, Acme gets a summary. One for Acme limits a question without a recipient, and not Globex.
+- **`consent-server`: a yes for fewer days ends the earlier ones that it reaches.**
+  - Effect: "Acme, 365 days", then a yes without recipient and days: Acme's ends after 90 days, the default of a line.
+  - Do: Send `days` with each yes.
+- **`consent-server`: the name on a line is enough for a yes to limit others.**
+  - Effect: "A summary" on a line taken for John limits his yes for all calls there, without a proof. It can get the name later.
+- **`consent-server`: for how much a line agreed stays with it when the name goes.**
+  - Effect: That is so if it was somebody else. After an erasure the line has a no from the time of the yes for less.
+  - Limit: Also after a yes for fewer days, so what was recorded in those days has no yes then.
+- **`consent-server`: of two yeses within 10 seconds, the one for less holds.**
+  - Effect: From two calls it is 20 seconds. The answer is 200, and a decision can say `not-covered`, or after a no `withdrawn` or `refused`.
+  - Do: Ask again.
+- **`consent-server`: "a summary" of the recording limits its transcript wherever a no would.**
+  - Effect: Also for fewer days, and below the rule's level. A later yes to everything without a name leaves Acme's summary.
+- **`consent-server`: after a restore, a line whose lost yes was for less has none.**
+  - Effect: It is a no in that call, with `parties = "one"` for everybody in it. Other calls go on.
+  - Do: Ask again in that call.
+- **`consent-server`: a line keeps the first no of a person for each newer copy too.**
+  - Effect: When the name goes, `/agreed` ends at the no that was said first, also if a newer copy is put back afterwards.
+- **`consent-server`: nobody is added to a call whose data was removed.**
+  - Effect: Such a call stays empty when staff open the server after a restore, with an older or a newer copy.
+- **`consent-server`: the README says which lines to name again after a release.**
+  - Effect: A name that got `ask-again` is not kept, also after the person is on file again.
+  - Do: Put the person on file, and then name the line again.
+  - Limit: Until then a no for all calls on that line reaches only that call. Its answer says so.
+  - Docs: [Two stories](crates/consent-server/README.md#two-stories)
+- **`consent-server`: an answer checks the signature of each record once, not each time.**
+  - Effect: A renewed yes with 22 records took 0.27 ms in place of 1.56. A record changed in the database is still an error.
+  - Limit: The first question after a start checks all of them.
+- **`consent-server`: a start with a long stop log and many deletions is faster.**
+  - Effect: With 88,000 acts, 16,000 of them deleted, this check takes 0.09 seconds in place of 0.9. `verify` does it too.
+
+## [consent 0.4.1] - 2026-12-31
+
+This release contains security fixes. Install it.
+
+### Changed
+
+- **`consent`: the last yes says for how much, wherever a no would count.**
+  - Effect: A later yes for a summary, or one that ends sooner, limits each earlier one that it reaches. So a no ends only that far.
+- **`consent`: a record can say which other yeses it limits.**
+  - Effect: `Record::limits_until` is new, and without it the numbers decide. With `Record::only_limits` a yes that ended still limits.
 
 ## [consent-server 0.4.0] - 2026-12-30
 

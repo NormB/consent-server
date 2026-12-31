@@ -155,10 +155,12 @@ name for the time since the last restore. When it changes, recorders throw away 
 {"allow":false,"reasons":[{"code":"refused","party":0}]}
 ```
 
-**The no is there, and you decided nothing.** Three things are different from before:
+**The no is there, and you decided nothing.** Four things are different from before:
 
 - **Calls and yeses since the backup are lost.** A question about such a call gets `404 unknown-session`, and that is
   no yes.
+- **If the last yes was for less, such as a summary only, and is lost, the line has a no in that call.** An earlier yes for
+  more does not count there again. Ask once more.
 - **For one day, a NO that comes from a known contact opens a [dispute](@/docs/disputes.md).** The server cannot tell any more
   which question it belongs to. So look at `./as staff GET /v1/holds`.
 - **If the machine lost its power,** what came in the last ten minutes before that can be missing.
@@ -192,7 +194,11 @@ The server runs, but it is **closed**. It cannot know whether its database is th
 {"allow":false,"reasons":["not-ready"]}
 ```
 
-**A no still counts while the server is closed.** But it is in the database alone, and the answer has `"second_copy":false`. So
+**While the server is closed, send each ["that was not me"](@/docs/disputes.md) as always, and once more with `about` and the same call.** The
+database can have another name on that line than the stop log: then the dispute is open for both after the release. If the line has no name here,
+the second one gets `404 unknown-party`, and the first one is filed.
+
+**A no still counts while the server is closed.** For a name that only the stop log has on that line, it counts from the release. But it is in the database alone, and the answer has `"second_copy":false`. So
 do not wait for days, and do not lose this database now. A no from a line that you named for one of your staff
 counts for them in all calls, also without a login. Everything that could help a yes gets `503 not-ready`: a new call, a yes, an erasure, the end of
 a hold. Send it again after the release. If you use [logins of staff or signed numbers](@/docs/glossary.md), report these again too: they show nothing

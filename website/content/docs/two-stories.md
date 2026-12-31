@@ -188,6 +188,12 @@ Here we do it with the customer, although they were erased, to show the answer:
 `"ask_again":true` says that the server still knew a no under this id. It counts again until they agree anew. Do not wait with this step: until
 then, a call in which you name one of these people is no for good too.
 
+Then name again each line whose name got [`ask-again`](@/docs/codes.md#ask-again): the server did not keep that name. Until then a no that is
+said on that line for all calls reaches only that call, and its answer says so.
+
+The no of before counts from this request. If a call was still going on then, and its line gets the name only afterwards, `/agreed` names the time
+until this request: remove by hand what was recorded after the person said no. If you do not know when that was, remove the recording from its beginning.
+
 ### 4. Look at the calls
 
 <!-- docs-test: exit 1 -->

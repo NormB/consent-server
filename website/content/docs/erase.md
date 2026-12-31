@@ -144,6 +144,8 @@ beside the recording in your own system. What is too old goes by itself if you s
 ## What is left
 
 - **Each no of the person** stays with the line on which it was said. An erasure must not turn a no into a yes.
+- **A no in the place of a yes for less.** If the person agreed to everything and later only to a summary, or for fewer days,
+  the line has a no from that later time on.
 - **The entries of the [journal](@/docs/glossary.md#journal).** They name nobody.
 - **Codes for the calls,** made with a secret key, for one day after each call ends.
 - **Copies that you made.** An old backup, or an old copy of the stop log, still has the person. Delete those when you
@@ -152,7 +154,8 @@ beside the recording in your own system. What is too old goes by itself if you s
 ## If it does not work
 
 - [`409 held`](@/docs/errors.md#held): a hold or an open dispute. `./as staff GET /v1/holds` lists both.
-- `404 unknown-person`: this name is not on file. Perhaps the person was erased already.
+- `404 unknown-person`: this name is not on file. Perhaps the person was erased already. After a restore it does not say
+  that nothing is held about them: [do this first](@/docs/restore.md#both-lost).
 - [`503 not-ready`](@/docs/errors.md#not-ready): the server is closed. Send the erasure again after the release.
 
 ## Next

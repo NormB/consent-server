@@ -7,8 +7,8 @@ weight = 26
 group = "run"
 +++
 
-This page is for you if a server with version 0.3 runs already. If you begin now, you do not need it. Which version do you
-have?
+This page is for you if a server with an earlier version runs already. If you begin now, you do not need it. The steps are for
+0.3. **If you have 0.4.0, go to [from 0.4.0 to 0.4.1](#to-0-4-1).** Which version do you have?
 
 ```sh
 consent-server --version
@@ -119,6 +119,23 @@ And three requests are new:
 
 **A no for all calls has no end from 0.4 on.** If you know of somebody who said one longer ago than a year and the days of `record_days`, ask
 them again.
+
+## From 0.4.0 to 0.4.1 {#to-0-4-1}
+
+The format of the database stays the same. What changes is what a yes on file is good for: **the last one says for how much.**
+After "a summary only", a program that asks for the whole call hears `not-covered`, also if the same person agreed to everything
+before. No command lists the calls that this concerns. So do this while 0.4.0 still runs:
+
+1. **Back up:** stop the server, copy both directories as in [step 3](#3-stop-it-and-copy-both-directories), and start it again.
+2. **Look who can be concerned,** in your own records of what you asked: whoever said "a summary only", or a yes for fewer days or
+   without `days`, and has another yes for more.
+3. **Recordings that must stay:** put a [hold](@/docs/stop.md#hold) on each of these calls. A recorder can remove what is no longer
+   agreed to, and a hold stops that. It is no yes, and one of your staff has to end it.
+4. Change the program and start, as in [step 5](#5-change-the-program-and-start). The line about the new format does not come.
+5. **If you need more than they said last, ask these people again.** A new yes counts from then on.
+
+`consent-client` did not change. The [exact rules](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#for-how-much)
+are in the README.
 
 ## The way back
 

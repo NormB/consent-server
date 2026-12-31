@@ -113,7 +113,7 @@ no error: its [reasons](@/docs/errors.md#reasons) are there too.
 | <code id="which-database">which-database</code> 409 | A release without a good stop log has to say which database this is | [Read this first](@/docs/restore.md) |
 | <code id="older-database">older-database</code> 409 | You said `current`, but the database is older than what is known | [Read this first](@/docs/restore.md) |
 | <code id="two-stories">two-stories</code> 409 | The database and the stop log contradict each other. Nothing was done | [Copy the database, and send the numbers back](@/docs/two-stories.md) |
-| <code id="ask-again">ask-again</code> 409 | A release took this person off file. The call is no for good | [Put them on file again](@/docs/two-stories.md#3-put-your-people-on-file-again) |
+| <code id="ask-again">ask-again</code> 409 | A release took this person off file. The call is no for good | [Put them on file again](@/docs/two-stories.md#3-put-your-people-on-file-again), and then name the line again |
 | <code id="unread-acts">unread-acts</code> 409 | Some stops can be read in no copy | Look for a better copy. If there is none, name the numbers in `give_up` |
 | <code id="storage-failed">storage-failed</code> 500 | The disk or the database failed | Look into the log. Is the disk full? |
 | <code id="failed">failed</code> 500 | The server could not finish this request | Look into the log |
