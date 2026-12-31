@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-FileCopyrightText: The consent-server contributors
+set -e
+
+if [ "$1" = configure ]; then
+  systemd-sysusers consent-server.conf
+  systemd-tmpfiles --create consent-server.conf
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    # Not restarted here: a new version can change the format of the database, and the
+    # only way back is a backup from before.
+    if [ -n "$2" ] && systemctl --quiet is-active consent-server.service; then
+      echo "consent-server: version $2 still runs. Make a backup, then: systemctl restart consent-server"
+      echo "consent-server: https://consent-server.com/docs/restore/#make-a-backup"
+    fi
+  fi
+fi

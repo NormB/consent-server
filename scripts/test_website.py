@@ -220,6 +220,11 @@ class Check(unittest.TestCase):
         (self.out / ".env").write_text("x")
         self.assertEqual(self.problems(), ["robots.txt is missing", ".env is a hidden file"])
 
+    def test_an_old_version_is_found_in_the_name_of_a_file_and_of_an_image(self):
+        for text in ("./consent-server_0.4.1-1_$arch.deb", "ghcr.io/normb/consent-server:0.4.1"):
+            self.assertEqual(list(website.other_versions(text, {"consent-server": "0.4.2"})), ["consent-server 0.4.1"])
+            self.assertEqual(list(website.other_versions(text, {"consent-server": "0.4.1"})), [])
+
     def test_security_txt_is_renewed_in_time(self):
         self.assertEqual(self.problems(datetime.date(2027, 11, 1)), [])
         self.assertEqual(len(self.problems(datetime.date(2027, 11, 2))), 1)

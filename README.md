@@ -20,7 +20,10 @@ cargo install --locked consent-client
 ```
 
 install the newest versions from [crates.io](https://crates.io/crates/consent-server). It needs Rust
-1.89 or later and a C compiler. [Get started](https://consent-server.com/docs/getting-started/)
+1.89 or later and a C compiler. From 0.4.2 on, each [release](https://github.com/NormB/consent-server/releases)
+also has programs that need no compiler, for Linux on x86_64 and aarch64: archives and Debian packages.
+The server is a container image too, `ghcr.io/normb/consent-server`.
+[Without a compiler](crates/consent-server/README.md#without-a-compiler) has the steps. [Get started](https://consent-server.com/docs/getting-started/)
 plays a call on your own machine, without a telephone system.
 
 > [!IMPORTANT]

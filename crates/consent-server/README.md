@@ -24,15 +24,63 @@ withdrawal, dispute, and protection against a restored backup. **The check of si
 
 ## Install
 
-It needs Linux or another Unix, [Rust](https://rustup.rs/) 1.89 or later and a C compiler:
+[Without a compiler](#without-a-compiler) has ready programs for Linux. To build it, you need Linux or
+another Unix, [Rust](https://rustup.rs/) 1.89 or later and a C compiler:
 
 ```bash
-cargo install --locked consent-server consent-client
+cargo install --locked consent-server
+cargo install --locked consent-client
 ```
 
 This installs the newest version on [crates.io](https://crates.io/crates/consent-server), and the page
 there describes that version. This page is about the code beside it, which can be newer: `cargo install
 --locked --git https://github.com/NormB/consent-server consent-server consent-client` installs that.
+
+### Without a compiler
+
+From 0.4.2 on, each [release on GitHub](https://github.com/NormB/consent-server/releases) has the
+program for Linux on x86_64 and aarch64, as an archive and as a Debian package, and there is a container
+image for both. The program is static: it needs no library of the system, and so runs on any
+distribution. `consent-client` has releases of its own, for a machine that only asks.
+
+**The Debian package** is for Debian and Ubuntu. It makes the user `consent`, the directories
+`/etc/consent-server` and `/var/lib/consent-server`, and a unit for systemd. It starts nothing:
+[run it as a service](https://consent-server.com/docs/service/) has what comes next. An update does not
+restart a server that runs. Make a backup first, then restart it yourself:
+
+```bash
+arch=$(dpkg --print-architecture)
+gh release download consent-server-v0.4.2 --repo NormB/consent-server
+sha256sum -c --ignore-missing SHA256SUMS
+sudo apt install "./consent-server_0.4.2-1_$arch.deb"
+```
+
+**The archive** also has the unit, the licenses of everything in the program, and beside it a
+list of its crates (SBOM, CycloneDX):
+
+```bash
+name=consent-server-0.4.2-$(uname -m)-unknown-linux-musl
+tar -xzf "$name.tar.gz"
+sudo install "$name/consent-server" /usr/local/bin/
+```
+
+[Checking a release](https://github.com/NormB/consent-server/blob/main/RELEASING.md#checking-a-release)
+shows which commit and which workflow the files and the image came from.
+
+**The container image** has the server, its health check and the certificates of public
+authorities, but no shell. It runs as the user 65532, or as the one that you name.
+[Run it in a container](https://consent-server.com/docs/container/) has every command.
+
+- The stop log is in a volume of its own, `/var/lib/consent-stop-log`. Take a directory on another disk
+  for it. Without a volume, it is gone with the container, and then every answer is no.
+- The health check asks for the metrics, so the container is unhealthy without
+  `--metrics 127.0.0.1:9090`. It says that the server answers, and not that it is ready: a closed
+  server needs a person, and a new start does not open it. Kubernetes ignores the health check of an
+  image: give it `/usr/local/bin/consent-health` as an `exec` probe.
+- The private key of the certificate has to belong to the user of the container, with the mode 0600.
+- `--message-command` needs a program in the image. There is none, so build an image of your own on
+  this one.
+- There is no tag `latest`: choose a version.
 
 ## Try it
 

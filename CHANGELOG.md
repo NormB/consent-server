@@ -10,6 +10,19 @@ where to read more.
 
 ### Added
 
+- **`consent-server`, `consent-client`: programs to download, which need no compiler.**
+  - Effect: Static ones for Linux on x86_64 and aarch64, as archives and Debian packages, with checksums, an attestation and an SBOM.
+  - Limit: On other systems, such as macOS, `cargo install` stays the way.
+  - Docs: [Without a compiler](crates/consent-server/README.md#without-a-compiler)
+- **`consent-server`: the Debian package makes the user, two directories and a unit.**
+  - Effect: It starts nothing, and an update does not restart a server that runs. Your data stay when the package is removed.
+  - Do: Make a backup before each update, and restart the server yourself.
+  - Docs: [Without a compiler](crates/consent-server/README.md#without-a-compiler)
+- **`consent-server`: a container image, `ghcr.io/normb/consent-server`.**
+  - Effect: For amd64 and arm64, without a shell, not as root. It works with a read-only file system and no capabilities.
+  - Do: Give the stop log a volume on another disk, and `serve` the option `--metrics 127.0.0.1:9090`, which the health check asks.
+  - Limit: There is no tag `latest`.
+  - Docs: [Without a compiler](crates/consent-server/README.md#without-a-compiler)
 - **Website: a page lists the standards and drafts, each with its status.**
   - Effect: It says who wrote a document, whether it has expired, and what is used here. A weekly check reports what changed.
   - Docs: [Standards and drafts](https://consent-server.com/docs/standards/)

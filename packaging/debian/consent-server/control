@@ -1,0 +1,17 @@
+Package: consent-server
+Version: @VERSION@
+Architecture: @ARCH@
+Section: net
+Priority: optional
+Depends: systemd
+Recommends: ca-certificates, consent-client
+Maintainer: The consent-server contributors
+Homepage: https://consent-server.com/docs/service/
+Description: answers "may I?" before a call is recorded
+ A telephone system tells consent-server who is in a call and what they
+ answered. A recorder asks it before it records, and again while it records.
+ The answer is yes only if everybody who has to agree has agreed. It is one
+ program with one SQLite file.
+ .
+ The package makes the user consent and two directories, and starts nothing:
+ the server first needs a second disk, rules, tokens and a certificate.

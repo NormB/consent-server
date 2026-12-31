@@ -28,7 +28,7 @@ STEPS = {
     # Only GitHub knows who signed a commit, and the title and the text of the pull request.
     # So this step runs for a pull request that has the record too.
     ("ci.yml", "repository / Commit messages and sign-offs"): ("5df55804", "commit messages"),
-    ("ci.yml", "repository / Does the change concern the Rust code?"): ("fd2cb3d1", "no check: the script runs the Rust checks for each change"),
+    ("ci.yml", "repository / Does the change concern the Rust code?"): ("636cb70f", "no check: the script runs the Rust checks for each change"),
     ("ci.yml", "repository / The record of the owner's own checks"): ("0cb8cb65", "only GitHub: it looks for what the script leaves there"),
     ("ci.yml", "rust / actions/checkout"): ("aaccb973", SETUP),
     ("ci.yml", "rust / Install the toolchain and the pinned tools"): ("d8ce717e", SETUP),
@@ -51,6 +51,25 @@ STEPS = {
     ("pages.yml", "build / Build and check"): ("6978efd2", "website"),
     ("pages.yml", "build / Every crate version the site names is on crates.io"): ("451c1ce1", "website"),
     ("pages.yml", "build / Keep the result for the next job"): ("33c9d866", REPORT),
+    ("programs.yml", "build / actions/checkout"): ("aaccb973", SETUP),
+    ("programs.yml", "build / Install the toolchain"): ("b27cbaf0", SETUP),
+    ("programs.yml", "build / Build consent-server"): ("2abe72f8", "programs"),
+    ("programs.yml", "build / Build consent-client"): ("2d8551bf", "programs"),
+    ("programs.yml", "build / Unpack the archives and use the programs"): ("8254ed75", "programs"),
+    ("programs.yml", "build / actions/upload-artifact"): ("94221c41", REPORT),
+    ("programs.yml", "build / actions/upload-artifact 2"): ("5cd83446", REPORT),
+    ("programs.yml", "build / actions/upload-artifact 3"): ("b9235ab4", REPORT),
+    ("programs.yml", "image / actions/checkout"): ("aaccb973", SETUP),
+    ("programs.yml", "image / actions/download-artifact"): ("dcaa7009", SETUP),
+    ("programs.yml", "image / Put the image for both platforms together"): ("0ec46213", "only GitHub: it needs the programs for both processors"),
+    ("programs.yml", "image / actions/upload-artifact"): ("6551c75a", REPORT),
+    ("programs.yml", "try-image / actions/checkout"): ("aaccb973", SETUP),
+    ("programs.yml", "try-image / actions/download-artifact"): ("52f513f4", SETUP),
+    ("programs.yml", "try-image / actions/download-artifact 2"): ("0e67e500", SETUP),
+    ("programs.yml", "try-image / Run it as the README says, confined"): ("19945c88", "only GitHub: it needs the image for both processors"),
+    ("programs.yml", "debian / actions/checkout"): ("aaccb973", SETUP),
+    ("programs.yml", "debian / actions/download-artifact"): ("52f513f4", SETUP),
+    ("programs.yml", "debian / Install them and start the service"): ("c6e2db32", "only GitHub: it needs a machine that is thrown away"),
     ("recorder.yml", "rtpengine / actions/checkout"): ("aaccb973", SETUP),
     ("recorder.yml", "rtpengine / Install the toolchain and cargo-nextest"): ("a87674f3", SETUP),
     ("recorder.yml", "rtpengine / Test"): ("e2d82350", "rtpengine"),
@@ -60,15 +79,20 @@ STEPS = {
 
 
 def steps(text):
-    """("job / name", digest) of each step that a pull request runs."""
+    """("job / name", digest) of each step that a pull request runs. A name that a job has
+    twice gets a number."""
     for job in re.split(r"^  (?=[\w-]+:$)", text.split("\njobs:\n", 1)[1], flags=re.M)[1:]:
         condition = re.search(r"^    if: (.*)$", job, re.M)
         if condition and any(one in condition[1] for one in ELSEWHERE):
             continue
+        seen = {}
         for step in re.split(r"^      - ", job.split("    steps:\n", 1)[1], flags=re.M)[1:]:
             # Not the comments, and not the commit of an action, which Dependabot moves.
             plain = re.sub(r"^\s*#.*\n|@[0-9a-f]{40}.*", "", step, flags=re.M)
             name = re.match(r"(?:name|uses): (.*)", plain)[1]
+            seen[name] = seen.get(name, 0) + 1
+            if seen[name] > 1:
+                name = f"{name} {seen[name]}"
             yield f"{job.split(':')[0]} / {name}", hashlib.sha256(plain.strip().encode()).hexdigest()[:8]
 
 
@@ -107,7 +131,7 @@ class BeforePr(unittest.TestCase):
 
     def test_a_part_runs_for_each_file_that_its_workflow_runs_for(self):
         conditions = dict((part, form) for form, part in re.findall(r"^if touches '([^']+)'; then\n  part \"([^\"]+)\"", SCRIPT, re.M))
-        self.assertEqual(set(conditions), {"rtpengine", "fuzz", "standards"})
+        self.assertEqual(set(conditions), {"rtpengine", "programs", "fuzz", "standards"})
         files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
         for (workflow, _), (_, where) in STEPS.items():
             if where not in conditions:
