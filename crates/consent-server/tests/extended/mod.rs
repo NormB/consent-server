@@ -157,7 +157,13 @@ pub(super) fn server_of_0_3_3() -> Server {
         .filter_map(|line| serde_json::from_str::<Value>(line).expect("a line")["now"].as_i64());
     let end = times.next().expect("a time");
     files.tell_witness(&json!({"old": "0.3.3"}));
+    name_server(&files);
     Server::plain_at(files, end + MINUTE)
+}
+
+/// Without a name a server gives no recorder its list.
+pub(super) fn name_server(files: &Files) {
+    std::fs::write(files.place.join("server-name"), "main").expect("named");
 }
 
 /// Calls that begin by the right clock and go on by a wrong one.
@@ -201,7 +207,7 @@ impl World {
 
     /// One of the steps that the old generator does not have.
     pub(super) fn new_step(&mut self, server: &mut Server, random: &mut Random) {
-        let what = random.below(25);
+        let what = random.below(36);
         self.log.push(format!("new step {what}"));
         let done = match what {
             0..=5 => self.intervals(server, random),
@@ -219,11 +225,287 @@ impl World {
             16 => self.same_time(server, random),
             17 => self.of_a_summary(server, random),
             18..=23 => self.for_less(server, random),
+            24 | 25 => self.refused_less(server, random),
+            26 => self.less_to_closed(server, random),
+            27 => self.report_twice(server, random),
+            28 => self.staff_delete(server, random),
+            29 => self.starts_again(server, random),
+            30..=34 => self.recorder_works(server, random),
             _ => self.clerk_agrees(server, random),
         };
         if let Err((status, code)) = done {
             assert!(status < 500 || code == "not-ready", "{code}: {:#?}", self.log);
         }
+    }
+
+    /// Somebody agreed to all of it, and says then "only a summary" or "only for a day" in a way that is
+    /// refused. They can say more again later.
+    fn refused_less(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        (self.is_hasty, self.is_untimed, self.days) = (false, false, 60);
+        let call = self.call_of(server, random, None)?;
+        let yes = json!({"record": true, "transcribe": true});
+        for party in [0, 2] {
+            self.say(server, &call, party, &yes, "key-press", false);
+        }
+        ask_about(server, &call);
+        let party = if self.lines[&call].len() > 2 && random.below(2) == 0 { 2 } else { 0 };
+        server.advance(SECOND * random.one_of(&[1, 30, 3600]).expect("a time"));
+        let ago = SECOND * random.one_of(&[0, 60]).expect("a time");
+        let at = text(server.now().saturating_add_signed(-ago));
+        let mut body = json!({
+            "party": party, "answers": {"record": true}, "by": "key-press", "at": at, "days": 60,
+            "prompt": {"id": "p", "version": 1, "language": "en"}, "detail": "summary",
+            "scope": random.one_of(&["this", "all"]).expect("a scope"),
+        });
+        match random.below(10) {
+            // The text asks for the recording alone, and then only that yes is over.
+            7 | 8 => {
+                body["prompt"]["version"] = 2.into();
+                body["answers"]["transcribe"] = true.into();
+            }
+            0 => (body["detail"], body["days"]) = ("full".into(), 1.into()),
+            1 => body["detail"] = "sumary".into(),
+            2 => body["party"] = 1.into(),
+            3 => (body["detail"], body["days"]) = ("full".into(), "one".into()),
+            4 => body["by"] = "staff-login".into(),
+            5 => body["prompt"] = Value::Null,
+            6 => _ = server.post("switchboard", &format!("/v1/sessions/{call}/end"), &json!({})),
+            _ => {}
+        }
+        let path = format!("/v1/sessions/{call}/evidence");
+        let done = server.post("switchboard", &path, &body);
+        let word = done.map_or_else(|error| error.1, |_| "taken".to_owned());
+        self.made(&format!("a yes for less: {word}"));
+        ask_about(server, &call);
+        // One of a later call, for which it can count too.
+        if random.below(2) == 0 {
+            let later = self.call_of(server, random, Some(JOHN))?;
+            ask_about(server, &later);
+        }
+        if random.below(2) == 0 {
+            self.say(server, &call, party, &yes, "key-press", false);
+            ask_about(server, &call);
+        }
+        if random.below(3) == 0 {
+            server.restart(|_| ());
+            ask_about(server, &call);
+        }
+        Ok(Value::Null)
+    }
+
+    /// John agreed to all of it, and a closed server hears that he wants less: in the call, or by a code
+    /// that was asked for before. After that he can have said more again.
+    fn less_to_closed(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        if !server.is_ready() {
+            return Ok(Value::Null);
+        }
+        (self.is_hasty, self.is_untimed, self.days, self.detail) = (false, false, 60, "full");
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        server.advance(2 * HOUR);
+        let call = self.call_of(server, random, Some(JOHN))?;
+        let yes = json!({"record": true});
+        for party in [0, 2] {
+            self.say(server, &call, party, &yes, "key-press", false);
+        }
+        server.advance(MINUTE);
+        let scope = random.one_of(&["this", "all"]).expect("a scope");
+        let by_code = random.below(2) == 0;
+        let text = if by_code {
+            let items = json!([{"purpose": "record", "scope": scope, "detail": "summary"}]);
+            let code = server.confirm(&call, &json!({"party": 0, "items": items}))?;
+            self.was_asked(server, TEXT_MESSAGE);
+            format!("{} {code}", server.word())
+        } else {
+            String::new()
+        };
+        server.advance(MINUTE);
+        let is_overtaken = random.below(3) == 0;
+        if is_overtaken {
+            self.say(server, &call, 0, &yes, "key-press", false);
+        }
+        ask_about(server, &call);
+        let path = format!("/v1/sessions/{call}/evidence");
+        let done = self.tell_closed(server, random, None, |server| {
+            if by_code {
+                return reply(server, TEXT_MESSAGE, JOHNS_NUMBER, &text);
+            }
+            let body = json!({
+                "party": 0, "answers": yes, "by": "key-press", "at": server.time(), "days": 60,
+                "prompt": {"id": "p", "version": 1, "language": "en"}, "detail": "summary",
+                "scope": scope,
+            });
+            server.post("switchboard", &path, &body)
+        });
+        let word = done.map_or_else(|error| error.1, |_| "taken".to_owned());
+        let how = if by_code { "a code" } else { "a yes" };
+        let since = if is_overtaken { ", and more was said before" } else { "" };
+        self.made(&format!("to a closed server: {how} for less: {word}{since}"));
+        ask_about(server, &call);
+        Ok(Value::Null)
+    }
+
+    /// The same report of a call comes twice, and it is one call. If somebody said something in between, it
+    /// is none any more.
+    fn report_twice(&mut self, server: &Server, random: &mut Random) -> Outcome {
+        let mut word = || format!("{:016x}", random.below(u64::MAX));
+        let (key, id) = (word() + &word(), word() + "@pbx");
+        let body = json!({
+            "key": key, "call_ids": [id], "recorder": self.recorder(),
+            "parties": [{"kind": "human", "number": JANES_NUMBER}, {"kind": "machine"}],
+        });
+        let first = server.post("switchboard", "/v1/sessions", &body)?;
+        server.advance(SECOND * random.one_of(&[0, 1, 30]).expect("a time"));
+        let call = first["session"].as_str().expect("a name").to_owned();
+        self.lines.insert(call.clone(), vec![Line::default(), Line::default()]);
+        self.calls.push(call.clone());
+        let is_late = random.below(2) == 0;
+        if is_late {
+            let yes = json!({"record": true});
+            self.say(server, &call, 0, &yes, "key-press", false);
+        }
+        let second = server.post("switchboard", "/v1/sessions", &body);
+        if !is_late {
+            let second = second?;
+            assert_eq!((&first["session"], &second["already"]), (&second["session"], &json!(true)));
+        }
+        self.answer(server, random, &call, 0);
+        ask_about(server, &call);
+        self.made(if is_late { "a report twice, with a word between" } else { "a report twice" });
+        Ok(Value::Null)
+    }
+
+    /// Staff delete a call by its name.
+    fn staff_delete(&mut self, server: &Server, random: &mut Random) -> Outcome {
+        let Some(call) = random.one_of(&self.calls).cloned() else { return Ok(Value::Null) };
+        let path = format!("/v1/sessions/{call}/delete");
+        let answer = server.post("staff", &path, &json!({"by": "x", "reason": "x"}))?;
+        self.made("a deletion by staff");
+        ask_about(server, &call);
+        Ok(answer)
+    }
+
+    /// STOP and then START, from the number itself.
+    fn starts_again(&mut self, server: &Server, random: &mut Random) -> Outcome {
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        let ways: [&[&str]; 3] = [&["STOP", "START"], &["START"], &["STOP", "START", "STOP"]];
+        for word in *random.one_of(&ways).expect("some words") {
+            reply(server, TEXT_MESSAGE, JOHNS_NUMBER, word)?;
+        }
+        self.made("STOP and START");
+        self.asks_later(server, random, JOHN)
+    }
+
+    /// Who records the next call. Of each fourth one nobody knows it.
+    pub(super) fn recorder(&self) -> Option<&'static str> {
+        (is_new() && self.calls.len() % 4 < 3).then_some("relay-1")
+    }
+
+    /// The recorder reads its list from the beginning, and what is new. The witness knows what has to be
+    /// in both. A closed server has none.
+    pub(super) fn read_list(&self, server: &Server) {
+        if !is_new() {
+            return;
+        }
+        let path = "/v1/recordings/changes?recorder=relay-1";
+        let _ = server.send("files", "GET", path, &Value::Null);
+        let after = self.read.borrow().as_ref().map(|after| format!("{path}&after={after}"));
+        let path = after.as_deref().unwrap_or(path);
+        if let Ok(list) = server.send("files", "GET", path, &Value::Null) {
+            let next = list["next"].as_str().expect("a place").to_owned();
+            self.read.replace(Some(next));
+        }
+        // And staff read what waits for them.
+        let _ = server.send("staff", "GET", "/v1/holds", &Value::Null);
+    }
+
+    /// The entries of the list that ask for something, or those of one call.
+    fn entries(server: &Server, call: Option<&str>) -> Vec<Value> {
+        let path = "/v1/recordings/changes?recorder=relay-1";
+        let mut list = server.send("files", "GET", path, &Value::Null).unwrap_or_default();
+        let mut changes: Vec<Value> =
+            list["changes"].as_array_mut().map(std::mem::take).unwrap_or_default();
+        changes.retain(|one| {
+            call.map_or(one["state"] == "deleted" || one["state"] == "erased", |call| {
+                one["session"] == call
+            })
+        });
+        changes
+    }
+
+    /// The recorder says that it did what this entry asks for, or something else.
+    fn says_done(&mut self, server: &Server, entry: &Value, what: &str) {
+        let call = entry["session"].as_str().expect("a call");
+        let body = json!({"what": what, "place": entry["place"]});
+        let done = server.post("files", &format!("/v1/recordings/{call}/done"), &body);
+        let word = done.as_ref().map_or_else(|error| error.1.as_str(), |_| "taken");
+        self.made(&format!("a recorder says {what} of one that is {}: {word}", entry["state"]));
+    }
+
+    /// Something happens to the recording of a call, the recorder hears of it and does it. Its word can
+    /// come late, when something else came in between.
+    fn recorder_works(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        if !server.is_ready() {
+            return Ok(Value::Null);
+        }
+        if random.below(4) == 0 {
+            // It does all that waits.
+            for entry in Self::entries(server, None) {
+                let what = entry["state"].as_str().expect("a word").to_owned();
+                self.says_done(server, &entry, &what);
+            }
+            self.read_list(server);
+            return Ok(Value::Null);
+        }
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        let call = self.call_of(server, random, Some(JOHN))?;
+        self.is_hasty = false;
+        self.say(server, &call, 0, &json!({"record": true}), "key-press", false);
+        self.read_list(server);
+        let by = json!({"by": "x", "reason": "x"});
+        let hold = json!({"by": "x", "reason": "billing"});
+        let of_call = |what: &str| format!("/v1/sessions/{call}/{what}");
+        let whose = json!({"session": call, "party": 0, "about": call});
+        let mut first = None;
+        for _ in 0..2 + random.below(4) {
+            let what = random.below(7);
+            self.log.push(format!("  of its recording: {what}"));
+            let _ = match what {
+                0 | 1 => server.post("staff", &of_call("delete"), &by),
+                2 => server.post("staff", &of_call("hold"), &hold),
+                3 => server.post("staff", &of_call("hold/end"), &json!({"by": "x"})),
+                4 => self.erase(server, JOHN),
+                5 => {
+                    server.post("website", "/v1/withdrawals", &json!({"session": call, "party": 0}))
+                }
+                _ => {
+                    let answer = server.post("website", "/v1/disputes", &whose);
+                    if let Ok(answer) = &answer {
+                        let id = answer["dispute"].as_str().expect("a name").to_owned();
+                        self.disputes.push((id, call.clone(), 0));
+                    }
+                    answer
+                }
+            };
+            self.read_list(server);
+            ask_about(server, &call);
+            // The first entry is an old one later.
+            let last = Self::entries(server, Some(&call)).pop();
+            first = first.or_else(|| last.clone());
+            let entry = if random.below(3) == 0 { &first } else { &last };
+            if let Some(entry) = entry.clone()
+                && random.below(2) == 0
+            {
+                let what = if entry["state"] == "erased" { "erased" } else { "deleted" };
+                self.says_done(server, &entry, what);
+                self.read_list(server);
+            }
+        }
+        if random.below(3) == 0 {
+            server.restart(|_| ());
+        }
+        self.read_list(server);
+        ask_about(server, &call);
+        Ok(Value::Null)
     }
 
     /// Everybody agrees, and later it is reported what happened in between: a no, somebody who left or
@@ -706,7 +988,7 @@ impl World {
     /// A call in which everybody agrees that has this Call-ID.
     fn with_call_id(&mut self, server: &Server, id: &str) -> Option<String> {
         let parties = json!([{"kind": "human", "number": JANES_NUMBER}, {"kind": "machine"}]);
-        let body = json!({"parties": parties, "call_ids": [id]});
+        let body = json!({"parties": parties, "call_ids": [id], "recorder": self.recorder()});
         let answer = server.post("switchboard", "/v1/sessions", &body).ok()?;
         let call = answer["session"].as_str()?.to_owned();
         self.lines.insert(call.clone(), vec![Line::default(), Line::default()]);

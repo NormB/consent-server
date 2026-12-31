@@ -44,10 +44,26 @@ days = 30
 document = 'assessment 7'
 responsible = 'role:security'
 review = 9999-12-31
+[[prompt]]
+id = 'p'
+version = 1
+purposes = ['record', 'transcribe', 'train', 'call-data']
+[[prompt]]
+id = 'p'
+version = 2
+purposes = ['record', 'train']
+[[prompt]]
+id = 'record-en'
+version = 3
+purposes = ['record', 'transcribe', 'train', 'call-data']
 [keep]
 call_days = 5
 record_days = 10
 ";
+
+/// The same for the witness: what each text asks for.
+const TEXTS: &str = "p 1 record transcribe train call-data; p 2 record train; \
+                     record-en 3 record transcribe train call-data";
 
 /// How many sequences there are, and how many steps one has. `CONSENT_SEQUENCES` is another number
 /// of sequences: after a change of what is kept, run some hundred with a release build. With more
@@ -143,6 +159,8 @@ struct World {
     /// The deleted calls that came back with a lost stop log and could not be deleted again, each with
     /// how many requests there were by then.
     let_go: BTreeMap<String, usize>,
+    /// How far the recorder has read its list.
+    read: std::cell::RefCell<Option<String>>,
 }
 
 impl World {
@@ -359,7 +377,8 @@ impl World {
         // his can count: nothing has to show that this line is his.
         let first = if random.below(2) == 0 { 2 } else { 0 };
         for first in [first, 0, 0] {
-            for place in first..3 {
+            // The second line is a program. If somebody agreed to more, its yes for less is a no.
+            for place in (first..3).filter(|place| *place != 1) {
                 self.say(server, &agreed, place, &json!({"record": true}), "key-press", false);
             }
             if is_allowed(server, &agreed, "record") {
@@ -527,7 +546,7 @@ impl World {
             parties.push(json!({"kind": "human", "taken_for": name}));
             lines.push(Line { name });
         }
-        let body = json!({"parties": parties});
+        let body = json!({"parties": parties, "recorder": self.recorder()});
         let answer = server.post("switchboard", "/v1/sessions", &body)?;
         let call = answer["session"].as_str().expect("a name").to_owned();
         if [Some(JOHN), Some(JANE)].contains(&name)
@@ -1366,6 +1385,7 @@ impl World {
         for call in &self.calls {
             ask_about(server, call);
         }
+        self.read_list(server);
     }
 
     /// The disputes that no answer named.
@@ -2098,7 +2118,9 @@ fn restore_more(
 /// It begins at an hour of its own: an answer has the day, and some days end in the middle of it.
 fn new_server(seed: u64, rules: &str) -> Server {
     let hour = i64::try_from(seed % 24).expect("an hour");
-    Server::plain_at(Files::new("random", rules), 1_798_502_400_000 + hour * HOUR)
+    let files = Files::new("random", rules);
+    extended::name_server(&files);
+    Server::plain_at(files, 1_798_502_400_000 + hour * HOUR)
 }
 
 /// One sequence, from the first call to the last restore.
@@ -2114,6 +2136,7 @@ fn run(seed: u64, steps: u64, counts: &mut Counts) {
     server.files.tell_witness(&json!({"sequence": seed}));
     server.files.tell_witness(&json!({"all": "since the first request"}));
     if !is_old {
+        server.files.tell_witness(&json!({"texts": TEXTS}));
         server.john_is_known();
         server.confirm_time();
     }

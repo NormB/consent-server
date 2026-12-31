@@ -467,7 +467,8 @@ async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
                 let (method, rules) =
                     (head.method.as_str(), || (service.rules(), service.has_end()));
                 let now = service.now();
-                return witness.around(method, path, &body, now, rules, || asked.route(path));
+                let all = head.uri.path_and_query().map_or(path, |all| all.as_str());
+                return witness.around(method, all, &body, now, rules, || asked.route(path));
             }
             asked.route(path)
         };

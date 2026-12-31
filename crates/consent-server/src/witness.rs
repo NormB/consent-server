@@ -53,10 +53,33 @@ const APART_MS: u64 = 2_000;
 /// call data for 5 days and records for 10.
 const YOUNG_MS: u64 = 4 * DAY_MS;
 
+/// A contact that is out of use, and never got a STOP, can be gone by its age after this.
+const CONTACT_MS: u64 = 9 * DAY_MS;
+
 /// What is about one call goes out of the stop log when that is older than the longest yes and the days
 /// for records. No copy has a yes from then that still counts, so nobody needs it. The days between
 /// here and there are nobody's: a deed of them is not looked at.
 const AGED_MS: u64 = 370 * DAY_MS;
+
+/// A code is good for so long, and for so many replies from its number that are not the right one.
+const CODE_MS: u64 = 600_000;
+const TRIES: u8 = 5;
+
+/// A yes with one of these answers is not filed. It says all the same that somebody wants less. Not so
+/// with a text that did not ask for it, or if something was said after it.
+const ENDS_MORE: [&str; 11] = [
+    "not-in-text",
+    "late",
+    "session-ended",
+    "not-a-person",
+    "left",
+    "not-staff",
+    "not-linked",
+    "bad-days",
+    "bad-request",
+    "bad-time",
+    "not-ready",
+];
 
 /// The places in the list of whatever names each line, for those with a link.
 type Links = BTreeSet<(String, usize, usize)>;
@@ -180,6 +203,32 @@ struct No {
     /// The clock was ahead when it was said. With this request staff said that it is right again, at
     /// this time, so it was said before that.
     settled: Option<(usize, u64)>,
+    /// It is about calls alone that began after this.
+    from: Option<u64>,
+}
+
+/// A yes that is not filed, and what it is for at the most.
+struct Less {
+    number: usize,
+    line: Spot,
+    purpose: String,
+    recipient: Option<String>,
+    is_summary: bool,
+    ends: Option<u64>,
+    /// It is for all calls of this person.
+    person: Option<Person>,
+    /// When it was said, and in which call, if a switchboard saw it.
+    time: u64,
+    here: Option<String>,
+    is_kept: bool,
+}
+
+impl Less {
+    /// Whether this yes is for more. One from an earlier version is not looked at.
+    fn is_less(&self, yes: &Yes) -> bool {
+        let is_shorter = self.ends.is_some_and(|ends| ends + SAME_END_MS < yes.ends);
+        !yes.is_old && (is_shorter || self.is_summary && !yes.is_summary())
+    }
 }
 
 impl No {
@@ -383,6 +432,8 @@ enum Does {
     Adds(String),
     Ends(String),
     Stops(String),
+    /// START came from this number.
+    Starts(String),
 }
 
 /// One thing that a request has the server write into both files. A request can do more than one, and
@@ -391,6 +442,7 @@ enum Does {
 #[derive(Clone)]
 struct Deed {
     number: usize,
+    time: u64,
     /// Whom it is about.
     person: Option<String>,
     /// It has their name, so it goes when they are erased.
@@ -430,20 +482,39 @@ struct Files {
     vague: BTreeSet<Spot>,
     /// Each contact with its person, and whether it gets no more messages.
     contacts: BTreeMap<(String, String), bool>,
+    /// The numbers that get no more messages, whoever has them, and everybody who has or had each
+    /// number and is not erased, with the end of a contact that never got a STOP.
+    stopped: BTreeSet<String>,
+    had: BTreeMap<String, BTreeMap<String, Option<u64>>>,
     /// Who said no, or objected: the same again may be no new deed.
     has_said: BTreeSet<(&'static str, String)>,
 }
 
 /// What is known of somebody whom a release took off file.
-#[expect(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
 #[derive(Clone)]
 struct Waits {
-    /// They wanted no more messages.
-    has_stopped: bool,
+    /// The numbers from which they wanted no more messages. It holds for each new one of theirs too.
+    stopped: BTreeSet<String>,
+    /// The numbers from which a START came since.
+    started: BTreeSet<String>,
     has_dispute: bool,
     objects: bool,
     /// Nobody has put them on file since.
     is_away: bool,
+}
+
+impl Waits {
+    fn wants_none(&self, number: &str) -> bool {
+        !self.stopped.is_empty() && !self.started.contains(number)
+    }
+}
+
+#[derive(Clone)]
+struct Item {
+    purpose: String,
+    recipient: Option<String>,
+    detail: Option<String>,
+    is_for_all: bool,
 }
 
 /// What a contact was asked in a call.
@@ -451,17 +522,124 @@ struct Waits {
 struct Asked {
     code: String,
     time: u64,
+    /// The number that got the message, if the test saw it.
+    number: Option<String>,
+    /// How often another code came from there. A code that was good once is good for no more.
+    tries: u8,
     line: (String, usize),
     person: Person,
-    items: Vec<(String, Option<String>, bool)>,
+    items: Vec<Item>,
     /// They are to say that it is their line.
     is_for_link: bool,
+}
+
+/// Where the server has something that staff or a person asked for.
+#[derive(Clone, Copy)]
+struct Kept {
+    /// The request with which it came.
+    number: usize,
+    is_in_database: bool,
+    is_in_log: bool,
+}
+
+/// What the recorder of a call has to do with its files, because somebody asked for it.
+#[derive(Clone)]
+struct Order {
+    time: u64,
+    kept: Kept,
+    /// Its recorder has said so. A copy from before that does not know it.
+    is_done: bool,
+    /// The lines of whoever was erased.
+    lines: BTreeSet<usize>,
+}
+
+/// What the list for a recorder has to say of each call. In doubt a file stays.
+#[expect(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
+#[derive(Clone, Default)]
+struct Orders {
+    /// The name of the server.
+    server: Option<String>,
+    /// Who records each call.
+    recorders: BTreeMap<String, String>,
+    /// The calls that were deleted, and those in which somebody was erased.
+    gone: BTreeMap<String, Order>,
+    erased: BTreeMap<String, Order>,
+    /// The calls that staff keep, and whether the stop log has that.
+    held: BTreeMap<String, Kept>,
+    /// The requests of all that each copy has of it.
+    copies: BTreeMap<String, BTreeSet<usize>>,
+    /// The request that last changed something of each call.
+    changed: BTreeMap<String, usize>,
+    /// The request in which each place of the list was first given.
+    places: BTreeMap<String, usize>,
+    /// The latest time that the server believed. What was too old then is gone.
+    latest: u64,
+    /// Something else can keep a call or name a line as erased: a release, or what a restore lost.
+    has_more: bool,
+    /// The last word of the list for each call, and the request of that.
+    words: BTreeMap<String, (usize, String)>,
+    /// The stop log lacks something, or did so when a copy was put back. Then a dispute can be lost.
+    is_behind: bool,
+    has_lost: bool,
+    was_restored: bool,
+}
+
+impl Orders {
+    /// The order for this call that nobody has done, if each copy has it. The stop log forgets in time.
+    fn open<'a>(&self, all: &'a BTreeMap<String, Order>, call: &str) -> Option<&'a Order> {
+        let is_young = |order: &&Order| order.time + AGED_MS > self.latest + 10 * DAY_MS;
+        all.get(call).filter(|order| order.kept.is_in_log && !order.is_done).filter(is_young)
+    }
+
+    fn all_kept(&mut self) -> impl Iterator<Item = &mut Kept> {
+        let orders = self.gone.values_mut().chain(self.erased.values_mut());
+        orders.map(|order| &mut order.kept).chain(self.held.values_mut())
+    }
+
+    /// A copy has what was done until then, and the stop log the rest.
+    fn restore(&mut self, copy: &str) {
+        let theirs = self.copies.get(copy).cloned().unwrap_or_default();
+        self.all_kept().for_each(|kept| kept.is_in_database = theirs.contains(&kept.number));
+        self.held.retain(|_, kept| kept.is_in_log || kept.is_in_database);
+        self.places.clear();
+        self.words.clear();
+        self.has_lost |= self.is_behind;
+        self.was_restored = true;
+    }
+
+    /// The server starts. Of a damaged stop log nobody knows how much it has.
+    fn start(&mut self, why: &str) {
+        if why.contains("damaged") {
+            self.lose_log();
+        } else if why.is_empty() {
+            self.all_kept().for_each(|kept| kept.is_in_database |= kept.is_in_log);
+        }
+    }
+
+    /// Nobody knows what the stop log has, so only what is in the database is sure.
+    fn lose_log(&mut self) {
+        self.all_kept().for_each(|kept| kept.is_in_log = false);
+        self.held.retain(|_, kept| kept.is_in_database);
+        self.has_more = true;
+        self.has_lost |= self.was_restored;
+    }
+
+    /// The stop log has all that it lacked and the database has.
+    fn are_kept(&mut self) {
+        self.all_kept().for_each(|kept| kept.is_in_log |= kept.is_in_database);
+        self.is_behind = false;
+    }
 }
 
 impl Asked {
     /// After a release with a backup no code is good.
     fn is_answer(&self, text: &str) -> bool {
         !self.code.is_empty() && text.contains(&self.code)
+    }
+
+    /// Whether the code counts if it comes from this number now.
+    fn is_good(&self, from: &str, now: u64) -> bool {
+        self.number.as_deref() == Some(from) && self.tries < TRIES && now < self.time + CODE_MS
     }
 }
 
@@ -500,6 +678,8 @@ struct Told {
     /// The lines whose name each closed dispute took.
     closed: BTreeMap<usize, Vec<(String, usize)>>,
     references: BTreeMap<String, (String, usize)>,
+    /// Each yes that was reported with its time: the line, the purpose and the terms.
+    reports: BTreeSet<String>,
     asked: Vec<Asked>,
     deleted: BTreeSet<String>,
     /// The calls that staff keep.
@@ -516,6 +696,10 @@ struct Told {
     /// Calls that somebody joined whom the server did not add.
     lacks_somebody: BTreeSet<String>,
     objections: Vec<Objection>,
+    /// What each text asks for, by its id and version. Without any, each one asks for all.
+    texts: BTreeMap<(String, u64), BTreeSet<String>>,
+    /// The calls that began before the update from an earlier version.
+    old_calls: BTreeSet<String>,
     /// The names of all objections that an answer had.
     objected: BTreeSet<String>,
     /// When each call began.
@@ -558,6 +742,7 @@ struct Told {
     wrong: Vec<String>,
     /// What the last release found, with its request, for the counts of the test.
     found: Option<(usize, Value)>,
+    orders: Orders,
 }
 
 /// The one value with this name. `Err` if it is there in more than one form.
@@ -569,6 +754,23 @@ fn one<'a>(body: &'a Tree, name: &str) -> Result<Option<&'a Value>, ()> {
 
 fn text(body: &Tree, name: &str) -> Option<String> {
     one(body, name).ok().flatten().and_then(Value::as_str).map(ToOwned::to_owned)
+}
+
+/// The id and the version of the text of a report, if it says one.
+fn text_of(body: &Tree) -> Option<(String, u64)> {
+    let mut all = body.all("prompt");
+    let said = all.next().filter(|_| all.next().is_none())?;
+    Some((text(said, "id")?, one(said, "version").ok().flatten()?.as_u64()?))
+}
+
+/// What a test says of the texts in its rules: `p 1 record train; p 2 train`.
+fn texts(all: &str) -> BTreeMap<(String, u64), BTreeSet<String>> {
+    let read = |one: &str| {
+        let mut words = one.split_whitespace().map(ToOwned::to_owned);
+        let (id, version) = (words.next()?, words.next()?.parse().ok()?);
+        Some(((id, version), words.collect()))
+    };
+    all.split(';').filter_map(read).collect()
 }
 
 /// A purpose or a recipient of a stop. One that cannot be read is each of them.
@@ -620,6 +822,7 @@ impl Told {
             among: BTreeMap::new(),
             closed: BTreeMap::new(),
             references: BTreeMap::new(),
+            reports: BTreeSet::new(),
             asked: Vec::new(),
             deleted: BTreeSet::new(),
             held: BTreeSet::new(),
@@ -627,6 +830,8 @@ impl Told {
             removed: BTreeMap::new(),
             lacks_somebody: BTreeSet::new(),
             objections: Vec::new(),
+            texts: BTreeMap::new(),
+            old_calls: BTreeSet::new(),
             objected: BTreeSet::new(),
             began: BTreeMap::new(),
             deeds: Vec::new(),
@@ -648,16 +853,356 @@ impl Told {
             last_asked: None,
             wrong: Vec::new(),
             found: None,
+            orders: Orders::default(),
         }
     }
 
     /// Goes on with what is new.
     fn go_on(&mut self, entries: &[Entry]) {
         for entry in &entries[self.count..] {
+            let before = self.deeds.len();
+            self.order(entry);
             self.see(entry);
             self.store(entry);
+            self.changed(entry, before);
         }
         self.count = entries.len();
+    }
+
+    /// What this request means for the files of a recorder. It is read before anything else of it, so
+    /// each name is still on its line.
+    fn order(&mut self, entry: &Entry) {
+        match entry.method.as_str() {
+            "restore" => return self.orders.restore(&entry.path),
+            "start" => return self.orders.start(&entry.path),
+            "copy" => {
+                let kept = self.orders.all_kept().filter(|kept| kept.is_in_database);
+                let theirs = kept.map(|kept| kept.number).collect();
+                self.orders.copies.insert(entry.path.clone(), theirs);
+                return;
+            }
+            // Only the deletions of an earlier version are still known.
+            "old" => {
+                let gone = std::mem::take(&mut self.orders.gone);
+                self.orders = Orders { gone, has_more: true, ..Orders::default() };
+                return;
+            }
+            "gone" => return,
+            _ => {}
+        }
+        let (number, body) = (entry.number, &entry.body);
+        let path: Vec<&str> = entry.path.trim_start_matches('/').split('/').collect();
+        let good = match &entry.answer {
+            Some(Ok(good)) => good,
+            Some(Err((_, code, ..))) => {
+                if let ["v1", "sessions", call, "agreed"] = path[..]
+                    && code == "unknown-session"
+                    && self.orders.open(&self.orders.gone, call).is_some()
+                {
+                    let why = "was deleted, and its recorder does not hear of it";
+                    self.wrong.push(format!("request {number}: {call} {why}"));
+                }
+                return;
+            }
+            None => return,
+        };
+        self.orders.latest = self.orders.latest.max(self.now);
+        let is_kept = good["second_copy"] != false;
+        if good["second_copy"] == true {
+            self.orders.are_kept();
+        }
+        self.orders.has_more |= !is_kept;
+        self.orders.is_behind |= !is_kept;
+        let kept = Kept { number, is_in_database: true, is_in_log: is_kept };
+        let order =
+            Order { time: self.now.max(entry.now), kept, is_done: false, lines: BTreeSet::new() };
+        match (entry.method.as_str(), &path[..]) {
+            ("POST", ["v1", "sessions"]) if good["already"] != true => {
+                let recorder = text(body, "recorder");
+                if let (Some(call), Some(recorder)) = (good["session"].as_str(), recorder) {
+                    self.orders.recorders.insert(call.to_owned(), recorder);
+                }
+            }
+            ("POST", ["v1", "sessions", call, "delete"]) => self.is_gone(number, call, order),
+            ("POST", ["v1", "withdrawals"]) if !good["own_data"].is_null() => {
+                let digits = text(body, "reference").unwrap_or_default();
+                let digits: String = digits.chars().filter(char::is_ascii_digit).collect();
+                if let Some((call, _)) = self.references.get(&digits).cloned() {
+                    self.is_gone(number, &call, order);
+                }
+            }
+            ("DELETE", ["v1", "people", id]) => self.is_erased(number, id, good, &order),
+            ("POST", ["v1", "sessions", call, "hold"]) => {
+                self.orders.held.insert((*call).to_owned(), kept);
+                self.orders.changed.insert((*call).to_owned(), number);
+            }
+            ("POST", ["v1", "sessions", call, "hold", "end"]) => {
+                self.orders.held.remove(*call);
+                self.orders.changed.insert((*call).to_owned(), number);
+            }
+            ("POST", ["v1", "release"]) => {
+                self.orders.has_more = true;
+                // Staff say which database it is only if the stop log is not good.
+                if text(body, "database").is_some() {
+                    self.orders.lose_log();
+                }
+            }
+            ("POST", ["v1", "recordings", call, "done" | "looked-at"]) => {
+                self.is_done(number, call, body, good);
+            }
+            ("POST", ["v1", "sessions", call, "agreed"]) => self.hears(number, call, good),
+            ("GET", ["v1", "recordings", list]) => {
+                if let Some(query) = list.strip_prefix("changes?") {
+                    self.listed(number, query, good);
+                }
+            }
+            ("GET", ["v1", "holds"]) => self.waits_for_staff(number, good),
+            _ => {}
+        }
+    }
+
+    /// Why nothing of this call may be removed, as far as that is sure.
+    fn must_stay(&self, call: &str, is_deleted: bool) -> Option<String> {
+        if self.orders.held.contains_key(call) {
+            return Some("it is on hold".to_owned());
+        }
+        if self.removed.contains_key(call) {
+            return None;
+        }
+        // A server that knows the deletion has each dispute of before it, or holds what it can have lost.
+        let gone = self.orders.gone.get(call).filter(|_| is_deleted).map(|order| order.kept.number);
+        let until = if self.orders.has_lost { gone? } else { usize::MAX };
+        // What was said on a line that somebody else has by now can be out of it.
+        let has_name = |(call, place): &Spot, person: &Person| {
+            let name = self.line(call, *place).and_then(Line::name);
+            name.is_some_and(|name| name.person == *person && !name.is_away)
+        };
+        self.kept_by_dispute(call, until, has_name)
+    }
+
+    /// What staff read of the recordings that nobody has removed yet. It is what the list says to each
+    /// recorder, for all of them, and nothing of what has to stay.
+    fn waits_for_staff(&mut self, number: usize, said: &Value) {
+        let all = said["unconfirmed"]["recordings"].as_array().map_or(&[][..], Vec::as_slice);
+        // A dispute of somebody who went off file can be about each deleted call.
+        let mut holds = said["holds"].as_array().into_iter().flatten();
+        let has_nameless = holds.any(|one| one["kind"] == "dispute" && one["session"].is_null());
+        let word = |call: &str| {
+            let one = all.iter().find(|one| one["session"] == *call)?;
+            one["state"].as_str()
+        };
+        let mut wrong = Vec::new();
+        let orders = &self.orders;
+        for one in all {
+            let Some(call) = one["session"].as_str() else { continue };
+            if let Some(why) = self.wrong_word(call, one["state"].as_str(), None) {
+                wrong.push(format!("request {number}: staff are asked for {call}: {why}"));
+            }
+        }
+        for call in orders.gone.keys().chain(orders.erased.keys()) {
+            let is_open = orders.open(&orders.gone, call).is_some()
+                || (orders.open(&orders.erased, call).is_some() && !orders.gone.contains_key(call));
+            // Whether a hold of a release is over says the list, if nothing came since.
+            let changed = orders.changed.get(call).copied().unwrap_or_default();
+            let is_free = orders.words.get(call).filter(|(at, _)| *at >= changed);
+            let is_free = is_free.map_or(!orders.has_more, |(_, word)| word != "held");
+            let is_free = is_free && !has_nameless && self.must_stay(call, true).is_none();
+            if is_open && is_free && all.len() < 1000 && word(call).is_none() {
+                wrong.push(format!("request {number}: {call} waits, and staff do not hear of it"));
+            }
+        }
+        self.wrong.append(&mut wrong);
+    }
+
+    /// Whoever said no, objected or disputed something changed the call of that line.
+    fn changed(&mut self, entry: &Entry, before: usize) {
+        if entry.method == "gone" {
+            // What was asked for since that copy is lost, and staff hold what they are not sure of.
+            self.orders.has_more = true;
+            self.orders.places.clear();
+            return;
+        }
+        let is_word =
+            matches!(entry.path.as_str(), "/v1/withdrawals" | "/v1/objections" | "/v1/disputes")
+                || entry.path.ends_with("/evidence");
+        if is_word && entry.answer.as_ref().is_some_and(Result::is_ok) {
+            // Of a call that is deleted nothing more is filed as soon as its data is gone.
+            let new = self.deeds[before..].iter().flat_map(|deed| &deed.lines);
+            let new = new.filter(|((call, _), _)| !self.orders.gone.contains_key(call));
+            self.orders.changed.extend(new.map(|((call, _), _)| (call.clone(), entry.number)));
+        }
+    }
+
+    fn is_gone(&mut self, number: usize, call: &str, order: Order) {
+        // Of one whose data is gone nothing more is filed.
+        let is_known = self.orders.gone.get(call).is_some_and(|order| order.kept.is_in_log);
+        if self.removed.contains_key(call) || is_known {
+            return;
+        }
+        // A copy can still have that it was done after the first time.
+        let is_done = self.orders.gone.get(call).is_some_and(|before| before.is_done);
+        self.orders.gone.insert(call.to_owned(), Order { is_done, ..order });
+        self.orders.changed.insert(call.to_owned(), number);
+    }
+
+    /// The answer has to name each call of the person, with its recorder: nobody can say it later.
+    fn is_erased(&mut self, number: usize, id: &str, said: &Value, order: &Order) {
+        let is_young =
+            |call: &String| self.began.get(call).is_some_and(|at| at + YOUNG_MS > order.time);
+        let mut theirs: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for (call, names) in self.files.lines.iter().filter(|(call, _)| is_young(call)) {
+            for (place, name) in names.iter().enumerate() {
+                let spot = (call.clone(), place);
+                if name.as_deref() == Some(id) && !self.files.vague.contains(&spot) {
+                    theirs.entry(spot.0).or_default().insert(place);
+                }
+            }
+        }
+        let named = said["calls"].as_array().map_or(&[][..], Vec::as_slice);
+        for (call, lines) in theirs {
+            let recorder = self.orders.recorders.get(&call);
+            let is_this = |one: &&Value| one["session"] == *call;
+            match named.iter().find(is_this) {
+                Some(one) if one["recorder"].as_str() != recorder.map(String::as_str) => {
+                    let why = "names another recorder of";
+                    self.wrong.push(format!("request {number}: the erasure {why} {call}"));
+                }
+                None if named.len() < 1000 => {
+                    self.wrong.push(format!("request {number}: the erasure leaves out {call}"));
+                }
+                _ => {}
+            }
+            self.orders.changed.insert(call.clone(), number);
+            let mut before =
+                self.orders.erased.remove(&call).map(|one| one.lines).unwrap_or_default();
+            before.extend(lines);
+            self.orders.erased.insert(call, Order { lines: before, ..order.clone() });
+        }
+    }
+
+    /// A recorder has done what an entry of the list asked for. That counts for this entry alone, and
+    /// never for what has to stay.
+    fn is_done(&mut self, number: usize, call: &str, body: &Tree, said: &Value) {
+        if said["already"] == true {
+            return;
+        }
+        let of_place = text(body, "place").and_then(|place| self.orders.places.get(&place));
+        let changed = self.orders.changed.get(call);
+        let is_old = of_place.zip(changed).is_some_and(|(place, changed)| changed > place);
+        let why = self.must_stay(call, false);
+        let since = || "something else came since that entry of the list".to_owned();
+        let why = why.or_else(|| is_old.then(since));
+        if let Some(why) = why {
+            self.wrong.push(format!("request {number}: {call} counts as done, and {why}"));
+        }
+        let is_all = text(body, "what").as_deref() == Some("deleted");
+        let gone = self.orders.gone.get_mut(call).filter(|_| is_all);
+        for order in gone.into_iter().chain(self.orders.erased.get_mut(call)) {
+            order.is_done = true;
+        }
+    }
+
+    /// What a recorder hears who asks for one call.
+    fn hears(&mut self, number: usize, call: &str, said: &Value) {
+        if said["state"] == "not-ready" {
+            return;
+        }
+        let orders = &self.orders;
+        let lines = said["erased"].as_array().map_or(&[][..], Vec::as_slice);
+        let lacks_line = orders
+            .open(&orders.erased, call)
+            .is_some_and(|order| order.lines.iter().any(|line| !lines.contains(&json!(line))));
+        let is_done = orders.gone.get(call).is_some_and(|order| order.is_done);
+        let has_other_name =
+            orders.server.is_some() && said["server"].as_str() != orders.server.as_deref();
+        for (is_wrong, why) in [
+            (
+                self.must_stay(call, said["state"] == "deleted").is_some() && said["held"] != true,
+                "nothing says that it has to stay",
+            ),
+            (
+                orders.open(&orders.gone, call).is_some() && said["state"] != "deleted",
+                "nothing says that it was deleted",
+            ),
+            (lacks_line, "nothing says whose line was erased"),
+            (said["recording_removed"] == true && !is_done, "nobody has removed its recording"),
+            (has_other_name, "the server has another name in the list"),
+        ] {
+            if is_wrong {
+                self.wrong.push(format!("request {number}: {call}: {why}"));
+            }
+        }
+    }
+
+    /// One look at the list. From its beginning it has each call of this recorder, and after a place
+    /// each one that changed since that place was given.
+    fn listed(&mut self, number: usize, query: &str, said: &Value) {
+        let part = |name: &str| {
+            query.split('&').find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+        };
+        let Some(recorder) = part("recorder") else { return };
+        let after = part("after").filter(|_| said["again"] != true);
+        let since = after.map_or(Some(0), |place| self.orders.places.get(place).copied());
+        // One that goes on says nothing of what is on the next page.
+        let since = since.filter(|_| said["more"] != true);
+        let changes = said["changes"].as_array().map_or(&[][..], Vec::as_slice);
+        let words: BTreeMap<_, _> = changes
+            .iter()
+            .filter_map(|one| Some((one["session"].as_str()?, one["state"].as_str()?)))
+            .collect();
+        let mut wrong = Vec::new();
+        for (call, of) in &self.orders.recorders {
+            let word = words.get(call.as_str()).copied();
+            if of != recorder && word.is_some() {
+                wrong.push(format!("request {number}: {call} is in the list of {recorder}"));
+            } else if of == recorder
+                && let Some(why) = self.wrong_word(call, word, since)
+            {
+                wrong.push(format!("request {number}: the list for {recorder}: {call}: {why}"));
+            }
+        }
+        self.wrong.append(&mut wrong);
+        let words =
+            words.into_iter().map(|(call, word)| (call.to_owned(), (number, word.to_owned())));
+        self.orders.words.extend(words);
+        self.orders.server = said["server"].as_str().map(ToOwned::to_owned);
+        let places = changes.iter().map(|one| &one["place"]).chain([&said["next"]]);
+        for place in places.filter_map(Value::as_str) {
+            self.orders.places.entry(place.to_owned()).or_insert(number);
+        }
+    }
+
+    /// What is wrong with the word of the list for this call, or with its absence in a list of all that
+    /// changed after the request `since`.
+    fn wrong_word(&self, call: &str, word: Option<&str>, since: Option<usize>) -> Option<String> {
+        let orders = &self.orders;
+        let (gone, erased) = (orders.open(&orders.gone, call), orders.open(&orders.erased, call));
+        let was_deleted = orders.gone.contains_key(call);
+        let keeps = self.must_stay(call, word == Some("deleted"));
+        let Some(word) = word else {
+            let changed = orders.changed.get(call).copied().unwrap_or_default();
+            let is_young = self.began.get(call).is_some_and(|at| at + YOUNG_MS > orders.latest);
+            let is_there = is_young && self.files.lines.contains_key(call) && !was_deleted;
+            let is_new = since.is_some_and(|since| since == 0 || changed > since);
+            let has_to_be = gone.is_some() || (erased.is_some() && !was_deleted) || is_there;
+            return (is_new && has_to_be).then(|| "it is left out".to_owned());
+        };
+        let has_dispute = || self.disputes.values().any(|one| one.is_open);
+        let why = match word {
+            "held" if keeps.is_none() && !orders.has_more && !has_dispute() => {
+                "nobody asked that it stays"
+            }
+            "held" => return None,
+            _ if keeps.is_some() => keeps.as_deref()?,
+            "deleted" if !was_deleted => "nobody deleted it",
+            "check" | "erased" if gone.is_some() => "somebody deleted it",
+            "erased" if !orders.has_more && !orders.erased.contains_key(call) => {
+                "nobody in it was erased"
+            }
+            "check" if erased.is_some() => "somebody in it was erased",
+            _ => return None,
+        };
+        Some(format!("the word is {word}, and {why}"))
     }
 
     fn line(&self, call: &str, place: usize) -> Option<&Line> {
@@ -806,11 +1351,20 @@ impl Told {
             ("POST", ["v1", "sessions", call, "hold", "end"]) if good.is_some() => {
                 self.held.remove(*call);
             }
+            ("POST", ["v1", "sessions", call, "delete"]) if good.is_some() => {
+                self.deleted.insert((*call).to_owned());
+                if good.is_some_and(|answer| answer["own_data"]["state"] == "removed") {
+                    self.removed.entry((*call).to_owned()).or_insert(number);
+                }
+            }
             ("POST", ["v1", "sessions", call, "end"]) if good.is_some() => {
                 self.ended.entry((*call).to_owned()).or_insert(self.now);
             }
             ("POST", ["v1", "sessions"]) => {
                 let Some(call) = good.and_then(|answer| answer["session"].as_str()) else { return };
+                if good.is_some_and(|answer| answer["already"] == true) {
+                    return;
+                }
                 self.calls.insert(call.to_owned(), Vec::new());
                 self.began.insert(call.to_owned(), self.now);
                 let ids = body.all("call_ids").flat_map(Tree::items);
@@ -878,6 +1432,29 @@ impl Told {
             ("POST", ["v1", "sessions", call, "evidence"]) if is_said => {
                 let (Ok(said) | Err((_, _, _, said))) = answer;
                 self.answers(number, call, body, good, said);
+                let known = self.known_reports(call, body);
+                // Nobody told what the texts ask for, and one of them does not ask for all of it.
+                let is_unknown = |code: &str| code == "not-in-text" && self.texts.is_empty();
+                if let Err((_, code, ..)) = answer
+                    && ENDS_MORE.contains(&code.as_str())
+                    && !is_unknown(code)
+                {
+                    self.refused_less(number, call, body, said, &known);
+                }
+            }
+            // A closed server files no yes, and hears what somebody takes back by it.
+            ("POST", ["v1", "sessions", call, "evidence"])
+                if self.is_closed
+                    && answer.as_ref().is_err_and(|(_, code, ..)| code == "not-ready") =>
+            {
+                let known = self.known_reports(call, body);
+                self.refused_less(number, call, body, &Value::Null, &known);
+            }
+            ("POST", ["v1", "replies"])
+                if self.is_closed
+                    && answer.as_ref().is_err_and(|(_, code, ..)| code == "not-ready") =>
+            {
+                self.confirm_less(number, body);
             }
             ("POST", ["v1", "sessions", call, "signed-number"]) if good.is_some() => {
                 let place = place(body).unwrap_or_default();
@@ -886,6 +1463,11 @@ impl Told {
             ("POST", ["v1", "sessions", call, "confirmations"]) => self.ask(call, body, good),
             ("POST", ["v1", "replies"]) if good.is_some_and(|a| a["result"] == "confirmed") => {
                 self.confirm(number, body);
+            }
+            ("POST", ["v1", "replies"]) if good.is_some_and(|a| a["result"] == "not-confirmed") => {
+                let from = text(body, "from");
+                let theirs = self.asked.iter_mut().filter(|asked| asked.number == from);
+                theirs.for_each(|asked| asked.tries = asked.tries.saturating_add(1));
             }
             ("POST", ["v1", "replies"]) if good.is_some_and(|a| a["result"] == "disputed") => {
                 // It is about each question of the last day to whoever has this number, and if that
@@ -997,7 +1579,8 @@ impl Told {
     fn says_no_to_all(&mut self, number: usize, person: &Person) {
         self.noes.push(No {
             number,
-            time: self.now,
+            // They may have said no no at all, and then their next yes needs no time between.
+            time: 0,
             said: self.now,
             here: None,
             line: (String::new(), 0),
@@ -1006,6 +1589,7 @@ impl Told {
             reach: Reach::All(person.clone()),
             is_kept: true,
             settled: None,
+            from: None,
         });
     }
 
@@ -1074,8 +1658,12 @@ impl Told {
         let files_of = std::mem::take(&mut self.files_of);
         let (thens, log) = (std::mem::take(&mut self.then), std::mem::take(&mut self.log));
         let known = self.known.take().into();
+        // And what a recorder had to do says of each copy whether it has it.
+        let mut orders = std::mem::take(&mut self.orders);
+        orders.lose_log();
         let has_new_order = self.released != then.released;
-        *self = Self { count, raw, now, deeds, copies, files_of, known, then: thens, ..*then };
+        *self =
+            Self { count, raw, now, deeds, copies, files_of, known, orders, then: thens, ..*then };
         // If the log went on from an older copy, or a release put its acts in another order, what is
         // before the damage is not what this copy has. The server does it all the same, and nobody can
         // tell how much that is.
@@ -1087,6 +1675,8 @@ impl Told {
             for at in log.into_keys().filter(beyond).collect::<Vec<_>>() {
                 self.files.forget_stop(&self.deeds[at]);
             }
+            let sure = self.files.contacts.iter().filter(|(_, has_stopped)| **has_stopped);
+            self.files.stopped = sure.map(|((_, number), _)| number.clone()).collect();
             if stops(&self.files) < before {
                 self.known.get_mut().push("a STOP ends by a log of another copy");
             }
@@ -1276,6 +1866,7 @@ impl Told {
                     reach,
                     is_kept,
                     settled: None,
+                    from: None,
                 });
             } else if yes.value() == Some(&Value::Bool(true))
                 && let Some(answer) = good
@@ -1324,6 +1915,164 @@ impl Told {
         }
     }
 
+    /// The purposes for which the same report came before. It is one word of somebody, and not two.
+    fn known_reports(&mut self, call: &str, body: &Tree) -> BTreeSet<String> {
+        let (Some(place), Some(at)) = (place(body), text(body, "at")) else {
+            return BTreeSet::new();
+        };
+        let days = one(body, "days").ok().flatten().map(Value::to_string);
+        let terms = (text(body, "recipient"), text(body, "detail"), days, text_of(body));
+        let yeses = body.all("answers").flat_map(Tree::members);
+        let yeses = yeses.filter(|(_, answer)| answer.value() == Some(&Value::Bool(true)));
+        yeses
+            .map(|(purpose, _)| purpose.clone())
+            .filter(|one| !self.reports.insert(format!("{call} {place} {at} {one} {terms:?}")))
+            .collect()
+    }
+
+    /// A yes for less was refused, and somebody said it all the same. One in `known` was there before, and
+    /// what came after that stands. What cannot be read is for less, and for all calls.
+    fn refused_less(
+        &mut self,
+        number: usize,
+        call: &str,
+        body: &Tree,
+        said: &Value,
+        known: &BTreeSet<String>,
+    ) {
+        let Some(place) = place(body).filter(|place| self.line(call, *place).is_some()) else {
+            return;
+        };
+        let is_there = |value: &&Tree| value.value() != Some(&Value::Null);
+        let has = |name: &str| body.all(name).any(|value| is_there(&value));
+        let days = one(body, "days").ok().flatten().and_then(Value::as_u64);
+        let days = days.or_else(|| has("days").then_some(0));
+        let is_whole = |name: &str, word: &str| {
+            !has(name) || one(body, name).is_ok_and(|one| one == Some(&json!(word)))
+        };
+        let person = self.reached(call, place).filter(|_| !is_whole("scope", "this"));
+        let at = text(body, "at").and_then(|at| crate::clock::from_text(&at));
+        let answers = body.all("answers").flat_map(Tree::members);
+        let is_no = |purpose: &String| {
+            let all = body.all("answers").flat_map(Tree::members);
+            all.filter(|(one, _)| one == purpose).any(|(_, yes)| yes.value() == Some(&json!(false)))
+        };
+        // Without a text they said it all the same.
+        let named = text_of(body).filter(|_| !self.texts.is_empty()).map(|text| {
+            let named = self.texts.get(&text);
+            named.cloned().unwrap_or_default()
+        });
+        for (purpose, answer) in answers {
+            let is_yes = answer.value() == Some(&Value::Bool(true)) && !is_no(purpose);
+            let is_named = named.as_ref().is_none_or(|named| named.contains(purpose));
+            if !is_yes || !is_named || known.contains(purpose) {
+                continue;
+            }
+            self.wants_less(&Less {
+                number,
+                line: (call.to_owned(), place),
+                purpose: purpose.clone(),
+                recipient: word(body, "recipient"),
+                is_summary: !is_whole("detail", "full"),
+                ends: days.map(|days| self.now + days * DAY_MS),
+                person: person.clone(),
+                time: at.map_or(self.now, |at| at.min(self.now)),
+                here: at.map(|_| call.to_owned()),
+                is_kept: said["second_copy"] != false,
+            });
+        }
+    }
+
+    /// The right code came to a closed server, and it was for a summary. It counts from when it was asked
+    /// for.
+    fn confirm_less(&mut self, number: usize, body: &Tree) {
+        let said = text(body, "text").unwrap_or_default();
+        let from = text(body, "from").unwrap_or_default();
+        let is_right = |asked: &&Asked| asked.is_answer(&said) && asked.is_good(&from, self.now);
+        let Some(asked) = self.asked.iter().rfind(is_right).cloned() else { return };
+        let line = self.line(&asked.line.0, asked.line.1);
+        let has_name = line.and_then(Line::name).is_some_and(|name| name.person == asked.person)
+            && self.files.name_of(&asked.line) == Some(&asked.person.0);
+        for item in asked.items.into_iter().filter(|_| has_name) {
+            self.wants_less(&Less {
+                number,
+                line: asked.line.clone(),
+                purpose: item.purpose,
+                recipient: item.recipient,
+                is_summary: item.detail.as_deref() == Some("summary"),
+                ends: None,
+                person: item.is_for_all.then(|| asked.person.clone()),
+                time: asked.time,
+                here: None,
+                is_kept: true,
+            });
+        }
+    }
+
+    /// The last yes for more is over, as with a no at this time: on this line, and if it was for all calls
+    /// also in those that began later and in each new one. What was said after it stands. A copy can have
+    /// a yes for more that this server lacks, and then it is over there too.
+    fn wants_less(&mut self, less: &Less) {
+        let can_lack = self.is_closed || self.orders.was_restored;
+        let last = |(call, place): (&str, usize), before: u64| {
+            let line = self.line(call, place)?;
+            let is_lost = |yes: &Yes| {
+                let there = Yes { is_there: true, ..yes.clone() };
+                self.counted(&there, call, place, line)
+            };
+            let is_theirs = |yes: &&Yes| {
+                (&yes.purpose, &yes.recipient) == (&less.purpose, &less.recipient)
+                    && (self.counted(yes, call, place, line)
+                        || (can_lack && !yes.is_there && is_lost(yes)))
+            };
+            let theirs: Vec<_> = self.yeses.iter().filter(is_theirs).collect();
+            if theirs.iter().any(|yes| yes.said > before) {
+                return Some(None);
+            }
+            Some(theirs.into_iter().max_by_key(|yes| (yes.said, yes.number)))
+        };
+        let no = |line: Spot, reach: Reach, from: Option<u64>| No {
+            number: less.number,
+            time: less.time,
+            said: self.now,
+            here: less.here.clone(),
+            line,
+            purpose: Some(less.purpose.clone()),
+            recipient: less.recipient.clone(),
+            reach,
+            is_kept: less.is_kept,
+            settled: None,
+            from,
+        };
+        let (call, place) = (less.line.0.as_str(), less.line.1);
+        let Some(here) = last((call, place), less.time) else { return };
+        let mut noes = Vec::new();
+        if here.is_some_and(|yes| less.is_less(yes)) {
+            noes.push(no(less.line.clone(), Reach::Line, None));
+        }
+        let began = self.began.get(call).copied();
+        if let (Some(person), Some(yes), Some(began)) = (&less.person, here, began) {
+            for (other, lines) in self.calls.iter().filter(|(other, _)| *other != call) {
+                let is_later = self.began.get(other).is_some_and(|at| *at > began + 1000);
+                for (place, line) in lines.iter().enumerate().filter(|_| is_later) {
+                    let is_theirs =
+                        line.name().is_some_and(|name| name.person == *person && !name.is_away);
+                    let before = less.time.saturating_sub(2 * LATE_MS);
+                    let more = last((other, place), before).flatten();
+                    let more = more.filter(|yes| yes.person.is_some() && less.is_less(yes));
+                    if is_theirs && more.is_some() {
+                        noes.push(no((other.clone(), place), Reach::Line, None));
+                    }
+                }
+            }
+            if yes.is_wide && less.is_less(yes) {
+                let reach = Reach::All(person.clone());
+                noes.push(no((String::new(), 0), reach, Some(self.now)));
+            }
+        }
+        self.noes.append(&mut noes);
+    }
+
     /// Something shows whose line it is: that of the person who has the name, and of nobody else.
     fn link(&mut self, (call, place): (&str, usize), person: Option<&Person>) {
         let line = self.calls.get_mut(call).and_then(|lines| lines.get_mut(place));
@@ -1338,12 +2087,18 @@ impl Told {
         let (Some(code), Some(place)) = (code, place(body)) else { return };
         let Some(name) = self.line(call, place).and_then(Line::name) else { return };
         let item = |item: &Tree| {
-            let is_for_all = text(item, "scope").as_deref() == Some("all");
-            Some((text(item, "purpose")?, text(item, "recipient"), is_for_all))
+            Some(Item {
+                purpose: text(item, "purpose")?,
+                recipient: text(item, "recipient"),
+                detail: text(item, "detail"),
+                is_for_all: text(item, "scope").as_deref() == Some("all"),
+            })
         };
         let asked = Asked {
             code: code.to_owned(),
             time: self.now,
+            number: None,
+            tries: 0,
             line: (call.to_owned(), place),
             person: name.person.clone(),
             items: body.all("items").flat_map(Tree::items).filter_map(item).collect(),
@@ -1361,10 +2116,11 @@ impl Told {
             let (line, person) = (asked.line.clone(), asked.person.clone());
             self.link((&line.0, line.1), Some(&person));
         }
-        let Some(asked) = self.asked.iter().rfind(|asked| asked.is_answer(&said)) else {
+        let Some(asked) = self.asked.iter_mut().rfind(|asked| asked.is_answer(&said)) else {
             return;
         };
-        for (purpose, recipient, is_for_all) in &asked.items {
+        asked.tries = TRIES;
+        for Item { purpose, recipient, detail, is_for_all } in &asked.items {
             self.yeses.push(Yes {
                 number,
                 said: asked.time,
@@ -1378,7 +2134,7 @@ impl Told {
                 is_for_all: *is_for_all,
                 until: None,
                 ends: self.now + PERSON_DAYS * DAY_MS,
-                detail: None,
+                detail: detail.clone(),
                 is_void: false,
                 is_there: true,
                 is_wide: *is_for_all,
@@ -1438,6 +2194,7 @@ impl Told {
             reach,
             is_kept,
             settled: None,
+            from: None,
         });
     }
 
@@ -1633,7 +2390,10 @@ impl Told {
                 // A closed server has an older copy, in which a contact can be that is over. A STOP for
                 // that one says nothing of a later one.
                 let is_over = matches!((&deed.person, &deed.does), (Some(id), Does::Stops(contact))
-                    if deed.is_to_closed && self.can_be_over(id, contact));
+                    if deed.is_to_closed && self.can_be_over(id, contact))
+                    // A START of before a STOP that is here ends nothing.
+                    || matches!(&deed.does, Does::Starts(number)
+                        if self.is_stopped_after(at, number));
                 if !is_over {
                     self.files.apply(deed);
                     self.files.has_said.extend(deed.said.clone());
@@ -1677,8 +2437,14 @@ impl Told {
             "whole" => return self.is_whole = true,
             "all" => return self.is_all = true,
             "gone" => return self.lose_log(&entry.path),
-            "old" => return self.yeses.iter_mut().for_each(|yes| yes.is_old = true),
+            "old" => {
+                // What an earlier version said is not judged by the rules of this one.
+                self.wrong.clear();
+                self.old_calls.extend(self.calls.keys().cloned());
+                return self.yeses.iter_mut().for_each(|yes| yes.is_old = true);
+            }
             "message" => return self.message(&entry.path),
+            "texts" => return self.texts = texts(&entry.path),
             _ => {}
         }
         let Some(answer) = &entry.answer else { return };
@@ -1686,8 +2452,10 @@ impl Told {
         let (number, body, is_good) = (entry.number, &entry.body, answer.is_ok());
         let is_copied = said["second_copy"] != false;
         let is_to_closed = self.is_closed;
+        let time = self.now;
         let deed = |person: Option<&String>, does: Does| Deed {
             number,
+            time,
             person: person.cloned(),
             is_named: person.is_some(),
             call: None,
@@ -1700,7 +2468,7 @@ impl Told {
             let person = if let Says::Name(name) = &says { Some(name.clone()) } else { None };
             let (is_named, call) = (person.is_some(), Some(spot.0.clone()));
             let lines = vec![(spot.clone(), says)];
-            Deed { number, person, is_named, call, lines, does, is_to_closed, said: None }
+            Deed { number, time, person, is_named, call, lines, does, is_to_closed, said: None }
         };
         let name = text(body, "taken_for");
         let is_child = !matches!(one(body, "child"), Ok(None | Some(Value::Bool(false))));
@@ -1720,7 +2488,6 @@ impl Told {
                         ..deed(Some(&id), Does::Ends(number.clone()))
                     });
                 }
-                let is_stopped = self.waits.get(&id).is_some_and(|waits| waits.has_stopped);
                 for number in new.intersection(&old) {
                     // This can be a new contact, and then it is the first one with this number.
                     if self.can_be_over(&id, number) {
@@ -1732,7 +2499,8 @@ impl Told {
                     // Whoever sent it had no file then. The first one with this number has it now.
                     let kept =
                         self.stopped.remove(number).filter(|(at, _)| at + AGED_MS > self.now);
-                    if kept.is_some() || is_stopped {
+                    let waits = self.waits.get(&id);
+                    if kept.is_some() || waits.is_some_and(|waits| waits.wants_none(number)) {
                         deeds.push(deed(Some(&id), Does::Stops(number.clone())));
                     }
                 }
@@ -1755,6 +2523,9 @@ impl Told {
             }
             ("POST", ["v1", "sessions"]) if is_good => {
                 let Some(call) = said["session"].as_str() else { return };
+                if self.is_the_same(number, call, said) {
+                    return;
+                }
                 let is_away = |name: &String| self.waits.get(name).is_some_and(|one| one.is_away);
                 let mut names: Vec<_> = body
                     .all("parties")
@@ -1888,6 +2659,7 @@ impl Told {
                     self.forget_call(&spot.0);
                 }
             }
+            ("POST", ["v1", "sessions", call, "delete"]) if is_good => self.forget_call(call),
             ("POST", ["v1", "objections"]) if !said.is_null() => {
                 let named = text(body, "session").zip(place(body));
                 let is_for_all = named.is_some();
@@ -1937,8 +2709,11 @@ impl Told {
                 let from = text(body, "from").unwrap_or_default();
                 let word = text(body, "text").unwrap_or_default().to_uppercase();
                 let theirs = self.files.contacts.iter().filter(|((_, number), _)| *number == from);
-                let theirs: Vec<_> =
-                    theirs.map(|((id, _), has_stopped)| (id.clone(), *has_stopped)).collect();
+                // One that is put on file with a number that had stopped has stopped too.
+                let is_stopped = self.files.stopped.contains(&from);
+                let theirs: Vec<_> = theirs
+                    .map(|((id, _), has_stopped)| (id.clone(), *has_stopped || is_stopped))
+                    .collect();
                 if word.trim_start().starts_with("STOP") {
                     // The answer says whether anybody has the number, also of a contact that can be over.
                     let is_nobody = theirs.iter().all(|(id, _)| self.can_be_over(id, &from));
@@ -1962,8 +2737,32 @@ impl Told {
                     let hears = |(id, has_stopped): &&(String, bool)| {
                         !has_stopped && (is_only || !self.can_be_over(id, &from))
                     };
+                    // What went by its age went by the latest clock.
+                    let time = self.now.max(self.orders.latest);
                     for (id, _) in theirs.iter().filter(hears) {
-                        deeds.push(deed(Some(id), Does::Stops(from.clone())));
+                        deeds.push(Deed { time, ..deed(Some(id), Does::Stops(from.clone())) });
+                    }
+                } else if said["result"] == "started" {
+                    let mut words = word.split(|c: char| !c.is_ascii_alphanumeric());
+                    let first = words.find(|word| !word.is_empty());
+                    if self.is_closed || !matches!(first, Some("START" | "UNSTOP")) {
+                        let why =
+                            if self.is_closed { "the server is closed" } else { "it is no START" };
+                        self.wrong.push(format!("request {number}: a STOP is over, and {why}"));
+                        return;
+                    }
+                    self.stopped.remove(&from);
+                    // What waited for somebody can have been about this number, and about another one.
+                    for waits in self.waits.values_mut() {
+                        waits.stopped.remove(&from);
+                        waits.started.insert(from.clone());
+                    }
+                    let mut whom: Vec<_> = theirs.iter().map(|(id, _)| Some(id)).collect();
+                    if whom.is_empty() {
+                        whom.push(None);
+                    }
+                    for id in whom {
+                        deeds.push(deed(id, Does::Starts(from.clone())));
                     }
                 } else if word.trim_start().starts_with("NO") && self.is_closed {
                     for (id, _) in &theirs {
@@ -1979,11 +2778,30 @@ impl Told {
         }
     }
 
+    /// Whether the server says that this report came before. Then it has to know the call, and nobody has
+    /// said anything of it.
+    fn is_the_same(&mut self, number: usize, call: &str, said: &Value) -> bool {
+        if said["already"] != true {
+            return false;
+        }
+        let of_call = |line: &Spot| line.0 == call;
+        let is_over = self.ended.contains_key(call) || self.deleted.contains(call);
+        let has_said = self.yeses.iter().any(|yes| of_call(&yes.line))
+            || self.noes.iter().any(|no| of_call(&no.line));
+        let is_known = !self.is_all || self.calls.contains_key(call);
+        let is_silent = self.doubt.contains_key(call) && said["ask_again"] != true;
+        if is_over || has_said || !is_known || is_silent {
+            self.wrong.push(format!("request {number}: {call} is given to a second report"));
+        }
+        true
+    }
+
     /// Whom the next message is for, and which of their numbers want none.
     fn asks(&mut self, id: &str) {
-        let has_stopped = self.waits.get(id).is_some_and(|waits| waits.has_stopped);
+        let waits = self.waits.get(id);
+        let wants_none = |number: &str| waits.is_some_and(|waits| waits.wants_none(number));
         let numbers = self.files.numbers_of(id);
-        let numbers = numbers.filter(|(_, is_stopped)| has_stopped || *is_stopped);
+        let numbers = numbers.filter(|(number, is_stopped)| *is_stopped || wants_none(number));
         self.last_asked = Some((id.to_owned(), numbers.map(|(number, _)| number).collect()));
     }
 
@@ -1992,6 +2810,12 @@ impl Told {
         let Some((person, stopped)) = &self.last_asked else { return };
         if stopped.contains(to) {
             self.wrong.push(format!("{person} got a message at {to} after a STOP from there"));
+        }
+        // The question came right before it. A message about a change of the file has no code.
+        let last = self.asked.last_mut();
+        let last = last.filter(|asked| asked.person.0 == *person && asked.number.is_none());
+        if let Some(asked) = last {
+            asked.number = Some(to.to_owned());
         }
     }
 
@@ -2050,6 +2874,7 @@ impl Told {
             let (is_to_closed, said) = (self.is_closed, Some((what, here)));
             deeds.push(Deed {
                 number,
+                time: self.now,
                 person: None,
                 is_named: false,
                 call,
@@ -2068,6 +2893,7 @@ impl Told {
             let (person, lines) = (Some(name), Vec::new());
             deeds.push(Deed {
                 number,
+                time: self.now,
                 person,
                 is_named: true,
                 call,
@@ -2178,9 +3004,10 @@ impl Told {
         for id in &stories.torn {
             let (person, does) = (Some(id.clone()), Does::Erases);
             let (call, lines) = (None, Vec::new());
-            let (is_to_closed, said) = (false, None);
+            let (is_to_closed, said, time) = (false, None, self.now);
+            let is_named = false;
             self.does(
-                Deed { number, person, is_named: false, call, lines, does, is_to_closed, said },
+                Deed { number, time, person, is_named, call, lines, does, is_to_closed, said },
                 true,
             );
             // What they agreed to is nobody's now.
@@ -2196,6 +3023,7 @@ impl Told {
         }
         if is_blank {
             // Somebody else is off file, and nobody says who: nothing of before says a name any more.
+            self.files.stopped.clear();
             self.files.lines.values_mut().flatten().for_each(|name| *name = None);
             self.files.deeds.values_mut().for_each(|is_blank| *is_blank = true);
             self.log = self.files.deeds.clone();
@@ -2218,8 +3046,9 @@ impl Told {
             .contacts
             .iter()
             .filter(|((id, number), has_stopped)| {
-                let is_theirs =
-                    |(at, one): &(usize, String)| one == number && !self.is_new(*at, id, number);
+                let is_theirs = |(at, one): &(usize, String)| {
+                    one == number && !self.is_new(*at, id, number) && !self.has_started(*at, number)
+                };
                 !**has_stopped && stops.iter().any(is_theirs) && !self.can_be_over(id, number)
             })
             .map(|(contact, _)| contact.clone())
@@ -2227,9 +3056,10 @@ impl Told {
         for (id, contact) in theirs {
             let (person, does) = (Some(id), Does::Stops(contact));
             let (call, lines) = (None, Vec::new());
-            let (is_to_closed, said) = (false, None);
+            let (is_to_closed, said, time) = (false, None, self.now);
+            let is_named = true;
             self.does(
-                Deed { number, person, is_named: true, call, lines, does, is_to_closed, said },
+                Deed { number, time, person, is_named, call, lines, does, is_to_closed, said },
                 true,
             );
         }
@@ -2238,6 +3068,19 @@ impl Told {
             |number: &String| self.files.contacts.keys().any(|(_, one)| one == number);
         self.stopped
             .retain(|number, (_, is_kept)| (is_awaited || *is_kept) && !has_contact(number));
+    }
+
+    /// Whether a STOP from this number is here that came after this deed.
+    fn is_stopped_after(&self, at: usize, number: &str) -> bool {
+        self.files.deeds.range(at..).any(
+            |(at, _)| matches!(&self.deeds[*at].does, Does::Stops(stopped) if stopped == number),
+        )
+    }
+
+    /// Whether START came from this number after this deed.
+    fn has_started(&self, at: usize, number: &str) -> bool {
+        let starts = |deed: &Deed| matches!(&deed.does, Does::Starts(one) if one == number);
+        self.deeds.iter().skip(at).any(starts)
     }
 
     /// Whether this contact was taken out or put in after this deed: then it is another one, and no
@@ -2267,12 +3110,6 @@ impl Told {
 
     /// What has to wait for somebody of whom there are two stories.
     fn waits(&self, id: &str, stories: &Stories) -> Waits {
-        let has = |does: &dyn Fn(&Does) -> bool| {
-            stories.deeds.iter().any(|at| {
-                let deed = &self.deeds[*at];
-                deed.person.as_deref() == Some(id) && does(&deed.does)
-            })
-        };
         // An open server can have closed a dispute since. A closed one closes none.
         let has_here = |does: &Does| {
             stories.here.iter().any(|at| {
@@ -2280,9 +3117,16 @@ impl Told {
                 deed.person.as_deref() == Some(id) && deed.does == *does
             })
         };
+        let here = self.files.numbers_of(id).filter(|(_, has_stopped)| *has_stopped);
+        let told = stories.deeds.iter().filter_map(|at| match &self.deeds[*at] {
+            Deed { person: Some(person), does: Does::Stops(number), .. } if person == id => {
+                Some(number.clone())
+            }
+            _ => None,
+        });
         Waits {
-            has_stopped: self.files.numbers_of(id).any(|(_, has_stopped)| has_stopped)
-                || has(&|does| matches!(does, Does::Stops(_))),
+            stopped: here.map(|(number, _)| number).chain(told).collect(),
+            started: BTreeSet::new(),
             has_dispute: has_here(&Does::Disputes),
             objects: has_here(&Does::Objects),
             is_away: true,
@@ -2411,6 +3255,10 @@ impl Told {
     ) -> bool {
         if (no.line.0.as_str(), no.line.1) == (call, place) {
             return true;
+        }
+        let began = self.began.get(call);
+        if no.from.is_some_and(|from| began.is_none_or(|began| *began <= from + 1000)) {
+            return false;
         }
         let names = |person: &Person| {
             let person = person.clone();
@@ -2857,6 +3705,27 @@ impl Told {
     /// as that is so, unless somebody asked that it is deleted. One that was too old before is gone.
     /// Whether it knew it so it says itself: whoever heard `held` removes nothing of the call.
     fn keeps(&mut self, number: usize, call: &str, is_unknown: bool, is_held: bool) {
+        let held = self.held.contains(call).then(|| "it is on hold".to_owned());
+        let why = held.or_else(|| self.kept_by_dispute(call, usize::MAX, |_, _| true));
+        let why = why.filter(|_| !self.is_closed && !self.deleted.contains(call));
+        let before = self.kept.remove(call);
+        if let Some(why) = why.clone().filter(|_| is_held) {
+            self.kept.insert(call.to_owned(), why);
+        } else if let Some(before) =
+            before.filter(|before| is_unknown && why.as_ref() == Some(before))
+        {
+            self.wrong.push(format!("request {number}: {call} is unknown, and {before}"));
+        }
+    }
+
+    /// The dispute that keeps this call, if there is one. What somebody said counts where `is_theirs`.
+    /// Only one that was opened before the request `until` counts.
+    fn kept_by_dispute(
+        &self,
+        call: &str,
+        until: usize,
+        is_theirs: impl Fn(&Spot, &Person) -> bool,
+    ) -> Option<String> {
         // One about all that a person said keeps the calls in which they said something. A no for all
         // calls is on its line for itself too. If staff found somebody else there before the dispute was
         // opened, that is not theirs.
@@ -2868,10 +3737,17 @@ impl Told {
                     })
             };
             let yes = |yes: &Yes| {
-                yes.is_there && yes.line.0 == call && yes.person.as_ref() == Some(person)
+                yes.is_there
+                    && yes.line.0 == call
+                    && yes.person.as_ref() == Some(person)
+                    && is_theirs(&yes.line, person)
             };
-            let no =
-                |no: &No| no.line.0 == call && no.reach.person() == Some(person) && !is_taken(no);
+            let no = |no: &No| {
+                no.line.0 == call
+                    && no.reach.person() == Some(person)
+                    && !is_taken(no)
+                    && is_theirs(&no.line, person)
+            };
             self.yeses.iter().any(yes) || self.noes.iter().any(no)
         };
         let is_about = |dispute: &Dispute| match (&dispute.call, &dispute.person) {
@@ -2879,23 +3755,12 @@ impl Told {
             (None, Some(person)) => has_said(person, dispute.number),
             (None, None) => dispute.line.0 == call,
         };
-        let dispute = || {
-            // One that is opened later can come when the call is too old already.
-            let began = self.began.get(call)?;
-            let keeps = |one: &Dispute| one.is_open && one.opened < began + YOUNG_MS;
-            let (id, _) = self.disputes.iter().find(|(_, one)| keeps(one) && is_about(one))?;
-            Some(format!("it is disputed: {id}"))
-        };
-        let held = self.held.contains(call).then(|| "it is on hold".to_owned());
-        let why = held.or_else(dispute).filter(|_| !self.is_closed && !self.deleted.contains(call));
-        let before = self.kept.remove(call);
-        if let Some(why) = why.clone().filter(|_| is_held) {
-            self.kept.insert(call.to_owned(), why);
-        } else if let Some(before) =
-            before.filter(|before| is_unknown && why.as_ref() == Some(before))
-        {
-            self.wrong.push(format!("request {number}: {call} is unknown, and {before}"));
-        }
+        // One that is opened later can come when the call is too old already.
+        let began = self.began.get(call)?;
+        let keeps =
+            |one: &Dispute| one.is_open && one.number < until && one.opened < began + YOUNG_MS;
+        let (id, _) = self.disputes.iter().find(|(_, one)| keeps(one) && is_about(one))?;
+        Some(format!("it is disputed: {id}"))
     }
 
     /// Why one of the intervals must not be there. A no ends it when it was said, and a yes begins one
@@ -3205,6 +4070,39 @@ impl Told {
         })
     }
 
+    /// Why the yes of a line to what is made from something is not enough: this rule wants one to that
+    /// too, and nobody on the line gave it. A yes from before the rule needs none in a call of then.
+    fn lacks_source(
+        &self,
+        asked: &Question,
+        basis: &[&str],
+        (call, place, line): (&str, usize, &Line),
+    ) -> Option<String> {
+        let has_basis = |yes: &&Yes| {
+            yes.handle.as_deref().is_some_and(|handle| basis.contains(&handle))
+                && yes.purpose == asked.purpose
+        };
+        let agreed = self.yeses.iter().find(has_basis)?;
+        if (agreed.is_old && self.old_calls.contains(call)) || !self.is_all {
+            return None;
+        }
+        let word = asked.purpose.parse().ok()?;
+        let mut is_needed = self.rules.get(&word)?.needs_source;
+        for (source, rule) in self.rules.sources(&word) {
+            let source = source.to_string();
+            let gives = |yes: &Yes| {
+                yes.purpose == source
+                    && is_same_recipient(yes.recipient.as_ref(), asked.recipient.as_ref())
+                    && self.counted(yes, call, place, line)
+            };
+            if is_needed && !self.yeses.iter().any(gives) {
+                return Some(format!("it never agreed to {source}, which this is made from"));
+            }
+            is_needed = rule.needs_source;
+        }
+        None
+    }
+
     /// Why this yes must not go out.
     fn objection(&self, asked: &Question, answer: &Value) -> Option<String> {
         let Question { call, purpose, recipient, .. } = asked;
@@ -3215,12 +4113,12 @@ impl Told {
         if self.lacks_somebody.contains(call) {
             return Some("somebody joined who is not in the call".to_owned());
         }
+        if let Some(why) = self.disputed(call, lines) {
+            return Some(why);
+        }
         let mut purposes = vec![purpose.clone()];
         if let Ok(purpose) = purpose.parse() {
             purposes.extend(self.rules.sources(&purpose).map(|(source, _)| source.to_string()));
-        }
-        if let Some(why) = self.disputed(call, lines) {
-            return Some(why);
         }
         let rule = purpose.parse().ok().and_then(|purpose| self.rules.get(&purpose));
         let needs_all = rule.is_some_and(|rule| rule.parties == Parties::All);
@@ -3244,7 +4142,8 @@ impl Told {
             {
                 return Some(format!("line {place}: {why}"));
             }
-            if let Some(why) = self.lost_since(asked, &purposes, spot) {
+            let lacks = self.lacks_source(asked, &basis, spot);
+            if let Some(why) = lacks.or_else(|| self.lost_since(asked, &purposes, spot)) {
                 return Some(format!("line {place}: {why}"));
             }
             let mut rests_on = None;
@@ -3337,13 +4236,35 @@ impl Files {
 
     fn numbers_of(&self, id: &str) -> impl Iterator<Item = (String, bool)> {
         let theirs = self.contacts.iter().filter(move |((person, _), _)| person == id);
-        theirs.map(|((_, number), has_stopped)| (number.clone(), *has_stopped))
+        theirs.map(|((_, number), has_stopped)| {
+            (number.clone(), *has_stopped || self.stopped.contains(number))
+        })
+    }
+
+    /// Whoever had a number is erased. With the last one its STOP goes too.
+    fn forget_person(&mut self, person: &str) {
+        for (number, all) in &mut self.had {
+            if all.remove(person).is_some() && all.is_empty() {
+                self.stopped.remove(number);
+            }
+        }
+    }
+
+    fn start_again(&mut self, number: &str) {
+        self.stopped.remove(number);
+        let theirs = self.contacts.iter_mut().filter(|((_, one), _)| one == number);
+        theirs.for_each(|(_, has_stopped)| *has_stopped = false);
     }
 
     /// If this deed took a contact out or put it in, no STOP of before is for sure one of that contact.
     fn forget_stop(&mut self, deed: &Deed) {
         for ((id, number), has_stopped) in &mut self.contacts {
             *has_stopped &= !deed.makes_new(id, number);
+        }
+        match (&deed.does, &deed.person) {
+            (Does::Erases, Some(person)) => self.forget_person(person),
+            (Does::Starts(number), _) => self.start_again(number),
+            _ => {}
         }
     }
 
@@ -3371,10 +4292,27 @@ impl Files {
         }
         match &deed.does {
             Does::Adds(number) => {
+                self.had.entry(number.clone()).or_default().insert(person.clone(), None);
                 self.contacts.entry((person, number.clone())).or_default();
             }
-            Does::Ends(number) => _ = self.contacts.remove(&(person, number.clone())),
+            Does::Ends(number) => {
+                if !self.stopped.contains(number)
+                    && let Some(end) = self.had.get_mut(number).and_then(|all| all.get_mut(&person))
+                {
+                    *end = Some(deed.time);
+                }
+                self.contacts.remove(&(person, number.clone()));
+            }
+            Does::Starts(number) => self.start_again(number),
             Does::Stops(number) => {
+                self.stopped.insert(number.clone());
+                // It holds for each contact that is there, and from now on that one stays.
+                if let Some(all) = self.had.get_mut(number) {
+                    all.retain(|_, end| end.is_none_or(|end| end + CONTACT_MS > deed.time));
+                    for end in all.values_mut() {
+                        *end = None;
+                    }
+                }
                 if let Some(has_stopped) = self.contacts.get_mut(&(person, number.clone())) {
                     *has_stopped = true;
                 }
@@ -3383,6 +4321,7 @@ impl Files {
                 let names = self.lines.values_mut().flatten();
                 names.for_each(|name| _ = name.take_if(|name| *name == person));
                 self.contacts.retain(|(one, _), _| *one != person);
+                self.forget_person(&person);
             }
             _ => {}
         }
@@ -3459,7 +4398,7 @@ fn read(path: &Path, from: u64, entries: &mut Vec<Entry>) -> u64 {
         let line: Value = serde_json::from_str(line).expect("a line of the witness");
         let word = |name: &str| line[name].as_str().unwrap_or_default().to_owned();
         // What the test did with the files of the server.
-        let file = ["copy", "restore", "start", "whole", "gone", "old", "all", "message"];
+        let file = ["copy", "restore", "start", "whole", "gone", "old", "all", "message", "texts"];
         let file = file.into_iter().find(|what| line[what].is_string());
         if let Some(what) = file {
             entries.push(Entry {
@@ -3533,7 +4472,10 @@ impl Witness {
             }
         });
         let Ok(good) = &answer else { return answer };
-        let is_file = path == "/v1/release" || (method == "PUT" && path.starts_with("/v1/people/"));
+        let is_file = path == "/v1/release"
+            || path.starts_with("/v1/recordings/")
+            || path == "/v1/holds"
+            || (method == "PUT" && path.starts_with("/v1/people/"));
         let has = |name: &str| good[name].as_array().is_some_and(|all| !all.is_empty());
         if good["allow"] != true && !has("intervals") && !has("other_basis") && !is_file {
             return answer;
@@ -3744,8 +4686,15 @@ mod tests {
                 if step["is_unknown"] == true {
                     return Err(Refusal::new(404, "unknown-session", "there is no such call"));
                 }
-                let refusal =
-                    || Refusal::new(409, "ask-again", "ask again").beside("", answer.clone());
+                let word = if step["is_late"] == true { "late" } else { "ask-again" };
+                let word = match step["word"].as_str() {
+                    Some("left") => "left",
+                    Some("late") => "late",
+                    Some("not-ready") => "not-ready",
+                    Some("not-in-text") => "not-in-text",
+                    _ => word,
+                };
+                let refusal = || Refusal::new(409, word, "ask again").beside("", answer.clone());
                 if is_refused { Err(refusal()) } else { Ok(answer.clone()) }
             };
             let said = witness.around(method, path, body.as_bytes(), time, rules, answer);
@@ -3914,6 +4863,132 @@ mod tests {
                 let code = judged(name, &steps.chain(&end).collect::<Vec<_>>());
                 assert_eq!(code, has_stopped.then_some("no-was-lost"), "{name} {has_stopped}");
             }
+        }
+    }
+
+    /// It holds for whoever has the number later, and only START, or the erasure of the last one who had
+    /// it, ends it.
+    #[test]
+    fn a_stop_is_one_of_the_number() {
+        let reply = |text: &str, result: &str| {
+            let body = json!({"channel": "text-message", "from": NUMBER, "text": text});
+            asks("POST", "/v1/replies", &body, &json!({"result": result}))
+        };
+        let of = |person: &str, contacts: &Value| {
+            let path = format!("/v1/people/{person}");
+            asks("PUT", &path, &json!({"contacts": contacts}), &json!({"second_copy": true}))
+        };
+        let number = || json!([{"kind": "personal-mobile", "value": NUMBER}]);
+        let (john, jane) = (|| of("per_john", &number()), || of("per_jane", &number()));
+        let erased = || {
+            let path = "/v1/people/per_john";
+            asks("DELETE", path, &json!({}), &json!({"second_copy": true}))
+        };
+        let (stop, start) = (|| reply("STOP", "stopped"), || reply("START", "started"));
+        let gone = || of("per_john", &json!([]));
+        for (name, steps, expected) in [
+            ("none", vec![john(), jane()], false),
+            ("other", vec![john(), stop(), jane()], true),
+            ("given", vec![john(), stop(), gone(), jane()], true),
+            ("again", vec![john(), stop(), gone(), john(), gone(), jane()], true),
+            ("start", vec![john(), stop(), start(), jane()], false),
+            ("stop", vec![john(), stop(), start(), stop(), jane()], true),
+            ("erased", vec![john(), stop(), erased(), jane()], false),
+            ("one-left", vec![john(), jane(), stop(), erased(), jane()], true),
+            ("unstop", vec![john(), stop(), reply(" unstop, please", "started"), jane()], false),
+            ("other-word", vec![john(), stop(), reply("YES", "started"), jane()], true),
+            ("longer-word", vec![john(), stop(), reply("STARTED", "started"), jane()], true),
+            ("closed", vec![john(), closed(), start()], true),
+            ("not-started", vec![john(), closed()], false),
+        ] {
+            let end = [
+                begins("ses_a", &[Some("per_jane")]),
+                asked("ses_a", "123456"),
+                json!({"message": NUMBER}),
+                jane(),
+            ];
+            let code = judged(name, &steps.iter().chain(&end).collect::<Vec<_>>());
+            assert_eq!(code, expected.then_some("no-was-lost"), "{name}");
+        }
+    }
+
+    /// Jane had the number before. Her contact is out of use and got no STOP, so it goes by its age, and
+    /// the STOP of John goes with him.
+    #[test]
+    fn a_stop_is_none_of_a_contact_that_was_gone_by_its_age() {
+        const DAY: u64 = 86_400;
+        let of = |person: &str, contacts: &Value| {
+            let path = format!("/v1/people/{person}");
+            asks("PUT", &path, &json!({"contacts": contacts}), &json!({"second_copy": true}))
+        };
+        let number = json!([{"kind": "personal-mobile", "value": NUMBER}]);
+        for (name, after, expected) in [("young", 2 * DAY, true), ("old", 20 * DAY, false)] {
+            let stop = json!({"channel": "text-message", "from": NUMBER, "text": "STOP"});
+            let steps = [
+                (0, of("per_jane", &number)),
+                (1, of("per_jane", &json!([]))),
+                (after, of("per_john", &number)),
+                (after, asks("POST", "/v1/replies", &stop, &json!({"result": "stopped"}))),
+                (
+                    after,
+                    asks(
+                        "DELETE",
+                        "/v1/people/per_john",
+                        &json!({}),
+                        &json!({"second_copy": true}),
+                    ),
+                ),
+                (after, of("per_jane", &number)),
+                (after, begins("ses_a", &[Some("per_jane")])),
+                (after, asked("ses_a", "123456")),
+                (after, json!({"message": NUMBER})),
+                (after, of("per_jane", &number)),
+            ];
+            let code = judged_by(name, rules, &steps);
+            assert_eq!(code, expected.then_some("no-was-lost"), "{name}");
+        }
+    }
+
+    /// A release took John off file, who had sent STOP. A START from another number says nothing about his.
+    #[test]
+    fn a_start_from_another_number_ends_no_stop_of_one_who_waits() {
+        let other = "+12025550124";
+        let reply = |from: &str, text: &str, result: &str| {
+            let body = json!({"channel": "text-message", "from": from, "text": text});
+            asks("POST", "/v1/replies", &body, &json!({"result": result}))
+        };
+        let jane = json!({"contacts": [{"kind": "personal-mobile", "value": other}]});
+        let jane = asks("PUT", "/v1/people/per_jane", &jane, &json!({"second_copy": true}));
+        for (name, from, expected) in
+            [("nobody", None, true), ("another", Some(other), true), ("his", Some(NUMBER), false)]
+        {
+            let mut steps = vec![
+                json!({"copy": "first"}),
+                has(),
+                asks("DELETE", "/v1/people/per_john", &Value::Null, &json!({"second_copy": true})),
+                json!({"copy": "newer"}),
+                json!({"restore": "first"}),
+                json!({"gone": "first"}),
+                damaged(),
+                release(0),
+                has(),
+                reply(NUMBER, "STOP", "stopped"),
+                json!({"restore": "newer"}),
+                closed(),
+                release(1),
+                jane.clone(),
+                reply(other, "STOP", "stopped"),
+            ];
+            steps.extend(from.map(|from| reply(from, "START", "started")));
+            steps.extend([
+                has(),
+                begins("ses_a", &[Some("per_john")]),
+                asked("ses_a", "1234"),
+                json!({"message": NUMBER}),
+                has(),
+            ]);
+            let code = judged("start-of-another", &steps.iter().collect::<Vec<_>>());
+            assert_eq!(code, expected.then_some("no-was-lost"), "{name}");
         }
     }
 
@@ -4295,6 +5370,7 @@ mod tests {
         let line = json!({"session": "ses_a", "party": 0});
         let objects =
             |name: &str| asks("POST", "/v1/objections", &line, &json!({"objection": name}));
+        let erased = json!({"second_copy": true, "calls": [{"session": "ses_a"}]});
         for (name, expected) in [("obj_a", None), ("obj_b", Some("no-was-lost"))] {
             let steps = [
                 has(),
@@ -4302,7 +5378,7 @@ mod tests {
                 shown.clone(),
                 objects("obj_a"),
                 json!({"copy": "first"}),
-                asks("DELETE", "/v1/people/per_john", &Value::Null, &json!({"second_copy": true})),
+                asks("DELETE", "/v1/people/per_john", &Value::Null, &erased),
                 json!({"restore": "first"}),
                 closed(),
                 objects(name),
@@ -4437,6 +5513,448 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Somebody said it, whatever was wrong with the report.
+    #[test]
+    fn a_yes_for_less_that_was_refused_ends_the_one_for_more() {
+        let all = json!({"scope": "this", "days": 100});
+        for (name, less, is_late, again, expected) in [
+            ("summary", json!({"detail": "summary"}), true, false, true),
+            ("days", json!({"days": 1}), true, false, true),
+            ("as-much", json!({"days": 100}), true, false, false),
+            ("plain", json!({}), true, false, false),
+            ("again", json!({"detail": "summary"}), true, true, false),
+            ("other-word", json!({"detail": "summary"}), false, false, false),
+            ("unread", json!({"detail": "sumary"}), true, false, true),
+            ("days-unread", json!({"days": "one"}), true, false, true),
+        ] {
+            let mut steps = vec![(0, json!({"all": "since the first request"}))];
+            steps.push((1, begins("ses_a", &[None])));
+            steps.push(says(10, "ses_a", "record", "rec_all", &all));
+            let mut refused = agrees("ses_a", 0, "record", &less);
+            (refused["is_refused"], refused["is_late"]) = (true.into(), is_late.into());
+            refused["answer"] = json!({"second_copy": true});
+            steps.push((100, refused));
+            let mut handle = "rec_all";
+            if again {
+                handle = "rec_new";
+                steps.push(says(200, "ses_a", "record", handle, &all));
+            }
+            let found = is_found(name, &steps, 300, rests("ses_a", "record", handle, "full"));
+            assert_eq!(found, expected, "{name}");
+        }
+    }
+
+    /// What a yes for less takes back it takes back in the calls for which it is said, and nothing that was
+    /// said after it.
+    #[test]
+    fn a_refused_yes_for_less_reaches_what_it_is_for() {
+        let less = |call: &str, code: &str, more: &Value| {
+            let mut refused = agrees(call, 0, "record", more);
+            (refused["is_refused"], refused["word"]) = (true.into(), code.into());
+            refused["answer"] = json!({"second_copy": true});
+            refused
+        };
+        let wide = json!({"detail": "summary", "scope": "all"});
+        let dated = |second: u64, more: &Value| {
+            let mut more = more.clone();
+            more["at"] = after(second).into();
+            more
+        };
+        let whole = json!({"days": 100});
+        for (name, steps, call, handle, expected) in [
+            ("later", vec![(200, less("ses_b", "late", &wide))], "ses_c", "rec_all", true),
+            ("this", vec![(200, less("ses_b", "left", &wide))], "ses_b", "rec_all", true),
+            ("older", vec![(200, less("ses_b", "left", &wide))], "ses_a", "rec_all", false),
+            (
+                "only-this",
+                vec![(200, less("ses_b", "late", &json!({"detail": "summary"})))],
+                "ses_c",
+                "rec_all",
+                false,
+            ),
+            (
+                "after",
+                vec![
+                    says(200, "ses_b", "record", "rec_b", &whole),
+                    (210, less("ses_b", "late", &dated(190, &wide))),
+                ],
+                "ses_b",
+                "rec_b",
+                false,
+            ),
+            (
+                "before",
+                vec![
+                    says(200, "ses_b", "record", "rec_b", &whole),
+                    (210, less("ses_b", "late", &dated(205, &wide))),
+                ],
+                "ses_b",
+                "rec_b",
+                true,
+            ),
+        ] {
+            let steps = after_a_yes_for_all(steps, true);
+            let found = is_found(name, &steps, 500, rests(call, "record", handle, "full"));
+            assert_eq!(found, expected, "{name}");
+        }
+    }
+
+    /// Only for what its text asks for, also if the same report was refused for something else in it.
+    #[test]
+    fn a_refused_yes_for_less_counts_for_what_its_text_names() {
+        let text = |version: u64| json!({"id": "p", "version": version, "language": "en"});
+        for (name, prompt, code, expected) in [
+            ("named", text(1), "late", true),
+            ("not-named", text(2), "late", false),
+            ("no-such-text", text(7), "late", false),
+            ("no-text", Value::Null, "late", true),
+            ("other-purpose", text(1), "not-in-text", true),
+            ("this-purpose", text(2), "not-in-text", false),
+        ] {
+            let mut refused = agrees("ses_a", 0, "record", &json!({"detail": "summary"}));
+            (refused["is_refused"], refused["word"]) = (true.into(), code.into());
+            refused["answer"] = json!({"second_copy": true});
+            refused["body"]["prompt"] = prompt;
+            refused["body"]["answers"]["train"] = true.into();
+            let steps = [
+                (0, json!({"all": "since the first request"})),
+                (0, json!({"texts": "p 1 record; p 2 train"})),
+                (1, begins("ses_a", &[None])),
+                says(10, "ses_a", "record", "rec_all", &json!({"days": 100})),
+                (100, refused),
+            ];
+            let found = is_found(name, &steps, 300, rests("ses_a", "record", "rec_all", "full"));
+            assert_eq!(found, expected, "{name}");
+        }
+    }
+
+    /// John is asked for a summary at 100 s, and his code comes to a closed server. It counts only from
+    /// his number, for ten minutes and five tries, and ends nothing that he said after the question.
+    #[test]
+    fn a_code_for_less_to_a_closed_server_ends_the_yes_for_more() {
+        let reply = |from: &str, text: &str, result: &str| {
+            let body = json!({"channel": "text-message", "from": from, "text": text});
+            asks("POST", "/v1/replies", &body, &json!({"result": result}))
+        };
+        let wrong = || (110, reply(NUMBER, "ABCD 654321", "not-confirmed"));
+        let more = || says(130, "ses_a", "record", "rec_new", &json!({"days": 100}));
+        let other = "+12025550124";
+        for (name, detail, between, from, second, handle, expected) in [
+            ("right", "summary", vec![], NUMBER, 200, "rec_all", true),
+            ("for-all-of-it", "full", vec![], NUMBER, 200, "rec_all", false),
+            ("four-tries", "summary", vec![wrong(); 4], NUMBER, 200, "rec_all", true),
+            ("five-tries", "summary", vec![wrong(); 5], NUMBER, 200, "rec_all", false),
+            ("other-number", "summary", vec![], other, 200, "rec_all", false),
+            ("in-time", "summary", vec![], NUMBER, 699, "rec_all", true),
+            ("old", "summary", vec![], NUMBER, 701, "rec_all", false),
+            ("more-since", "summary", vec![more()], NUMBER, 200, "rec_new", false),
+        ] {
+            let items = json!([{"purpose": "record", "scope": "this", "detail": detail}]);
+            let question = asks(
+                "POST",
+                "/v1/sessions/ses_a/confirmations",
+                &json!({"party": 0, "items": items}),
+                &json!({"code": "123456"}),
+            );
+            let mut right = reply(from, "ABCD 123456", "");
+            (right["is_refused"], right["word"]) = (true.into(), "not-ready".into());
+            let mut steps = vec![(0, json!({"all": "since the first request"})), (0, has())];
+            steps.extend(his("ses_a", true).into_iter().map(|step| (1, step)));
+            steps.push(says(10, "ses_a", "record", "rec_all", &json!({"days": 100})));
+            steps.extend([(100, question), (100, json!({"message": NUMBER}))]);
+            steps.extend(between);
+            steps.extend([(second, closed()), (second, right), (second, json!({"start": ""}))]);
+            let last = rests("ses_a", "record", handle, "full");
+            assert_eq!(is_found(name, &steps, 900, last), expected, "{name}");
+        }
+    }
+
+    /// If the rule wants it. A yes from before that needs none.
+    #[test]
+    fn a_transcript_without_a_yes_to_the_recording_is_found() {
+        fn strict() -> (Rules, bool) {
+            let word = |name: &str| name.parse::<Purpose>().expect("a purpose");
+            let mut transcribe = PurposeRule::new(About::Participant);
+            (transcribe.from, transcribe.needs_source) = (Some(word("record")), true);
+            let record = PurposeRule::new(About::Participant);
+            let rules = [(word("record"), record), (word("transcribe"), transcribe)];
+            (Rules::new(1, rules.into()).expect("rules"), false)
+        }
+        for (name, has_source, is_old, call, expected) in [
+            ("both", true, false, "ses_a", None),
+            ("text-only", false, false, "ses_a", Some("no-was-lost")),
+            ("old", false, true, "ses_a", None),
+            ("old-later", false, true, "ses_b", Some("no-was-lost")),
+        ] {
+            let mut steps = vec![(0, json!({"all": "since the first request"}))];
+            steps.push((1, begins("ses_a", &[None])));
+            if has_source {
+                steps.push(says(10, "ses_a", "record", "rec_sound", &json!({})));
+            }
+            let all = json!({"scope": if is_old { "all" } else { "this" }});
+            steps[1].1 = begins("ses_a", &[Some("per_john")]);
+            steps.insert(1, (0, has()));
+            steps.push(says(20, "ses_a", "transcribe", "rec_text", &all));
+            if is_old {
+                steps.push((25, json!({"old": "0.4.1"})));
+            }
+            steps.extend(his("ses_b", true).into_iter().map(|step| (28, step)));
+            steps.push((30, rests(call, "transcribe", "rec_text", "full")));
+            assert_eq!(judged_by(name, strict, &steps), expected, "{name}");
+        }
+    }
+
+    /// What a recorder does with its files is only what somebody asked for, and it hears all of that.
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one row for each case")]
+    fn a_wrong_word_in_the_list_for_a_recorder_is_found() {
+        const LIST: &str = "/v1/recordings/changes?recorder=relay-1";
+        let list = |after: &str, words: &[(&str, &str, &str)], next: &str| {
+            let change = |(call, state, place): &(&str, &str, &str)| json!({"session": call, "state": state, "place": place});
+            let changes: Vec<_> = words.iter().map(change).collect();
+            let answer = json!({
+                "server": "main", "changes": changes, "more": false, "next": next,
+            });
+            asks("GET", &format!("{LIST}{after}"), &json!({}), &answer)
+        };
+        let of = |what: &str| {
+            asks(
+                "POST",
+                &format!("/v1/sessions/ses_a/{what}"),
+                &json!({}),
+                &json!({"second_copy": true}),
+            )
+        };
+        let (deleted, held, free) = (|| of("delete"), || of("hold"), || of("hold/end"));
+        let erased = |calls: &Value| {
+            let answer = json!({"second_copy": true, "calls": calls});
+            asks("DELETE", "/v1/people/per_john", &json!({}), &answer)
+        };
+        let of_john = json!([{"session": "ses_a", "recorder": "relay-1"}]);
+        let says = |what: &str, place: &str| {
+            let body = json!({"what": what, "place": place});
+            asks(
+                "POST",
+                "/v1/recordings/ses_a/done",
+                &body,
+                &json!({"done": true, "second_copy": true}),
+            )
+        };
+        let other_log = json!({"start": "the stop log is not the one of this database"});
+        // It is lost, and staff say that the database is a backup.
+        let restored = || {
+            let body = json!({"by": "x", "reason": "x", "database": "restored"});
+            asks("POST", "/v1/release", &body, &json!({"position": {}}))
+        };
+        // The server says with it that the stop log has all of it again.
+        let told_twice = || {
+            let clerk = json!({"contacts": [], "staff": true});
+            asks("PUT", "/v1/people/clerk", &clerk, &json!({"second_copy": true}))
+        };
+        let agreed = |answer: &Value| {
+            asks("POST", "/v1/sessions/ses_a/agreed", &json!({"purpose": "record"}), answer)
+        };
+        let staff = |all: &[(&str, &str)]| {
+            let one = |(call, word): &(&str, &str)| json!({"session": call, "state": word});
+            let waits = json!({"recordings": all.iter().map(one).collect::<Vec<_>>()});
+            asks("GET", "/v1/holds", &json!({}), &json!({"unconfirmed": waits}))
+        };
+        // Somebody went off file whose dispute is open.
+        let nameless = || {
+            let dispute = json!({"kind": "dispute", "session": null});
+            let answer = json!({"holds": [dispute], "unconfirmed": {"recordings": []}});
+            asks("GET", "/v1/holds", &json!({}), &answer)
+        };
+        let objects = || {
+            let body = json!({"session": "ses_a", "party": 1});
+            asks("POST", "/v1/objections", &body, &json!({"done": true, "second_copy": true}))
+        };
+        // The line has no name for sure, and the one who says it names no call.
+        let dispute = || {
+            let answer = json!({"dispute": "dis_a", "second_copy": true});
+            asks("POST", "/v1/disputes", &json!({"session": "ses_a", "party": 1}), &answer)
+        };
+        let closed = || {
+            let body = json!({"by": "x", "reason": "x", "outcome": "same-person"});
+            asks("POST", "/v1/disputes/dis_a/close", &body, &json!({"second_copy": true}))
+        };
+        let all = |word: &str| list("", &[("ses_a", word, "p2")], "p2");
+        let none = || list("", &[], "p3");
+        let since = |words: &[(&str, &str, &str)]| list("&after=p1", words, "p3");
+        let first = || list("", &[("ses_a", "check", "p1")], "p1");
+        for (name, steps, is_bad) in [
+            ("check", vec![all("check")], false),
+            ("left-out", vec![none()], true),
+            ("nobody-deleted", vec![all("deleted")], true),
+            ("nobody-erased", vec![all("erased")], true),
+            ("nobody-holds", vec![all("held")], true),
+            ("deleted", vec![deleted(), all("deleted")], false),
+            ("deleted-check", vec![deleted(), all("check")], true),
+            ("deleted-gone", vec![deleted(), none()], true),
+            ("deleted-done", vec![deleted(), all("deleted"), says("deleted", "p2"), none()], false),
+            ("deleted-held", vec![held(), deleted(), all("deleted")], true),
+            ("staff-hear", vec![deleted(), all("deleted"), staff(&[("ses_a", "deleted")])], false),
+            ("staff-silent", vec![deleted(), all("deleted"), staff(&[])], true),
+            (
+                "staff-held",
+                vec![held(), deleted(), all("held"), staff(&[("ses_a", "deleted")])],
+                true,
+            ),
+            ("staff-hold", vec![held(), deleted(), all("held"), staff(&[])], false),
+            ("staff-nameless", vec![deleted(), all("deleted"), nameless()], false),
+            ("staff-nobody", vec![first(), staff(&[("ses_a", "erased")])], true),
+            (
+                "objected-when-gone",
+                vec![deleted(), all("deleted"), objects(), says("deleted", "p2")],
+                false,
+            ),
+            (
+                "done-the-first-time",
+                vec![
+                    deleted(),
+                    all("deleted"),
+                    says("deleted", "p2"),
+                    json!({"restore": "first"}),
+                    damaged(),
+                    release(0),
+                    deleted(),
+                    agreed(&json!({
+                        "server": "main", "state": "deleted", "recording_removed": true,
+                    })),
+                    all("deleted"),
+                ],
+                false,
+            ),
+            ("disputed", vec![dispute(), all("held")], false),
+            ("disputed-check", vec![dispute(), all("check")], true),
+            ("disputed-deleted", vec![dispute(), deleted(), all("deleted")], true),
+            ("disputed-back", vec![dispute(), json!({"restore": "first"}), all("check")], true),
+            (
+                "disputed-first",
+                vec![
+                    dispute(),
+                    deleted(),
+                    json!({"restore": "first"}),
+                    damaged(),
+                    release(0),
+                    all("deleted"),
+                ],
+                true,
+            ),
+            (
+                "disputed-later",
+                vec![
+                    deleted(),
+                    dispute(),
+                    json!({"restore": "first"}),
+                    damaged(),
+                    release(0),
+                    all("deleted"),
+                ],
+                false,
+            ),
+            ("held-back", vec![held(), json!({"restore": "first"}), all("check")], true),
+            ("disputed-over", vec![dispute(), closed(), all("check")], false),
+            ("held", vec![held(), deleted(), all("held")], false),
+            ("held-over", vec![held(), deleted(), free(), all("deleted")], false),
+            ("held-done", vec![deleted(), all("deleted"), held(), says("deleted", "p2")], true),
+            ("erased", vec![erased(&of_john), all("erased")], false),
+            ("erased-check", vec![erased(&of_john), all("check")], true),
+            ("erased-silent", vec![erased(&json!([])), all("erased")], true),
+            (
+                "erased-other",
+                vec![erased(&json!([{"session": "ses_a", "recorder": null}])), all("erased")],
+                true,
+            ),
+            ("no-news", vec![first(), since(&[])], false),
+            ("news", vec![first(), held(), since(&[("ses_a", "held", "p3")])], false),
+            ("news-lost", vec![first(), held(), since(&[])], true),
+            ("end-lost", vec![held(), all("held"), free(), list("&after=p2", &[], "p3")], true),
+            ("old-place", vec![first(), deleted(), says("deleted", "p1")], true),
+            (
+                "restored-damaged",
+                vec![deleted(), json!({"restore": "first"}), damaged(), release(0), none()],
+                false,
+            ),
+            ("damaged-alone", vec![deleted(), damaged(), release(0), told_twice(), none()], true),
+            (
+                "other-log",
+                vec![deleted(), json!({"restore": "first"}), other_log, restored(), none()],
+                false,
+            ),
+            (
+                "lost-before-the-copy",
+                vec![
+                    deleted(),
+                    json!({"restore": "first"}),
+                    damaged(),
+                    release(0),
+                    json!({"copy": "second"}),
+                    json!({"restore": "second"}),
+                    none(),
+                ],
+                false,
+            ),
+            ("restored", vec![deleted(), json!({"restore": "first"}), all("deleted")], false),
+            ("restored-lost", vec![deleted(), json!({"restore": "first"}), none()], true),
+            ("told", vec![deleted(), agreed(&json!({"state": "deleted"})), all("deleted")], false),
+            ("not-told", vec![deleted(), agreed(&json!({"state": "ok"})), all("deleted")], true),
+            (
+                "whose-line",
+                vec![
+                    erased(&of_john),
+                    agreed(&json!({"state": "ok", "erased": [0]})),
+                    all("erased"),
+                ],
+                false,
+            ),
+            (
+                "no-line",
+                vec![erased(&of_john), agreed(&json!({"state": "ok"})), all("erased")],
+                true,
+            ),
+            (
+                "removed",
+                vec![agreed(&json!({"state": "ok", "recording_removed": true})), first()],
+                true,
+            ),
+            (
+                "other-list",
+                vec![list("", &[("ses_a", "check", "p1"), ("ses_b", "check", "p1")], "p1")],
+                true,
+            ),
+        ] {
+            let mut begin = begins("ses_a", &[Some("per_john"), None]);
+            begin["body"]["recorder"] = "relay-1".into();
+            let mut other = begins("ses_b", &[None]);
+            other["body"]["recorder"] = "relay-2".into();
+            let mut whole = vec![json!({"all": "since the first request"}), has(), begin, other];
+            whole.push(json!({"copy": "first"}));
+            whole.extend(steps);
+            let whole: Vec<_> = whole.into_iter().map(|step| (1, step)).collect();
+            let found = judged_by(&format!("list-{name}"), rules, &whole);
+            assert_eq!(found, is_bad.then_some("no-was-lost"), "{name}");
+        }
+    }
+
+    /// The same report twice is one call, and only as long as nobody said anything of it.
+    #[test]
+    fn a_call_that_is_given_to_a_second_report_is_found() {
+        let again = || {
+            let mut again = begins("ses_a", &[None]);
+            again["answer"]["already"] = true.into();
+            again
+        };
+        let all = || json!({"all": "since the first request"});
+        let yes = || says(10, "ses_a", "record", "rec_a", &json!({}));
+        let asks = || rests("ses_a", "record", "rec_a", "full");
+        let first = || (1, begins("ses_a", &[None]));
+        let good = [(0, all()), first(), (5, again()), yes(), (20, asks())];
+        assert_eq!(judged_by("twice", rules, &good), None);
+        let late = [(0, all()), first(), yes(), (15, again()), (20, asks())];
+        assert_eq!(judged_by("twice-late", rules, &late), Some("no-was-lost"));
     }
 
     /// It has to be surely later: a switchboard of another call can be wrong by ten seconds, and so can
