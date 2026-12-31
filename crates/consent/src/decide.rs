@@ -26,13 +26,23 @@ pub struct Question<'a> {
     /// is enough. Their no still counts, until they say yes on another line, if both lines are
     /// surely theirs. For everything else they are in what is used, and have to have agreed.
     pub is_from_now_on: bool,
+    /// A yes up to this [number](Record::number) needs no yes to the source, whatever
+    /// [`PurposeRule::needs_source`] says: it was given before that was asked for. 0: each one needs it.
+    pub old_until: u64,
 }
 
 impl<'a> Question<'a> {
     /// The question about all of a conversation, with no recipient.
     #[must_use]
     pub fn new(purpose: &'a Purpose, conversation: &'a Conversation) -> Self {
-        Self { purpose, conversation, recipient: None, detail: Detail::Full, is_from_now_on: false }
+        Self {
+            purpose,
+            conversation,
+            recipient: None,
+            detail: Detail::Full,
+            is_from_now_on: false,
+            old_until: 0,
+        }
     }
 }
 
@@ -64,6 +74,8 @@ pub enum Code {
     NoPerson,
     /// Nothing is on file.
     NoRecord,
+    /// They agreed to this and not to what it is [made from](PurposeRule::needs_source).
+    SourceMissing,
     /// The yes has ended.
     Expired,
     /// The yes to something that this is made from has ended.
@@ -102,6 +114,7 @@ impl Code {
             Self::SourceDisputed => "source-disputed",
             Self::NoPerson => "no-person",
             Self::NoRecord => "no-record",
+            Self::SourceMissing => "source-missing",
             Self::Expired => "expired",
             Self::SourceExpired => "source-expired",
             Self::NotYetValid => "not-yet-valid",
@@ -313,8 +326,12 @@ fn has_gone(party: &Party, question: &Question<'_>) -> bool {
 /// What one party said to a purpose and to all that it is made from.
 fn judge_all<'a>(rules: &'a Rules, side: &Side<'a>, now: Time) -> Judged<'a> {
     let mut judged = judge(side, now);
+    let is_old = |(yes, _): &(&Record, Time)| yes.number <= side.question.old_until;
+    let is_exempt = judged.last_yes.as_ref().is_some_and(is_old);
+    let mut is_needed = side.rule.needs_source;
     for (purpose, rule) in rules.sources(side.purpose) {
-        judged.limit(&Side { rule, purpose, ..*side }, now);
+        judged.limit(&Side { rule, purpose, ..*side }, is_needed && !is_exempt, now);
+        is_needed = rule.needs_source;
     }
     judged
 }
@@ -396,8 +413,9 @@ impl<'a> Judged<'a> {
         }
     }
 
-    /// Takes in what the same party said to something that the purpose is made from.
-    fn limit(&mut self, source: &Side<'a>, now: Time) {
+    /// Takes in what the same party said to something that the purpose is made from. If that `is_needed`,
+    /// it has to be a yes.
+    fn limit(&mut self, source: &Side<'a>, is_needed: bool, now: Time) {
         if source.is_disputed() {
             return self.refuse(Code::SourceDisputed);
         }
@@ -419,8 +437,8 @@ impl<'a> Judged<'a> {
         let is_open = |one: &Given<'_>, number: u64| {
             one.until > from && last_no.is_none_or(|no| number >= no.number)
         };
-        let is_after_no = |r: &Record| last_no.is_none_or(|no| r.number > no.number);
-        // Nobody has to be asked for the source. If they were, both hold, or neither.
+        let is_after_no = |r: &'a Record| last_no.is_none_or(|no| r.number > no.number);
+        // If they were asked for the source, both hold, or neither.
         let recipient = source.question.recipient;
         let newest = |is_it: fn(Option<&Recipient>, Option<&Recipient>) -> bool| {
             let mine = source.good_yeses().filter(|r| is_it(r.recipient.as_ref(), recipient));
@@ -430,6 +448,12 @@ impl<'a> Judged<'a> {
         };
         let last_yes = newest(|theirs, asked| theirs.is_none() || theirs == asked);
         let exact = newest(|theirs, asked| theirs == asked);
+        if is_needed && last_yes.is_none() {
+            // One that was over when they agreed to this is no yes to both.
+            let reaches = |r: &&Record| r.recipient.is_none() || r.recipient.as_ref() == recipient;
+            let was_there = source.good_yeses().filter(reaches).any(is_after_no);
+            return self.refuse(if was_there { Code::SourceExpired } else { Code::SourceMissing });
+        }
         // One that is no yes to it still says for how much.
         let left = source.left_of(last_yes.as_ref(), exact.map(|yes| yes.record.number), is_open);
         let Some((detail, until)) = left else { return };

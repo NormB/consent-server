@@ -518,7 +518,7 @@ mod tests {
         stop("rec_old");
         assert_eq!(why(&call, "transcribe"), "source-withdrawn", "the yes is older");
         press(&call, json!({"record": true, "transcribe": true}));
-        press(&erased, json!({"transcribe": true}));
+        press(&erased, json!({"record": true, "transcribe": true}));
         for (call, purpose) in [(&call, "record"), (&call, "transcribe"), (&erased, "transcribe")] {
             assert_eq!(why(call, purpose), Value::Null, "{purpose}");
         }
@@ -527,7 +527,7 @@ mod tests {
         let third = new();
         press(&third, json!({"transcribe": true}));
         stop("rec_old_2");
-        press(&erased, json!({"transcribe": true}));
+        press(&erased, json!({"record": true, "transcribe": true}));
         service.erase("per_john", false).expect("erased");
         assert_eq!(why(&third, "transcribe"), "source-withdrawn");
         assert_eq!(why(&erased, "transcribe"), Value::Null, "the yes is of a later answer");

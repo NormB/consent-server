@@ -56,6 +56,15 @@ fn say(server: &Server, call: &str, purpose: &str, more: &Value) {
     say_at(server, call, server.now(), purpose, more);
 }
 
+/// Each call of now is one from before the update, and so is each yes. A transcript needed no yes to the
+/// recording then.
+fn as_before_the_update(server: &Server) {
+    let path = server.files.place.join("data").join("consent.sqlite");
+    let database = rusqlite::Connection::open(path).expect("the database");
+    let sql = "UPDATE session SET old = 1; UPDATE head SET old_until = seq;";
+    database.execute_batch(sql).expect("written");
+}
+
 /// Whether there is a yes, by the decision and by the intervals, which have to say the same.
 fn is_yes(server: &Server, call: &str, purpose: &str, to: Option<&str>, detail: &str) -> bool {
     let mut asked = json!({"purpose": purpose, "detail": detail});
@@ -868,6 +877,7 @@ fn a_yes_to_the_source_for_less_for_one_recipient_limits_what_is_made_for_nobody
             say(&server, &call, purpose, more);
             server.advance(MINUTE);
         }
+        as_before_the_update(&server);
         assert!(!is_yes(&server, &call, "transcribe", None, "full"), "{said:?}");
         assert!(is_yes(&server, &call, "transcribe", None, "summary"), "{said:?}");
     }
@@ -889,6 +899,7 @@ fn a_yes_to_the_source_for_less_for_all_calls_limits_a_line_that_is_not_surely_t
             say(&server, place, purpose, more);
             server.advance(MINUTE);
         }
+        as_before_the_update(&server);
         assert!(!is_yes(&server, &call, "transcribe", None, "full"), "{said:?}");
         assert!(is_yes(&server, &call, "transcribe", None, "summary"), "{said:?}");
     }
@@ -943,6 +954,7 @@ fn a_yes_to_the_source_for_less_that_came_right_after_a_no_still_limits() {
         assert!(!is_yes(&server, &call, "record", None, "summary"), "{answers:?}");
         say(&server, &call, "transcribe", &json!({}));
         server.advance(MINUTE);
+        as_before_the_update(&server);
         assert!(!is_yes(&server, &call, "transcribe", None, "full"), "{answers:?}");
         assert!(is_yes(&server, &call, "transcribe", None, "summary"), "{answers:?}");
     }
@@ -996,6 +1008,7 @@ fn a_no_right_after_a_yes_to_the_source_for_less_leaves_what_it_says_for_how_muc
         assert!(!is_yes(&server, &call, "record", None, "summary"), "{story}");
         say(&server, &call, "transcribe", &json!({}));
         server.advance(MINUTE);
+        as_before_the_update(&server);
         assert_eq!(is_yes(&server, &call, "transcribe", None, "full"), is_whole, "{story}");
         assert!(is_yes(&server, &call, "transcribe", None, "summary"), "{story}");
     }
@@ -1037,6 +1050,7 @@ fn a_yes_to_the_source_for_less_that_came_after_a_no_limits_whatever_is_filed_la
         server.john_confirms(&call, &json!({"party": 0, "link": true}));
         say(&server, &call, "transcribe", &json!({}));
         server.advance(MINUTE);
+        as_before_the_update(&server);
         assert!(!is_yes(&server, &call, "transcribe", None, "full"), "{is_no_filed_last}");
         assert!(is_yes(&server, &call, "transcribe", None, "summary"), "{is_no_filed_last}");
     }

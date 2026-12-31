@@ -680,6 +680,75 @@ fn what_is_made_from_a_source_is_agreed_while_both_hold() {
     assert_eq!(codes(&answer), [Code::SourceDisputed]);
 }
 
+/// As for a transcript. What is made from it needs the yes to the recording too, and that to the
+/// transcript as little as before.
+#[test]
+fn a_use_can_need_a_yes_to_its_source() {
+    let word = |name: &str| name.parse::<Purpose>().expect("a good word");
+    let rules = |parties| {
+        let rule = |from: Option<&str>, needs_source| {
+            let mut rule = PurposeRule::new(About::Participant);
+            (rule.parties, rule.from, rule.needs_source) = (parties, from.map(word), needs_source);
+            rule
+        };
+        let all = [
+            (word("record"), rule(None, false)),
+            (word("transcribe"), rule(Some("record"), true)),
+            (word("analyze"), rule(Some("transcribe"), false)),
+        ];
+        Rules::new(1, BTreeMap::from(all)).expect("good rules")
+    };
+    let one = call(vec![somebody()]);
+    let said = |number: u64, party, purpose: &str, from, until| {
+        in_answer(&number.to_string(), line(number, party, purpose, given_from(from, until)))
+    };
+    let all = rules(Parties::All);
+    for purpose in ["transcribe", "analyze"] {
+        let judge = |records: &[Record]| {
+            let mut records = records.to_vec();
+            records.push(said(5, 0, purpose, -30, 100));
+            let decision = ask(&all, purpose, &one, &records);
+            match decision {
+                Decision::Yes(yes) => Ok(NOW - yes.agreed_since.unix()),
+                Decision::No(no) => Err(no.reasons.iter().map(|one| one.code).collect::<Vec<_>>()),
+            }
+        };
+        let sound = |number, from, until| said(number, 0, "record", from, until);
+        assert_eq!(judge(&[]), Err(vec![Code::SourceMissing]), "{purpose}");
+        assert_eq!(judge(&[sound(1, -50, 100)]), Ok(30), "{purpose}");
+        assert_eq!(judge(&[sound(9, -10, 100)]), Ok(10), "{purpose}: whichever comes first");
+        // Over since, or before they agreed to this.
+        for until in [-1, -40] {
+            let over = judge(&[sound(1, -50, until)]);
+            assert_eq!(over, Err(vec![Code::SourceExpired]), "{purpose} {until}");
+        }
+        // A yes to the source alone ends no no to it for what is made from it.
+        let no = in_answer("7", line(7, 0, "record", Answer::Refused));
+        let again = judge(&[no.clone(), sound(9, -10, 100)]);
+        assert_eq!(again, Err(vec![Code::SourceRefused]), "{purpose}");
+        let no = in_answer("2", line(2, 0, "record", Answer::Refused));
+        let before = judge(&[sound(1, -50, 100), no]);
+        assert_eq!(before, Err(vec![Code::SourceMissing]), "{purpose}: the yes was before the no");
+    }
+    // Where one is enough, whoever has no yes to the source stops nobody else.
+    let two = call(vec![somebody(), somebody()]);
+    let one = rules(Parties::One);
+    let mut records = vec![said(1, 0, "transcribe", -50, 100), said(2, 1, "record", -50, 100)];
+    let answer = ask(&one, "transcribe", &two, &records);
+    assert_eq!(codes(&answer), [Code::NoRecord, Code::SourceMissing]);
+    records.push(said(3, 1, "transcribe", -20, 100));
+    assert!(ask(&one, "transcribe", &two, &records).is_yes());
+    // A yes from before that was asked for.
+    let (purpose, records) = (word("transcribe"), [said(4, 0, "transcribe", -30, 100)]);
+    let conversation = call(vec![somebody()]);
+    let mut question = Question::new(&purpose, &conversation);
+    for (old_until, is_yes) in [(0, false), (3, false), (4, true)] {
+        question.old_until = old_until;
+        let decision = may_i(&all, &question, &records, Time::from_unix(NOW));
+        assert_eq!(decision.is_yes(), is_yes, "{old_until}");
+    }
+}
+
 #[test]
 fn where_one_is_enough_a_no_of_another_to_the_source_still_counts() {
     let rules = rules_with_sources(Parties::One);

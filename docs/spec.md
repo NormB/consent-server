@@ -94,7 +94,7 @@ recipient or none, one amount (summary or full), and one moment.
 | LIB-419 | With `parties = "one"` it is when the first of them agreed, but not before a no of anybody was replaced by a yes. | `where_one_is_enough_the_consent_counts_from_the_first_yes` |
 | LIB-420 | A no to the source, or its withdrawal, MUST be a no to what is made from it, and to what is made from that, until a yes to this one in a later answer. In one answer the no wins. (SRV-161) | `a_no_to_the_source_is_a_no_until_a_yes_in_a_later_answer` |
 | LIB-421 | If a record does not say in which answer it was given, a no to the source MUST win. | `records_that_do_not_name_their_answer_are_a_no_in_doubt` |
-| LIB-422 | If a party also agreed to the source, the time that was agreed to MUST be that in which both held, and it ends with the source. Nobody has to be asked for the source, and a yes to it that was over before they agreed counts as none. (SRV-162) | `what_is_made_from_a_source_is_agreed_while_both_hold` |
+| LIB-422 | If a party also agreed to the source, the time that was agreed to MUST be that in which both held, and it ends with the source. Nobody has to be asked for the source, and a yes to it that was over before they agreed counts as none, except where LIB-440 needs one. (SRV-162) | `what_is_made_from_a_source_is_agreed_while_both_hold` |
 | LIB-423 | With `parties = "one"`, a no of any other to the source MUST still give no. | `where_one_is_enough_a_no_of_another_to_the_source_still_counts` |
 | LIB-424 | If more than one line of a conversation is taken for the same person, their yes to this conversation MUST count only for the line on which it was asked, and for a line that is surely theirs, at the level of the rule and at level 1 at least. | `a_yes_of_a_person_counts_for_one_line_only` |
 | LIB-427 | A yes that says on which line it was asked MUST count for that line without more evidence. One that does not say it MUST count for no line without it if there is more than one that is taken for this person. | `the_line_on_which_a_person_was_asked_keeps_their_yes` |
@@ -110,6 +110,7 @@ recipient or none, one amount (summary or full), and one moment.
 | LIB-437 | LIB-436 MUST hold for a no to the source too (LIB-420): for no more than what the last yes to the purpose, and each one to the source for less, leave. | `a_no_to_the_source_ends_only_as_far_as_the_last_yes_goes` |
 | LIB-438 | A yes to a source for less MUST be over after a later yes to the source for exactly the recipient that is asked about. Without any such yes it MUST be over after a later one to the same recipient as its own, or to none if it named none. One that is too weak for the rule of the source ends only one that is too weak as well. | `what_is_over_for_a_source` |
 | LIB-439 | Each short sequence of answers MUST have the meaning that a few lines for each rule give it. | `each_short_sequence_of_answers_means_what_the_last_one_says` |
+| LIB-440 | Where the rule says that a use needs its source, each party whose yes counts MUST have a yes to the source that holds, at the level, the detail and the recipient that the rule of the source asks for, or the question. So does what is made from this use. Which of the two came first makes no difference, but a no to the source still ends only with a yes to the use itself (LIB-420). Who lacks it stops nobody else. The caller says up to which number a yes is older than this rule. | `a_use_can_need_a_yes_to_its_source` |
 | LIB-425 | Somebody who joins and was not asked, a refusal and a dispute MUST NOT give a yes, whatever is on file. With `parties = "all"` the first two are a no. | `nobody_who_joins_and_no_stop_ever_gives_a_yes` |
 | LIB-426 | A participant with an open dispute MUST give no for every purpose, also without a record of theirs, whatever kind they are and however many have to agree. | `a_disputed_party_without_a_record_is_a_no_for_every_purpose` |
 
@@ -125,13 +126,14 @@ recipient or none, one amount (summary or full), and one moment.
 | 8 | `source-disputed` | An answer to what this is made from is disputed |
 | 9 | `no-person` | The purpose is about a person, and nobody said who this is |
 | 10 | `no-record` | Nothing is on file |
-| 11 | `expired` | The yes has ended |
-| 12 | `source-expired` | LIB-422: the yes to what this is made from has ended |
-| 13 | `not-yet-valid` | The yes has not begun |
-| 14 | `not-covered` | There is a yes, but for less, for another conversation or another recipient |
-| 15 | `not-linked` | LIB-405 |
-| 16 | `level-too-low` | LIB-408 |
-| 17 | `stated-child` | LIB-413 |
+| 11 | `source-missing` | LIB-440: a yes to this, and none to what it is made from |
+| 12 | `expired` | The yes has ended |
+| 13 | `source-expired` | LIB-422: the yes to what this is made from has ended |
+| 14 | `not-yet-valid` | The yes has not begun |
+| 15 | `not-covered` | There is a yes, but for less, for another conversation or another recipient |
+| 16 | `not-linked` | LIB-405 |
+| 17 | `level-too-low` | LIB-408 |
+| 18 | `stated-child` | LIB-413 |
 
 If a party said no or has a dispute, only that is named for this party, what it said to the sources,
 and that it is a child.
@@ -370,6 +372,10 @@ decision that got a no before.
 | SRV-368 | The same report MUST count once, also with a time that is still to come, and not at all if its yes is on file. | `a_refused_yes_for_less_that_comes_twice_counts_once` |
 | SRV-369 | If no yes for more is on file, or a later one is for as little already, a refused one MUST end nothing. | `a_refused_yes_for_less_leaves_what_is_for_as_little` |
 | SRV-370 | On a line without a name it MUST limit whoever gets the name later. | `a_refused_yes_for_less_of_a_line_without_a_name_limits_the_name_of_later` |
+| SRV-372 | `transcribe` MUST need a yes to `record` (LIB-440). | `a_transcript_needs_a_yes_to_the_recording_that_holds` |
+| SRV-373 | In a call that began before the update to format 5, a yes from before it to `transcribe` MUST need no yes to `record`, and the answer MUST say so. A later yes, and one in a later call, MUST need it. | `a_call_of_before_the_update_keeps_the_rule_of_then` |
+| SRV-374 | Each start MUST name a text that asks for `transcribe` and not for `record`. | `a_text_for_a_transcript_alone_is_named_at_each_start` |
+| SRV-375 | `verify` of an older database, and the first start with it, MUST say how many people agreed to a transcript of all their calls and not to the recording. | `whoever_agreed_to_a_transcript_alone_is_counted_before_the_update` |
 | SRV-371 | A closed server MUST take it too, for the time after the release and for each other copy. | `a_closed_server_hears_a_yes_for_less_too` |
 | SRV-338 | A call whose data was removed MUST get nobody and no answer by a release. | `nobody_joins_a_call_that_was_removed` |
 | SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |

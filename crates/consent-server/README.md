@@ -294,6 +294,12 @@ for all that is made from one: captions, summaries and notes. Its rule may be st
 `record`, and not weaker: otherwise the server does not start, and says what is weaker. A rule for
 `transcribe` without one for `record` is refused too.
 
+**A transcript needs both yeses,** one to `transcribe` and one to `record` that holds, of each party who has to agree. This
+is so for captions that nobody stores too, and for what is made from a transcript. Without the yes to the recording
+the reason is `source-missing`, and if it is over, `source-expired`. The two can come in any order, and the transcript is agreed from
+the later one on. Each start names a text that asks for `transcribe` and not for `record`. For a call from
+[before the update to 0.5](#before-an-update-to-05), a yes of then to `transcribe` alone stays enough.
+
 ### What is made from a recording
 
 Whoever says no to a recording also says no to its transcript, and to what is shared or trained with
@@ -306,14 +312,14 @@ from = "record"
 ```
 
 - **A no to the source is a no here**, and so is a withdrawal. The reason is `source-refused` or
-  `source-withdrawn`. It ends with a yes to this purpose in a later answer: somebody can choose the
-  text and not the sound. In one answer the no wins.
+  `source-withdrawn`. It ends with a yes to this purpose in a later answer, and for a transcript it takes a new yes to
+  the recording too. In one answer the no wins.
 - **A yes holds only while that to the source does.** A yes names both records, the source in `sources`.
 - **A yes to the source for less limits this one.** After "a summary only" of the recording, or a yes to it for
   fewer days, this one is for no more, whichever of the two came first. It reaches as far as a no to the source
   would, and it needs no level.
-- **Nobody has to be asked for the source.** For captions that are not stored, a yes to `transcribe`
-  is enough. So is one that somebody gives when their yes to the source is over.
+- **Nobody has to be asked for the source, except for a transcript.** A yes to `share` is enough without one to
+  `record`. So is one that somebody gives when their yes to the source is over.
 - **The rule may not be weaker than that of the source**, as with a transcript.
 
 `transcribe` is always made from `record`. For `share`, `train` and `analyze`, each start warns if the
@@ -985,6 +991,12 @@ Stop the server, and copy the directory of `--data` and that of `--stop-log` in 
 `consent-server verify --stop-log` of 0.5 can check both before the update. If the server is closed, open it with the version
 that you have first. The first start changes the format of the database, whole or not at all, and says in the stop log that 0.5
 was here.
+
+**A transcript needs a yes to the recording too** from this version on, in each call that begins after the update. Look at
+your texts before it: each one that asks for `transcribe` has to ask for `record`. A call from before the update keeps the rule of
+then for each yes of then, and its answer has `"old_rule": true`. So no transcript that you have loses its yes. `verify`, and the
+first start, say how many people agreed to a transcript of all their calls and not to the recording. Ask them for both in their
+next call.
 
 **No earlier version goes on with the two.** It does not open the database. With a backup of the database from before the
 update and the stop log of now, 0.4 starts and answers no to everything. So the way back is the backup of both, together, and what was taken

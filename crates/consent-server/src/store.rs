@@ -455,6 +455,33 @@ pub fn init(data: &Path, stop_log: &Path, algorithm: SigningAlgorithm) -> Result
     StopLog::create(stop_log, &Place::new(epoch, 0))
 }
 
+/// How many people agreed to a transcript in all their calls and not to the recording in all of them.
+fn transcripts_alone(db: &Connection) -> Result<u64, Error> {
+    let sql = "SELECT count(DISTINCT t.person) FROM record t JOIN event e USING (seq)
+        WHERE t.session IS NULL AND t.purpose = 'transcribe' AND NOT t.void
+            AND e.body ->> '$.record.answer' = 'given'
+            AND NOT EXISTS (SELECT 1 FROM record n WHERE n.person = t.person AND n.seq > t.seq
+                AND n.session IS NULL AND n.purpose IN ('transcribe', 'record')
+                AND (SELECT body ->> '$.record.answer' FROM event WHERE seq = n.seq) != 'given')
+            AND NOT EXISTS (SELECT 1 FROM record r JOIN event o USING (seq)
+                WHERE r.person = t.person AND r.session IS NULL AND r.purpose = 'record'
+                    AND NOT r.void AND o.body ->> '$.record.answer' = 'given')";
+    Ok(db.query_row(sql, [], |row| row.get(0))?)
+}
+
+/// In a call that begins after the update that is not enough.
+fn tell_of_transcripts(db: &Connection) -> Result<(), Error> {
+    let count = transcripts_alone(db)?;
+    if count > 0 {
+        eprintln!(
+            "consent-server: from this version on a transcript needs a yes to the recording too. \
+             {count} people agreed to a transcript of all their calls and not to the recording. \
+             That goes on for the calls of before the update, and for a new one ask them for both"
+        );
+    }
+    Ok(())
+}
+
 /// A STOP holds for its number, whoever has it. 0.4 filed it for the contact alone, and removed one
 /// that had ended by its age, so what the acts have of such a contact is filed again. An act that is
 /// blank or cannot be read says nothing here, and the start judges it later.
@@ -513,6 +540,7 @@ fn upgrade(db: &mut Connection, keys: &StoreKeys) -> Result<(), Error> {
     }
     if steps.contains(&FORMAT_5) {
         stop_numbers(&transaction, keys)?;
+        tell_of_transcripts(&transaction)?;
     }
     transaction.pragma_update(None, "user_version", FORMAT)?;
     crash_point("in-upgrade");
@@ -637,6 +665,9 @@ pub(crate) struct Session {
     pub(crate) aged: bool,
     /// All of its data was removed.
     pub(crate) removed: bool,
+    /// If it began before the update to format 5: the last entry of then. A yes up to there needs no
+    /// other one to the recording. 0 for each other call.
+    pub(crate) old_until: u64,
     pub(crate) parties: Vec<Party>,
 }
 
@@ -956,6 +987,9 @@ pub fn verify(data: &Path, stop_log: Option<&Path>, key: Option<&Path>) -> Resul
     check_format(&db)?;
     let head = read_head(&db)?;
     let verified = verify_journal(&db, &key, &head)?;
+    if db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 5 {
+        tell_of_transcripts(&db)?;
+    }
     if let Some(stop_log) = stop_log {
         let keys = store_keys(data)?;
         let (_log, found) = StopLog::open(stop_log, &keys.stops)?;
@@ -2573,11 +2607,14 @@ fn keep_good(db: &Connection, proofs: &mut Vec<Proof>, is_test: bool) -> Result<
 }
 
 fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal> {
-    let sql = "SELECT began, ended, deleted, aged, removed, doubt FROM session WHERE id = ?1";
+    let sql =
+        "SELECT began, ended, deleted, aged, removed, doubt, old * (SELECT old_until FROM head)
+        FROM session WHERE id = ?1";
     let found = db.prepare_cached(sql)?.query_row([id], |row| {
-        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+        let flags = (row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?);
+        Ok((row.get(0)?, row.get(1)?, flags, row.get(6)?))
     });
-    let Some((began, ended, deleted, aged, removed, doubt)) = found.optional()? else {
+    let Some((began, ended, (deleted, aged, removed, doubt), old_until)) = found.optional()? else {
         return Err(unknown_session());
     };
     let sql = "SELECT place, kind, joined, child, person, number, link, test,
@@ -2613,7 +2650,17 @@ fn session(db: &Connection, id: &str, is_test: bool) -> Result<Session, Refusal>
             link,
         });
     }
-    Ok(Session { id: id.to_owned(), began, ended, deleted, doubt, aged, removed, parties })
+    Ok(Session {
+        id: id.to_owned(),
+        began,
+        ended,
+        deleted,
+        doubt,
+        aged,
+        removed,
+        old_until,
+        parties,
+    })
 }
 
 /// The records about a conversation and the persons in it, for these purposes or all. Each
@@ -4118,6 +4165,31 @@ mod tests {
         }
         drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// Only a yes for all calls that still counts, without one to the recording.
+    #[test]
+    fn whoever_agreed_to_a_transcript_alone_is_counted_before_the_update() {
+        let db = Connection::open_in_memory().expect("a database");
+        let tables = "CREATE TABLE event (seq INTEGER PRIMARY KEY, body TEXT);
+            CREATE TABLE record (seq INTEGER PRIMARY KEY, person TEXT, session TEXT, purpose TEXT,
+                void INTEGER NOT NULL DEFAULT 0)";
+        db.execute_batch(tables).expect("tables");
+        let says = |person: &str, session: Option<&str>, purpose: &str, answer: &str| {
+            let body = json!({"record": {"answer": answer}}).to_string();
+            db.execute("INSERT INTO event (body) VALUES (?1)", [body]).expect("written");
+            let sql = "INSERT INTO record (seq, person, session, purpose)
+                VALUES (last_insert_rowid(), ?1, ?2, ?3)";
+            db.execute(sql, params![person, session, purpose]).expect("written");
+            transcripts_alone(&db).expect("a number")
+        };
+        assert_eq!(says("john", Some("call"), "transcribe", "given"), 0, "for one call");
+        assert_eq!(says("john", None, "transcribe", "given"), 1);
+        assert_eq!(says("jane", None, "transcribe", "given"), 2);
+        assert_eq!(says("john", None, "record", "given"), 1, "both");
+        assert_eq!(says("jane", Some("call"), "record", "given"), 1, "in one call only");
+        assert_eq!(says("jane", None, "transcribe", "withdrawn"), 0, "it is over");
+        assert_eq!(says("jane", None, "transcribe", "given"), 1, "and again");
     }
 
     /// The end of a hold that can be lost does not end the usual one of the same call.

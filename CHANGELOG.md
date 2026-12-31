@@ -15,6 +15,14 @@ where to read more.
   - Do: Tell people that START allows messages again. Staff cannot end a STOP.
   - Limit: It also ends when the last person who had the number is erased.
   - Docs: [Put a person on file](https://consent-server.com/docs/requests/)
+- **`consent-server`: a transcript needs a yes to the recording too.**
+  - Effect: Without it the reason is `source-missing`, also for captions that nobody stores and for what is made from a transcript.
+  - Do: Let each text that names `transcribe` name `record` too, before the update. Each start names those that do not.
+  - Limit: Calls from before the update keep the old rule for each yes of then, with `old_rule` in the answer.
+  - Docs: [A transcript](crates/consent-server/README.md#a-transcript-is-like-the-recording), [the update](crates/consent-server/README.md#before-an-update-to-05)
+- **`consent`: `PurposeRule::needs_source` asks for a yes to the source.**
+  - Effect: The new reason is `Code::SourceMissing`. `Question::old_until` leaves out each yes up to a number.
+  - Docs: [`PurposeRule`](https://docs.rs/consent/latest/consent/struct.PurposeRule.html)
 - **`consent-server`: a yes for less that is refused ends the yes for more.**
   - Effect: After "a summary only" that came too late, the call is a no. The refusal names the noes in `records`.
   - Do: Ask again after each refused yes. After `late`, wait more than 10 seconds.

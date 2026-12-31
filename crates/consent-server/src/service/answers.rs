@@ -14,7 +14,7 @@ use crate::clock::to_text;
 use crate::crypto::random_name;
 use crate::error::Refusal;
 use crate::model::{DetailWord, Unit, word};
-use crate::rules_file::{RECORD, RulesFile};
+use crate::rules_file::{RECORD, RulesFile, TRANSCRIBE};
 use crate::store::{Change, Filed, Session, Store, is_yes};
 
 #[derive(Debug, Deserialize)]
@@ -66,6 +66,7 @@ fn judge<'a>(
     question.detail = about.detail.into();
     // A recording takes what comes. Every other use is one of what is there already.
     question.is_from_now_on = about.purpose == RECORD;
+    question.old_until = session.old_until;
     let records = records
         .map(|one| {
             let (body, number) = (&one.body, one.seq);
@@ -113,7 +114,13 @@ fn no(store: &Store, no: &No) -> Value {
     })
 }
 
-fn yes(store: &Store, yes: &Yes, decision: &str, purpose: &str, records: &[Filed]) -> Value {
+fn yes(
+    store: &Store,
+    yes: &Yes,
+    (decision, purpose): (&str, &str),
+    records: &[Filed],
+    is_by_old_rule: bool,
+) -> Value {
     // A no can have the number of a yes.
     let filed = |basis: &Basis| {
         records.iter().find(|one| one.seq == basis.record && is_yes(one.body.answer))
@@ -147,11 +154,35 @@ fn yes(store: &Store, yes: &Yes, decision: &str, purpose: &str, records: &[Filed
         });
         answer["sources"] = sources.collect();
     }
+    if is_by_old_rule {
+        answer["old_rule"] = true.into();
+    }
     if purpose == CALL_DATA {
         let parties: Vec<_> = yes.basis.iter().map(|basis| basis.party).collect();
         covered(&mut answer, &parties);
     }
     answer
+}
+
+/// Whether somebody agreed to a transcript, or to what is made from it, in a call of before the update
+/// to format 5 and not to the recording. In a newer call that is no yes.
+fn is_by_old_rule(
+    store: &Store,
+    rules: &RulesFile,
+    session: &str,
+    purpose: &str,
+    (given, records): (&Yes, &[Filed]),
+) -> Result<bool, Refusal> {
+    if !rules.with_sources(purpose).contains(&TRANSCRIBE) {
+        return Ok(false);
+    }
+    let old_until = store.session(session)?.old_until;
+    let is_sound = |one: &Basis| {
+        records.iter().any(|filed| filed.seq == one.record && filed.body.purpose == RECORD)
+    };
+    let has_source =
+        |basis: &Basis| given.sources.iter().any(|one| one.party == basis.party && is_sound(one));
+    Ok(given.basis.iter().any(|basis| basis.record <= old_until && !has_source(basis)))
 }
 
 /// Says beside an answer that the conversation is on hold, if it is, and nothing else of the hold:
@@ -295,7 +326,8 @@ impl Service {
             change.event("decision", &text)?;
             Ok(())
         })?;
-        let answer = yes(&store, &given, &id, &ask.purpose, &records);
+        let is_old = is_by_old_rule(&store, rules, &ask.session, &ask.purpose, (&given, &records))?;
+        let answer = yes(&store, &given, (&id, &ask.purpose), &records, is_old);
         placed(&store, &ask.session, &ask.purpose, answer)
     }
 
@@ -336,7 +368,8 @@ impl Service {
                         change.event("decision", &json!({"decision": id, "records": records}))
                     })?;
                 }
-                let answer = yes(&store, &given, id, &purpose, &records);
+                let is_old = is_by_old_rule(&store, rules, &session, &purpose, (&given, &records))?;
+                let answer = yes(&store, &given, (id, &purpose), &records, is_old);
                 placed(&store, &session, &purpose, answer)
             }
             Err(no) => {

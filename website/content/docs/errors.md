@@ -577,6 +577,7 @@ ones come first:
 | `not-linked` | A person agreed for all calls, but it is not sure that they are on this line | The same as for `level-too-low` |
 | `stated-child` | Somebody said that a child is on the line | Do not record. No answer ends this |
 | `not-yet-valid` | The yes begins later | Wait, or ask again |
+| `source-missing` | They agreed to the transcript and not to the recording | Ask for both, with a text that names both |
 | `source-refused`, `source-withdrawn`, `source-disputed`, `source-expired` | The same as above, for what this use is made from. A transcript, for example, is made from the recording | As above, for the recording |
 | `ended` | Your program said itself that it does not use this yes any more | Ask a new question |
 | `test` | The server runs with [made-up signed numbers](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#an-emulation-for-tests), for tests only | Do not use such a server for real calls |

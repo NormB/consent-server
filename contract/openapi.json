@@ -3379,6 +3379,10 @@
           "position": {
             "$ref": "#/components/schemas/Position"
           },
+          "old_rule": {
+            "type": "boolean",
+            "description": "True if somebody agreed to the transcript and not to the recording, in a call from before the update to 0.5. In a newer call the answer is no."
+          },
           "sources": {
             "type": "array",
             "description": "What this use is made from.",
