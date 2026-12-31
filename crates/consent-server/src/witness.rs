@@ -545,6 +545,9 @@ struct Told {
     /// Each no for all calls that a closed server heard on a line with two names, with the time of the
     /// release. For the name that it did not have the no counts from then.
     split: BTreeMap<usize, Option<u64>>,
+    /// The yeses that the database did not have at each erasure, by their requests. A newer copy can
+    /// have them.
+    away: BTreeMap<usize, BTreeSet<usize>>,
     /// The known courses that were let pass since the last answer, for the counts of the test.
     known: RefCell<Vec<&'static str>>,
     /// The last request that opened a closed server.
@@ -642,6 +645,7 @@ impl Told {
             waits: BTreeMap::new(),
             back: BTreeMap::new(),
             split: BTreeMap::new(),
+            away: BTreeMap::new(),
             known: RefCell::default(),
             released: 0,
             stopped: BTreeMap::new(),
@@ -1166,6 +1170,8 @@ impl Told {
         for name in names.filter(|name| name.person == person && name.end.is_none()) {
             name.end = Some((number, End::Erased));
         }
+        let away = self.yeses.iter().filter(|yes| !yes.is_there).map(|yes| yes.number);
+        self.away.insert(number, away.collect());
         self.asked.retain(|asked| asked.person != person);
     }
 
@@ -1933,7 +1939,9 @@ impl Told {
                 if word.trim_start().starts_with("STOP") {
                     // The answer says whether anybody has the number, also of a contact that can be over.
                     let is_nobody = theirs.iter().all(|(id, _)| self.can_be_over(id, &from));
-                    let is_kept = is_nobody && said["result"] == "kept";
+                    // A closed server says "stopped" to everybody, and keeps what nobody here can have sent.
+                    let is_kept = is_nobody && said["result"] == "kept"
+                        || self.is_closed && theirs.is_empty();
                     // And whose it is, unless a deed that nobody can read gave it to somebody.
                     let is_added = |(at, is_blank): (&usize, &bool)| {
                         *is_blank
@@ -2979,7 +2987,8 @@ impl Told {
                 let is_beside =
                     |(from, until): &&(u64, u64)| said.max(*from) + APART_MS < end.min(*until);
                 if let Some((from, until)) = intervals.iter().find(is_beside) {
-                    if let Some(what) = self.counts_later(no, (call, place, line), end, &intervals)
+                    if let Some(what) =
+                        self.counts_later(no, (call, place, line), (said, end), &intervals)
                     {
                         self.known.borrow_mut().push(what);
                         continue;
@@ -2999,11 +3008,14 @@ impl Told {
         &self,
         no: &No,
         (call, place, line): (&str, usize, &Line),
-        end: u64,
+        (said, end): (u64, u64),
         intervals: &[(u64, u64)],
     ) -> Option<&'static str> {
         if !self.is_about(no, call, place, line) {
             return Some("/agreed until somebody was back after a release, not until the no");
+        }
+        if self.is_between_copies(no, (call, place, line), (said, end), intervals) {
+            return Some("/agreed until a later no, not until one after a yes that was away");
         }
         let is_here = (no.line.0.as_str(), no.line.1) == (call, place);
         let released = self.split.get(&no.number).copied().flatten().filter(|_| !is_here)?;
@@ -3012,6 +3024,59 @@ impl Told {
         let what =
             "/agreed until the release, not until a no to a closed server on a line with two names";
         (!intervals.iter().any(is_after)).then_some(what)
+    }
+
+    /// Whether this no came after a yes that the database did not have when the person was erased, and
+    /// that a newer copy has. All of this has to fit: they said it for all calls and in another one, the
+    /// line had no name before that, one no from before that yes and the last one stay with the line,
+    /// and each interval begins with such a yes and ends with the last no at the latest.
+    fn is_between_copies(
+        &self,
+        no: &No,
+        (call, place, line): (&str, usize, &Line),
+        (said, end): (u64, u64),
+        intervals: &[(u64, u64)],
+    ) -> bool {
+        let Reach::All(person) = &no.reach else { return false };
+        let [Name { person: named, number, end: Some((erased, End::Erased)), .. }] =
+            &line.names[..]
+        else {
+            return false;
+        };
+        if no.line.0 == call || named != person || !(no.number..*erased).contains(number) {
+            return false;
+        }
+        let Some(away) = self.away.get(erased) else { return false };
+        let own = || {
+            let is_own = |yes: &&Yes| yes.line.0 == call && yes.line.1 == place;
+            self.yeses.iter().filter(is_own).filter(|yes| yes.number < no.number)
+        };
+        // Those that this no is about too, and more than it.
+        let others = || {
+            self.noes.iter().filter(|one| {
+                matches!(&one.reach, Reach::All(whose) if whose == person)
+                    && (one.purpose.is_none() || one.purpose == no.purpose)
+                    && (one.recipient.is_none() || one.recipient == no.recipient)
+            })
+        };
+        let had = own().filter(|yes| !away.contains(&yes.number)).map(|yes| yes.number).max();
+        let has_first =
+            had.is_none_or(|had| others().any(|one| (had..no.number).contains(&one.number)));
+        let later = others().filter(|one| (no.number + 1..*erased).contains(&one.number));
+        let Some(later) = later.map(|one| one.said).max().filter(|_| has_first) else {
+            return false;
+        };
+        let is_beside = |(from, until): &&(u64, u64)| said.max(*from) + APART_MS < end.min(*until);
+        let mut beside = intervals.iter().filter(is_beside).peekable();
+        beside.peek().is_some()
+            && beside.all(|(from, until)| {
+                let begins = |yes: &Yes| {
+                    yes.is_there
+                        && away.contains(&yes.number)
+                        && yes.said.abs_diff(*from) <= APART_MS
+                };
+                own().any(begins) && *until <= later + APART_MS
+            })
     }
 
     /// A recorder knows a call by its Call-ID alone, so nothing is agreed while another one had the
@@ -4062,6 +4127,97 @@ mod tests {
             ]);
             let code = judged("stop-and-more", &steps.iter().collect::<Vec<_>>());
             assert_eq!(code, has_stopped.then_some("no-was-lost"), "{has_stopped}");
+        }
+    }
+
+    /// A STOP to a closed server from a number that nobody has is kept for whoever gets it, and a second
+    /// one says nothing new of them. Without the first one it is about their contact.
+    #[test]
+    fn a_stop_to_a_closed_server_is_kept_for_a_number_of_nobody() {
+        let sent = json!({"channel": "text-message", "from": NUMBER, "text": "STOP"});
+        let stop = || asks("POST", "/v1/replies", &sent, &json!({"result": "stopped"}));
+        for has_first in [true, false] {
+            let mut steps = vec![damaged()];
+            if has_first {
+                steps.push(stop());
+            }
+            steps.extend([
+                release(0),
+                has(),
+                json!({"copy": "first"}),
+                asks("DELETE", "/v1/people/per_john", &Value::Null, &json!({"second_copy": true})),
+                json!({"restore": "first"}),
+                json!({"whole": "before the damage is only what the copy has"}),
+                damaged(),
+                stop(),
+                release(0),
+            ]);
+            let code = judged("kept-stop", &steps.iter().collect::<Vec<_>>());
+            assert_eq!(code, (!has_first).then_some("no-was-lost"), "{has_first}");
+        }
+    }
+
+    /// The witness counts this course as known, and only if each part of it is there.
+    #[test]
+    fn an_interval_goes_on_only_after_a_yes_that_was_away_at_the_erasure() {
+        let agrees = |second: u64| {
+            let mut said = agrees("ses_a", 0, "record", &json!({"at": after(second)}));
+            said["answer"]["records"][0]["handle"] = format!("rec_{second}").into();
+            said
+        };
+        let name = || {
+            let john = json!({"taken_for": "per_john"});
+            asks("POST", "/v1/sessions/ses_a/parties/0", &john, &json!({"party": 0}))
+        };
+        let withdraws = || {
+            let line = json!({"session": "ses_b", "party": 0});
+            asks("POST", "/v1/withdrawals", &line, &json!({"second_copy": true}))
+        };
+        let erased =
+            || asks("DELETE", "/v1/people/per_john", &Value::Null, &json!({"second_copy": true}));
+        let intervals = |from: u64, until: u64| {
+            let all = json!([
+                {"from": after(100), "until": after(200)}, {"from": after(from), "until": after(until)},
+            ]);
+            let answer = json!({"now": after(900), "intervals": all});
+            asks("POST", "/v1/sessions/ses_a/agreed", &json!({"purpose": "record"}), &answer)
+        };
+        for (what, from, until, code) in [
+            ("all", 300, 500, None),
+            ("all", 300, 600, Some("no-was-lost")),
+            ("no first no", 300, 500, Some("no-was-lost")),
+            ("no last no", 300, 500, Some("no-was-lost")),
+            ("no erasure", 300, 500, Some("no-was-lost")),
+            ("no older copy", 300, 500, Some("no-was-lost")),
+            ("named before", 300, 500, Some("no-was-lost")),
+            ("a clock ahead", 320, 380, Some("no-was-lost")),
+        ] {
+            let steps = [
+                (0, "", has()),
+                (1, "", begins("ses_a", &[None])),
+                (2, "", begins("ses_b", &[Some("per_john")])),
+                (100, "", agrees(100)),
+                (200, "no first no", withdraws()),
+                (210, "", json!({"copy": "first"})),
+                (300, "", agrees(300)),
+                (350, "only named before", name()),
+                (400, "", withdraws()),
+                (330, "only a clock ahead", release(0)),
+                (410, "", json!({"copy": "second"})),
+                (500, "no last no", withdraws()),
+                (510, "no older copy", json!({"restore": "first"})),
+                (520, "named before", name()),
+                (530, "no erasure", erased()),
+                (540, "", json!({"restore": "second"})),
+                (900, "", intervals(from, until)),
+            ];
+            let is_there = |without: &str| match without.strip_prefix("only ") {
+                Some(only) => only == what,
+                None => without != what,
+            };
+            let steps = steps.into_iter().filter(|(_, without, _)| is_there(without));
+            let steps: Vec<_> = steps.map(|(second, _, step)| (second, step)).collect();
+            assert_eq!(judged_by("between", rules, &steps), code, "{what} {from} {until}");
         }
     }
 
