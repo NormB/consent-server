@@ -5,12 +5,18 @@
 # they print with the page. Pages joined with + go on from each other. Then it plays
 # the call of website/static/try.sh. The programs have to be built before.
 #
-#   scripts/check-docs.sh [PROGRAMS]      PROGRAMS is their directory, target/debug if
-#                                         it is not named
+#   scripts/check-docs.sh [PROGRAMS]      PROGRAMS is their directory. If it is not
+#                                         named, it is where cargo builds them: debug
+#                                         in CARGO_TARGET_DIR, or in target
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-programs="$(cd "${1:-target/debug}" && pwd)"
+programs="${1:-${CARGO_TARGET_DIR:-target}/debug}"
+# A page waits for its server, so without a program it would wait for ever.
+for name in consent-server consent-client; do
+  [ -x "$programs/$name" ] || { echo "check-docs: $programs/$name is not there: build it first" >&2; exit 2; }
+done
+programs="$(cd "$programs" && pwd)"
 docs=website/content/docs
 python3 -I scripts/try_it.py "$programs" crates/consent-server/README.md crates/consent-client/README.md \
   "$docs/getting-started.md+$docs/errors.md+$docs/asking.md+$docs/recorder.md+$docs/connect.md+$docs/asterisk.md" \

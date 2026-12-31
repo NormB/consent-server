@@ -6,6 +6,8 @@ import html
 import os
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -84,6 +86,34 @@ class Marks(Runs):
         for mark in ("skip", "exit", "background", "copy", "stderr too", "later"):
             with self.subTest(mark=mark), self.assertRaises(ValueError):
                 self.problems(f"<!-- docs-test: {mark} -->\n```sh\ntrue\n```\n")
+
+
+class CheckDocs(unittest.TestCase):
+    """Which programs scripts/check-docs.sh takes. A try_it.py of the test says it and ends the script."""
+
+    def takes(self, tree, *arguments, **more):
+        environment = {name: value for name, value in os.environ.items() if name != "CARGO_TARGET_DIR"} | more
+        command = ["bash", str(tree / "scripts/check-docs.sh"), *arguments]
+        done = subprocess.run(command, env=environment, capture_output=True, text=True, check=False, timeout=30)
+        return done.returncode, done.stdout.strip(), done.stderr
+
+    def test_it_takes_the_programs_that_cargo_has_built(self):
+        with tempfile.TemporaryDirectory() as place:
+            tree, elsewhere = pathlib.Path(place).resolve() / "tree", pathlib.Path(place).resolve() / "elsewhere"
+            (tree / "scripts").mkdir(parents=True)
+            shutil.copy(pathlib.Path(__file__).with_name("check-docs.sh"), tree / "scripts")
+            (tree / "scripts/try_it.py").write_text("import sys\nprint(sys.argv[1])\nsys.exit(7)\n", encoding="utf-8")
+            for programs in (tree / "target/debug", elsewhere / "debug"):
+                # Without them it says so at once, whatever the other directory has.
+                status, said, error = self.takes(tree, CARGO_TARGET_DIR=str(programs.parent))
+                self.assertEqual((status, said), (2, ""))
+                self.assertIn(f"{programs}/consent-server is not there", error)
+                programs.mkdir(parents=True)
+                for name in ("consent-server", "consent-client"):
+                    (programs / name).touch(mode=0o755)
+            self.assertEqual(self.takes(tree)[:2], (7, str(tree / "target/debug")))
+            self.assertEqual(self.takes(tree, CARGO_TARGET_DIR=str(elsewhere))[:2], (7, str(elsewhere / "debug")))
+            self.assertEqual(self.takes(tree, str(elsewhere / "debug"))[:2], (7, str(elsewhere / "debug")))
 
 
 class FrontPage(unittest.TestCase):
