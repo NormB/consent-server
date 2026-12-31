@@ -637,7 +637,7 @@ impl World {
 
     /// Staff say that the clock is right, if the server asks.
     fn is_confirmed(server: &Server) {
-        if server.get("recorder", "/health")["ready"] == false {
+        if !server.is_ready() {
             server.confirm_time();
         }
     }
@@ -870,7 +870,7 @@ impl World {
     fn clock_ahead(&mut self, server: &mut Server, random: &mut Random) {
         let ahead = HOUR * i64::try_from(1 + random.below(40)).expect("a number");
         // Nothing else happens in a call that cannot begin.
-        if server.get("recorder", "/health")["ready"] == false || !self.on_file.contains(JOHN) {
+        if !server.is_ready() || !self.on_file.contains(JOHN) {
             return;
         }
         // One in which everybody agreed by the right clock.
@@ -1227,7 +1227,7 @@ impl World {
         name: &'static str,
     ) -> Outcome {
         server.advance(8 * DAY);
-        if server.get("recorder", "/health")["ready"] == false {
+        if !server.is_ready() {
             server.confirm_time();
         }
         let call = self.call_of(server, random, Some(name))?;
@@ -1758,7 +1758,7 @@ impl World {
             done = server.open(&body);
         }
         let (_, stories) = done.unwrap_or_else(|why| panic!("{why:?} {:#?}", self.log));
-        let is_ready = server.get("recorder", "/health")["ready"] == true;
+        let is_ready = server.is_ready();
         assert!(is_ready, "one release opens it: {} {:#?}", self.why_closed(server), self.log);
         if has_given_up {
             self.made("a lost stop log, and acts that nobody can read are given up");

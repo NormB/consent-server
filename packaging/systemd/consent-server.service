@@ -20,7 +20,7 @@ ExecStart=/usr/local/bin/consent-server serve \
   --tokens /etc/consent-server/tokens.toml \
   --tls-cert /etc/consent-server/tls/cert.pem \
   --tls-key /etc/consent-server/tls/key.pem \
-  --listen 127.0.0.1:8445 --metrics 127.0.0.1:9090
+  --listen 127.0.0.1:8445 --metrics 127.0.0.1:9095
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5

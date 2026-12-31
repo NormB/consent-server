@@ -1,0 +1,3744 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "consent-server",
+    "version": "1",
+    "summary": "The HTTP interface of a consent-server: may I record, use, share or keep this conversation?",
+    "description": "The version is that of this description, not of the program. The server refuses a member that it does not know, because it could have been a no. A client has to ignore a member that is not here: a later version can have more.\n\nThe connection needs TLS 1.3 with a key exchange that has ML-KEM: OpenSSL 3.5, or a library as new.\n\n**An error is never a yes.** A no and a stop can count although the answer is an error: then the answer has records, party or reached.",
+    "license": {
+      "name": "MIT OR Apache-2.0",
+      "identifier": "MIT OR Apache-2.0"
+    }
+  },
+  "externalDocs": {
+    "description": "The same for people, with examples",
+    "url": "https://consent-server.com/docs/requests/"
+  },
+  "servers": [
+    {
+      "url": "https://localhost:8445",
+      "description": "Each operator has their own"
+    }
+  ],
+  "paths": {
+    "/v1/sessions": {
+      "post": {
+        "operationId": "newSession",
+        "summary": "A call begins",
+        "description": "It is not the same if you send it twice: then there are two calls with one Call-ID, and nobody may record either.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "evidence",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "parties"
+                ],
+                "properties": {
+                  "parties": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/NewParty"
+                    },
+                    "maxItems": 64
+                  },
+                  "call_ids": {
+                    "type": "array",
+                    "description": "The Call-IDs of SIP. A gate finds the call by them.",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 256
+                    },
+                    "maxItems": 16
+                  },
+                  "recorder": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The name of the gate that records this call.",
+                    "maxLength": 64
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "session",
+                    "began"
+                  ],
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "began": {
+                      "$ref": "#/components/schemas/Time"
+                    },
+                    "ask_again": {
+                      "type": "boolean",
+                      "description": "A release took somebody of this call off file. No answer is yes."
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/parties": {
+      "post": {
+        "operationId": "join",
+        "summary": "Somebody joins",
+        "description": "If something of it is refused, they are in the call all the same, and party is in the error.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "evidence",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewParty"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "party",
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "party": {
+                      "type": "integer"
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "already": {
+                      "type": "boolean"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/parties/{party}": {
+      "post": {
+        "operationId": "changeParty",
+        "summary": "You learn who is on a line",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "evidence",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "party",
+            "in": "path",
+            "required": true,
+            "description": "The line, counted from 0.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "kind": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/Kind"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "taken_for": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "staff_login": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "child": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "party",
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "party": {
+                      "type": "integer"
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/parties/{party}/left": {
+      "post": {
+        "operationId": "leave",
+        "summary": "Somebody leaves, and the call goes on",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "evidence",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "party",
+            "in": "path",
+            "required": true,
+            "description": "The line, counted from 0.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "When that was, if the report is late.",
+                    "format": "date-time"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "party",
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "party": {
+                      "type": "integer"
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "already": {
+                      "type": "boolean"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/evidence": {
+      "post": {
+        "operationId": "answer",
+        "summary": "Somebody said yes or no",
+        "description": "A no in it counts whatever is wrong with the rest, also if the answer is an error.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "evidence",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "party",
+                  "answers"
+                ],
+                "properties": {
+                  "party": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "answers": {
+                    "type": "object",
+                    "description": "For each use yes or no.",
+                    "additionalProperties": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    }
+                  },
+                  "by": {
+                    "type": "string",
+                    "enum": [
+                      "key-press",
+                      "speech",
+                      "staff-login"
+                    ]
+                  },
+                  "at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "When they said it, by your clock. A yes needs it, and it must be within 10 seconds of now.",
+                    "format": "date-time"
+                  },
+                  "prompt": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/Prompt"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "recipient": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "detail": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/Detail"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "scope": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/Scope"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "days": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1,
+                    "maximum": 365
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "records",
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "records": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "purpose",
+                          "handle"
+                        ],
+                        "properties": {
+                          "purpose": {
+                            "type": "string"
+                          },
+                          "handle": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "reference": {
+                      "type": "string",
+                      "description": "Ten digits with which this person can stop the use later. Say them."
+                    },
+                    "reached": {
+                      "type": "string",
+                      "enum": [
+                        "person",
+                        "conversation"
+                      ]
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/signed-number": {
+      "post": {
+        "operationId": "signedNumber",
+        "summary": "The telephone company signed the calling number",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "evidence",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "party",
+                  "identity",
+                  "from",
+                  "to",
+                  "request",
+                  "at"
+                ],
+                "properties": {
+                  "party": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "identity": {
+                    "type": "array",
+                    "description": "The Identity headers as they came.",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  },
+                  "request": {
+                    "type": "string",
+                    "description": "The number in the Request-URI."
+                  },
+                  "at": {
+                    "$ref": "#/components/schemas/Time"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "passed",
+                    "level",
+                    "alg"
+                  ],
+                  "properties": {
+                    "passed": {
+                      "type": "boolean"
+                    },
+                    "level": {
+                      "type": "integer"
+                    },
+                    "alg": {
+                      "type": "string"
+                    },
+                    "attestation": {
+                      "type": "string",
+                      "enum": [
+                        "A",
+                        "B",
+                        "C"
+                      ]
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "suspicious": {
+                      "type": "boolean"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/confirmations": {
+      "post": {
+        "operationId": "confirm",
+        "summary": "Ask the known person with a message",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "evidence",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "party"
+                ],
+                "properties": {
+                  "party": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "purpose"
+                      ],
+                      "properties": {
+                        "purpose": {
+                          "type": "string"
+                        },
+                        "recipient": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "scope": {
+                          "oneOf": [
+                            {
+                              "$ref": "#/components/schemas/Scope"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "detail": {
+                          "oneOf": [
+                            {
+                              "$ref": "#/components/schemas/Detail"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "maxItems": 8
+                  },
+                  "link": {
+                    "type": "boolean",
+                    "description": "Treat this call as theirs."
+                  },
+                  "channel": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "text-message",
+                      "app",
+                      "new-call"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "confirmation",
+                    "code",
+                    "ends"
+                  ],
+                  "properties": {
+                    "confirmation": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "Six digits to say in the call. Not in the message."
+                    },
+                    "ends": {
+                      "$ref": "#/components/schemas/Time"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/confirmations/{confirmation}": {
+      "get": {
+        "operationId": "confirmation",
+        "summary": "Have they confirmed?",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "evidence",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmation",
+            "in": "path",
+            "required": true,
+            "description": "From the answer to the question.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "confirmed"
+                  ],
+                  "properties": {
+                    "confirmed": {
+                      "type": "boolean"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/end": {
+      "post": {
+        "operationId": "endSession",
+        "summary": "The call is over",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "evidence",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [],
+                  "properties": {
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/replies": {
+      "post": {
+        "operationId": "reply",
+        "summary": "What somebody answered to a message",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "reply",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "channel",
+                  "from",
+                  "text"
+                ],
+                "properties": {
+                  "channel": {
+                    "type": "string",
+                    "enum": [
+                      "text-message",
+                      "app",
+                      "new-call"
+                    ]
+                  },
+                  "from": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "result"
+                  ],
+                  "properties": {
+                    "result": {
+                      "type": "string",
+                      "enum": [
+                        "confirmed",
+                        "not-confirmed",
+                        "disputed",
+                        "stopped",
+                        "kept",
+                        "not-on-file",
+                        "nothing-asked"
+                      ]
+                    },
+                    "disputes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "reached": {
+                      "type": "string",
+                      "enum": [
+                        "person"
+                      ]
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/decisions": {
+      "post": {
+        "operationId": "ask",
+        "summary": "May I?",
+        "description": "200 means that the server has answered. Look at allow. No answer, an error and anything else than true is a no.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "ask",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "purpose",
+                  "session",
+                  "used_by"
+                ],
+                "properties": {
+                  "purpose": {
+                    "type": "string"
+                  },
+                  "session": {
+                    "type": "string"
+                  },
+                  "used_by": {
+                    "type": "string",
+                    "description": "The program that will use the yes.",
+                    "maxLength": 128
+                  },
+                  "recipient": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "detail": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/Detail"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MayI"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/decisions/{decision}/renew": {
+      "post": {
+        "operationId": "renew",
+        "summary": "May I still?",
+        "description": "Send an empty object.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "ask",
+        "parameters": [
+          {
+            "name": "decision",
+            "in": "path",
+            "required": true,
+            "description": "From the yes.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MayI"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/decisions/{decision}/end": {
+      "post": {
+        "operationId": "endDecision",
+        "summary": "I have stopped",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "ask",
+        "parameters": [
+          {
+            "name": "decision",
+            "in": "path",
+            "required": true,
+            "description": "From the yes.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [],
+                  "properties": {
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/agreed": {
+      "post": {
+        "operationId": "agreed",
+        "summary": "Which part of the call may I keep?",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "record",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "purpose"
+                ],
+                "properties": {
+                  "purpose": {
+                    "type": "string"
+                  },
+                  "recipient": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "detail": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/Detail"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "session",
+                    "purpose",
+                    "now",
+                    "state",
+                    "intervals",
+                    "position"
+                  ],
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "purpose": {
+                      "type": "string"
+                    },
+                    "now": {
+                      "$ref": "#/components/schemas/Time"
+                    },
+                    "state": {
+                      "type": "string",
+                      "description": "Only with deleted, and without held, remove what you have.",
+                      "enum": [
+                        "ok",
+                        "not-ready",
+                        "deleted",
+                        "disputed"
+                      ]
+                    },
+                    "intervals": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "from",
+                          "until"
+                        ],
+                        "properties": {
+                          "from": {
+                            "$ref": "#/components/schemas/Time"
+                          },
+                          "until": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "position": {
+                      "$ref": "#/components/schemas/Position"
+                    },
+                    "held": {
+                      "type": "boolean",
+                      "description": "Remove nothing."
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/recordings": {
+      "get": {
+        "operationId": "recordings",
+        "summary": "Which calls are mine to record?",
+        "description": "Only calls that are not over.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "record",
+        "parameters": [
+          {
+            "name": "recorder",
+            "in": "query",
+            "required": true,
+            "description": "The name that is in the report of the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "recordings"
+                  ],
+                  "properties": {
+                    "recordings": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "session",
+                          "call_ids",
+                          "changed",
+                          "deleted"
+                        ],
+                        "properties": {
+                          "session": {
+                            "type": "string"
+                          },
+                          "call_ids": {
+                            "type": "array",
+                            "description": "Without those that another call has too.",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "changed": {
+                            "type": "integer",
+                            "description": "Larger after each change."
+                          },
+                          "deleted": {
+                            "type": "boolean"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/withdrawals": {
+      "post": {
+        "operationId": "withdraw",
+        "summary": "Stop a use, or delete a call",
+        "description": "It counts whatever else is wrong with the request, if the server can read who it is.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "stop",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "session": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Somebody on a line: with party."
+                  },
+                  "party": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "reference": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The ten digits of somebody: with call_date."
+                  },
+                  "call_date": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The day of the call.",
+                    "format": "date"
+                  },
+                  "client": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Something that differs for each visitor of a web page, such as a hash of the address.",
+                    "maxLength": 64
+                  },
+                  "purpose": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Only this use. Without it all."
+                  },
+                  "recipient": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "delete": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ],
+                    "description": "Delete the recordings and the data too. Only with a reference."
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "done",
+                    "second_copy",
+                    "reached"
+                  ],
+                  "properties": {
+                    "done": {
+                      "type": "boolean"
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "reached": {
+                      "type": "string",
+                      "enum": [
+                        "person",
+                        "conversation"
+                      ]
+                    },
+                    "own_data": {
+                      "type": "object",
+                      "description": "What became of the data on this server.",
+                      "required": [
+                        "state"
+                      ],
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "removed",
+                            "later",
+                            "held"
+                          ]
+                        },
+                        "why": {
+                          "type": "string"
+                        },
+                        "all_calls": {
+                          "type": "string",
+                          "enum": [
+                            "still-agreed"
+                          ]
+                        },
+                        "withdraw": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "unread_acts": {
+                      "type": "integer"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/disputes": {
+      "post": {
+        "operationId": "dispute",
+        "summary": "That was not me",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "stop",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session",
+                  "party"
+                ],
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "party": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "about": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The call that it is about. Without it: all in the name of this person."
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "dispute",
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "dispute": {
+                      "type": "string"
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "already": {
+                      "type": "boolean"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/objections": {
+      "post": {
+        "operationId": "object",
+        "summary": "Somebody objects to call data that is kept without a yes",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "stop",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Whom"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "done",
+                    "reached",
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "done": {
+                      "type": "boolean"
+                    },
+                    "reached": {
+                      "type": "string",
+                      "enum": [
+                        "person",
+                        "conversation"
+                      ]
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "objection": {
+                      "type": "string"
+                    },
+                    "other_basis": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/OtherBasis"
+                      }
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/holds": {
+      "get": {
+        "operationId": "holds",
+        "summary": "What waits for your staff",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "audit",
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "count",
+                    "holds"
+                  ],
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "description": "Of all, also those that are not in this answer."
+                    },
+                    "holds": {
+                      "type": "array",
+                      "description": "The oldest first.",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "kind",
+                          "since",
+                          "session"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "dispute",
+                              "hold"
+                            ]
+                          },
+                          "since": {
+                            "$ref": "#/components/schemas/Time"
+                          },
+                          "session": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "dispute": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "legal-hold",
+                              "dispute",
+                              "billing",
+                              "two-stories"
+                            ]
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Who set the hold. null if a restore lost it, or if a release set it."
+                          },
+                          "note": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "maxItems": 1000
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/disputes/{dispute}": {
+      "get": {
+        "operationId": "disputeDetails",
+        "summary": "One dispute, and who was told yes",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "audit",
+        "parameters": [
+          {
+            "name": "dispute",
+            "in": "path",
+            "required": true,
+            "description": "The name of the dispute.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "dispute",
+                    "opened",
+                    "closed",
+                    "outcome",
+                    "by",
+                    "reason",
+                    "person",
+                    "calls",
+                    "records",
+                    "decisions"
+                  ],
+                  "properties": {
+                    "dispute": {
+                      "type": "string"
+                    },
+                    "opened": {
+                      "$ref": "#/components/schemas/Time"
+                    },
+                    "closed": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time"
+                    },
+                    "outcome": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "enum": [
+                        "same-person",
+                        "other-person"
+                      ]
+                    },
+                    "by": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Who closed it. null if it is open, or if a restore lost it."
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "person": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "calls": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "session",
+                          "began"
+                        ],
+                        "properties": {
+                          "session": {
+                            "type": "string"
+                          },
+                          "began": {
+                            "$ref": "#/components/schemas/Time"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "records": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "decisions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/UsedYes"
+                      }
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/disputes/{dispute}/close": {
+      "post": {
+        "operationId": "closeDispute",
+        "summary": "Your staff has decided",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "resolve",
+        "parameters": [
+          {
+            "name": "dispute",
+            "in": "path",
+            "required": true,
+            "description": "The name of the dispute.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "by",
+                  "reason",
+                  "outcome"
+                ],
+                "properties": {
+                  "by": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 1000
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "same-person",
+                      "other-person"
+                    ]
+                  },
+                  "calls": {
+                    "type": "array",
+                    "description": "In which it was somebody else.",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "lines": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "session",
+                        "party"
+                      ],
+                      "properties": {
+                        "session": {
+                          "type": "string"
+                        },
+                        "party": {
+                          "type": "integer"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/objections/{objection}": {
+      "get": {
+        "operationId": "objection",
+        "summary": "One objection",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "audit",
+        "parameters": [
+          {
+            "name": "objection",
+            "in": "path",
+            "required": true,
+            "description": "The name of the objection.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "objection",
+                    "time",
+                    "session",
+                    "party",
+                    "person",
+                    "overruled"
+                  ],
+                  "properties": {
+                    "objection": {
+                      "type": "string"
+                    },
+                    "time": {
+                      "$ref": "#/components/schemas/Time"
+                    },
+                    "session": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "party": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "person": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "overruled": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/objections/{objection}/overrule": {
+      "post": {
+        "operationId": "overrule",
+        "summary": "Keep the call data all the same",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "resolve",
+        "parameters": [
+          {
+            "name": "objection",
+            "in": "path",
+            "required": true,
+            "description": "The name of the objection.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "by",
+                  "reason"
+                ],
+                "properties": {
+                  "by": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "compelling-grounds",
+                      "legal-claims"
+                    ]
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 1000
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "objection",
+                    "overruled"
+                  ],
+                  "properties": {
+                    "objection": {
+                      "type": "string"
+                    },
+                    "overruled": {
+                      "type": "string"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/receipts": {
+      "post": {
+        "operationId": "receipts",
+        "summary": "Was there a yes, after a deletion?",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "audit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "call_date"
+                ],
+                "properties": {
+                  "call_date": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "reference": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "number": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "receipts",
+                    "more"
+                  ],
+                  "properties": {
+                    "receipts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "receipt",
+                          "signed"
+                        ],
+                        "properties": {
+                          "receipt": {
+                            "type": "object",
+                            "description": "The text that was signed."
+                          },
+                          "signed": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "more": {
+                      "type": "boolean"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/journal": {
+      "get": {
+        "operationId": "journal",
+        "summary": "What the server did, entry by entry",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "audit",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "The number of the first entry.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "entries",
+                    "position"
+                  ],
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "seq",
+                          "salt",
+                          "text",
+                          "signed",
+                          "code",
+                          "chain"
+                        ],
+                        "properties": {
+                          "seq": {
+                            "type": "integer"
+                          },
+                          "salt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "text": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "signed": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "code": {
+                            "type": "string"
+                          },
+                          "chain": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "maxItems": 1000
+                    },
+                    "position": {
+                      "$ref": "#/components/schemas/Position"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/records/{record}/decisions": {
+      "get": {
+        "operationId": "reliedOn",
+        "summary": "Who was told yes because of one answer",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "audit",
+        "parameters": [
+          {
+            "name": "record",
+            "in": "path",
+            "required": true,
+            "description": "The handle of the record.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "record",
+                    "decisions"
+                  ],
+                  "properties": {
+                    "record": {
+                      "type": "string"
+                    },
+                    "decisions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/UsedYes"
+                      }
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/hold": {
+      "post": {
+        "operationId": "hold",
+        "summary": "Delete nothing of this call yet",
+        "description": "A hold is no yes, and it does not end by itself.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "resolve",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "by",
+                  "reason"
+                ],
+                "properties": {
+                  "by": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "legal-hold",
+                      "dispute",
+                      "billing"
+                    ]
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 1000
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "held",
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "held": {
+                      "type": "boolean"
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/hold/end": {
+      "post": {
+        "operationId": "endHold",
+        "summary": "It may be deleted again",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "resolve",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "by"
+                ],
+                "properties": {
+                  "by": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "legal-hold",
+                      "dispute",
+                      "billing",
+                      "two-stories"
+                    ]
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 1000
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "held",
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "held": {
+                      "type": "boolean"
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/release": {
+      "post": {
+        "operationId": "release",
+        "summary": "Open a server that is closed",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "resolve",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "by",
+                  "reason"
+                ],
+                "properties": {
+                  "by": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 1000
+                  },
+                  "database": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "current",
+                      "restored"
+                    ]
+                  },
+                  "give_up": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "two_stories": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/TwoStories"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "position"
+                  ],
+                  "properties": {
+                    "position": {
+                      "$ref": "#/components/schemas/Position"
+                    },
+                    "database": {
+                      "type": "string",
+                      "enum": [
+                        "current",
+                        "restored"
+                      ]
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "gave_up": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "blank": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "in_doubt": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "left_out": {
+                      "type": "array",
+                      "items": {}
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/people/{person}": {
+      "put": {
+        "operationId": "putPerson",
+        "summary": "Put a person on file",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "contacts",
+        "parameters": [
+          {
+            "name": "person",
+            "in": "path",
+            "required": true,
+            "description": "1 to 64 letters, digits, _, . and -. It must say nothing by itself.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "contacts"
+                ],
+                "properties": {
+                  "contacts": {
+                    "type": "array",
+                    "description": "All of them. One that is not here ends.",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "value"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "app",
+                            "personal-mobile",
+                            "landline",
+                            "household",
+                            "business"
+                          ]
+                        },
+                        "value": {
+                          "type": "string",
+                          "maxLength": 256
+                        },
+                        "confirmed": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "When it was last confirmed to be theirs. Without it: now."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "maxItems": 16
+                  },
+                  "staff": {
+                    "type": "boolean",
+                    "description": "Somebody who works for you."
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "ask_again": {
+                      "type": "boolean"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "erase",
+        "summary": "Erase a person",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "contacts",
+        "parameters": [
+          {
+            "name": "person",
+            "in": "path",
+            "required": true,
+            "description": "1 to 64 letters, digits, _, . and -. It must say nothing by itself.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "keep",
+            "in": "query",
+            "required": false,
+            "description": "entries: the entries of the journal stay, without a name.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "entries"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "unread_acts": {
+                      "type": "integer"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Does the server take requests?",
+        "description": "200 as long as it does. ready is false while every answer is no, and a stop counts then too. For a load balancer.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ready"
+                  ],
+                  "properties": {
+                    "ready": {
+                      "type": "boolean"
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/ready": {
+      "get": {
+        "operationId": "ready",
+        "summary": "Can an answer be yes?",
+        "description": "503 with ready: false and a reason while every answer is no. For a monitor, and not for a load balancer.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ready"
+                  ],
+                  "properties": {
+                    "ready": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/keys": {
+      "get": {
+        "operationId": "keys",
+        "summary": "The public key of the server",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "keys"
+                  ],
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "kty",
+                          "alg",
+                          "kid",
+                          "pub"
+                        ],
+                        "properties": {
+                          "kty": {
+                            "type": "string"
+                          },
+                          "alg": {
+                            "type": "string"
+                          },
+                          "kid": {
+                            "type": "string"
+                          },
+                          "pub": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "token": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "From consent-server token create. Each request names in x-right the right that the token needs."
+      }
+    },
+    "responses": {
+      "Problem": {
+        "description": "It was refused. Look at code.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Time": {
+        "type": "string",
+        "description": "RFC 3339, in UTC.",
+        "format": "date-time"
+      },
+      "Position": {
+        "type": "object",
+        "description": "How far the journal of the server is.",
+        "required": [
+          "epoch",
+          "seq"
+        ],
+        "properties": {
+          "epoch": {
+            "type": "string",
+            "description": "Changes after a restore: then drop every yes that you hold."
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "Detail": {
+        "type": "string",
+        "enum": [
+          "summary",
+          "full"
+        ]
+      },
+      "Scope": {
+        "type": "string",
+        "description": "This call, or this one and all later ones of the person.",
+        "enum": [
+          "this",
+          "all"
+        ]
+      },
+      "Prompt": {
+        "type": "object",
+        "description": "The text that was played, as the rules name it.",
+        "required": [
+          "id",
+          "version",
+          "language"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "language": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Kind": {
+        "type": "string",
+        "enum": [
+          "human",
+          "machine",
+          "unknown"
+        ]
+      },
+      "NewParty": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The calling number, with + and the code of the country."
+          },
+          "taken_for": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id of a person on file. Take it only for somebody whom you know."
+          },
+          "leg": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Your own name for this line. The same one again adds nobody.",
+            "maxLength": 256
+          },
+          "staff_login": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "This member of your staff is logged in on this line."
+          },
+          "child": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Somebody said that this is a child. Then every answer is no."
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for somebody who joins and is reported late.",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Reason": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Such as no-record, refused, withdrawn, expired, deleted or not-ready. Take one that you do not know for a no too."
+          },
+          "party": {
+            "type": "integer",
+            "description": "The line, counted from 0.",
+            "minimum": 0
+          },
+          "has": {
+            "type": "integer",
+            "description": "The level that there is."
+          },
+          "needs": {
+            "type": "integer",
+            "description": "The level that the rule asks for."
+          },
+          "detail": {
+            "type": "string",
+            "description": "For people."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Basis": {
+        "type": "object",
+        "required": [
+          "party",
+          "record",
+          "level",
+          "method"
+        ],
+        "properties": {
+          "party": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "record": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "level": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "method": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "OtherBasis": {
+        "type": "object",
+        "description": "A reason of the operator to keep call data without a yes. It is no yes.",
+        "required": [
+          "name",
+          "lawful_basis",
+          "fields",
+          "days"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "lawful_basis": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "days": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Yes": {
+        "type": "object",
+        "required": [
+          "allow",
+          "decision",
+          "agreed_since",
+          "max_age_s",
+          "basis",
+          "rules",
+          "position"
+        ],
+        "properties": {
+          "allow": {
+            "type": "boolean",
+            "const": true
+          },
+          "decision": {
+            "type": "string",
+            "description": "For renew and end."
+          },
+          "agreed_since": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "max_age_s": {
+            "type": "integer",
+            "description": "How long this yes can be used, from the moment at which you sent the question. Ask again before that.",
+            "minimum": 0
+          },
+          "basis": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Basis"
+            }
+          },
+          "rules": {
+            "type": "integer",
+            "description": "The version of the rules."
+          },
+          "position": {
+            "$ref": "#/components/schemas/Position"
+          },
+          "sources": {
+            "type": "array",
+            "description": "What this use is made from.",
+            "items": {
+              "type": "object",
+              "required": [
+                "party",
+                "record",
+                "purpose"
+              ],
+              "properties": {
+                "party": {
+                  "type": "integer"
+                },
+                "record": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "purpose": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "held": {
+            "type": "boolean",
+            "description": "The call is on hold: remove nothing of it."
+          },
+          "test": {
+            "type": "boolean",
+            "description": "The server emulates signed numbers. Such a yes is none."
+          },
+          "fields": {
+            "type": "array",
+            "description": "For call-data: what may be kept of the call.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "party_fields": {
+            "type": "object",
+            "description": "For call-data: what may be kept of these lines, and of no other.",
+            "required": [
+              "parties",
+              "fields"
+            ],
+            "properties": {
+              "parties": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "places": {
+            "type": "integer",
+            "description": "For call-data: how many lines the call has."
+          },
+          "programs": {
+            "type": "array",
+            "description": "For call-data: which of them are programs.",
+            "items": {
+              "type": "integer"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "No": {
+        "type": "object",
+        "required": [
+          "allow",
+          "reasons",
+          "rules",
+          "position"
+        ],
+        "properties": {
+          "allow": {
+            "type": "boolean",
+            "const": false
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reason"
+            }
+          },
+          "rules": {
+            "type": "integer"
+          },
+          "position": {
+            "$ref": "#/components/schemas/Position"
+          },
+          "held": {
+            "type": "boolean",
+            "description": "The call is on hold: remove nothing of it."
+          },
+          "test": {
+            "type": "boolean"
+          },
+          "other_basis": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OtherBasis"
+            }
+          },
+          "places": {
+            "type": "integer"
+          },
+          "programs": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "MayI": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Yes"
+          },
+          {
+            "$ref": "#/components/schemas/No"
+          }
+        ]
+      },
+      "Whom": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Somebody on a line: with party."
+          },
+          "party": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ten digits of somebody: with call_date."
+          },
+          "call_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The day of the call.",
+            "format": "date"
+          },
+          "client": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Something that differs for each visitor of a web page, such as a hash of the address.",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "UsedYes": {
+        "type": "object",
+        "required": [
+          "decision",
+          "time",
+          "session",
+          "purpose",
+          "recipient",
+          "used_by",
+          "ended",
+          "doubtful"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string"
+          },
+          "time": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "session": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "recipient": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "used_by": {
+            "type": "string",
+            "description": "The name of the token, and what the program said."
+          },
+          "ended": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "doubtful": {
+            "type": "boolean",
+            "description": "It rests on a record in an open dispute."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TwoStories": {
+        "type": "object",
+        "required": [
+          "calls",
+          "off_file",
+          "held",
+          "asked_again"
+        ],
+        "properties": {
+          "calls": {
+            "type": "integer"
+          },
+          "off_file": {
+            "type": "integer"
+          },
+          "held": {
+            "type": "integer"
+          },
+          "asked_again": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Problem": {
+        "type": "object",
+        "description": "RFC 9457. If a no or a stop in the request counts all the same, the members of a good answer are there too.",
+        "required": [
+          "title",
+          "status",
+          "code",
+          "detail"
+        ],
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string",
+            "description": "Fixed: act on this.",
+            "enum": [
+              "ask-again",
+              "bad-channel",
+              "bad-days",
+              "bad-items",
+              "bad-lines",
+              "bad-name",
+              "bad-number",
+              "bad-objection",
+              "bad-person",
+              "bad-purpose",
+              "bad-recipient",
+              "bad-request",
+              "bad-time",
+              "bad-withdrawal",
+              "closed",
+              "failed",
+              "held",
+              "known",
+              "late",
+              "left",
+              "message-not-sent",
+              "no-body",
+              "no-calls",
+              "no-contact",
+              "no-messages",
+              "no-operator",
+              "no-person",
+              "no-right",
+              "no-token",
+              "no-trust-list",
+              "not-a-person",
+              "not-closed",
+              "not-found",
+              "not-held",
+              "not-in-text",
+              "not-linked",
+              "not-ready",
+              "not-staff",
+              "older-database",
+              "overruled",
+              "purpose-not-configured",
+              "removed",
+              "said-before",
+              "session-ended",
+              "storage-failed",
+              "too-long",
+              "too-many",
+              "too-many-messages",
+              "too-many-tries",
+              "too-old",
+              "twice",
+              "two-stories",
+              "unknown-confirmation",
+              "unknown-decision",
+              "unknown-dispute",
+              "unknown-objection",
+              "unknown-party",
+              "unknown-person",
+              "unknown-reference",
+              "unknown-session",
+              "unread-acts",
+              "which-database",
+              "which-lines"
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "description": "For people. It can change."
+          },
+          "test": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Only from /ready."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Only from /ready: why every answer is no.",
+            "enum": [
+              "storage-failed",
+              "closed",
+              "clock-behind",
+              "clock-ahead"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

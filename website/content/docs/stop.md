@@ -254,7 +254,9 @@ The use stops at once. The data stay until the hold ends:
   "count": 1,
   "holds": [
     {
+      "by": "Ann",
       "kind": "hold",
+      "note": "case 17",
       "reason": "legal-hold",
       "session": "ses_<letters>",
       "since": "<time>"

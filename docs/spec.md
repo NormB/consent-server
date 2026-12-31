@@ -346,6 +346,13 @@ decision that got a no before.
 | SRV-343 | If a person is erased who said for less than a line had agreed to, the line MUST get a no in the place of that, for this purpose and recipient. | `what_a_person_agreed_to_for_less_stays_with_the_line_when_they_are_erased` |
 | SRV-344 | The same MUST hold for what somebody else said on a line in the name of the person. | `what_somebody_else_said_for_less_stays_with_the_line_when_the_person_is_erased` |
 | SRV-345 | If it is not sure which of a no to a source and a yes to it for less was said later (SRV-263), the yes is none and MUST still limit what is made from the source. | `a_yes_to_the_source_for_less_that_came_right_after_a_no_still_limits` |
+| SRV-350 | The numbers for the operator MUST be served on a loopback address only, MUST be there while the server is not ready, and MUST NOT name a person, a number, a call or a program. | `the_metrics_say_what_waits_and_name_nobody` |
+| SRV-351 | A hold and a closed dispute MUST be shown with who did it and why, to the right `audit` alone. If a restore lost that, it MUST be shown as not known, and never as that of an earlier one. | `staff_see_who_set_a_hold_and_who_closed_a_dispute` |
+| SRV-352 | An error about a member MUST name it and what is expected, and MUST NOT repeat a value, or a name that does not look like one of the interface. | `an_error_names_the_member_and_never_repeats_what_was_sent` |
+| SRV-353 | From 30 days before a certificate or one of its chain ends, the server MUST say so at each start, at each reload and once a day. | `a_certificate_is_named_from_30_days_before_the_first_end_of_its_chain` |
+| SRV-356 | `/alive`, at the address of the numbers, MUST answer without waiting for the database. | `whether_the_server_is_alive_waits_for_nothing` |
+| SRV-355 | While every answer is no, `/ready` MUST have the status 503 with the reason, `/health` MUST have 200, and a stop MUST count. | `a_closed_server_is_healthy_and_not_ready_and_takes_a_stop` |
+| SRV-354 | `contract/openapi.json` MUST have each address with its right, each member and each code of the interface, and nothing else. | `every_address_of_the_contract_is_there_and_needs_the_right_that_it_names` |
 | SRV-338 | A call whose data was removed MUST get nobody and no answer by a release. | `nobody_joins_a_call_that_was_removed` |
 | SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |
 | SRV-166 | A basis MUST NOT be offered after the day of its review. | `a_basis_ends_with_its_review` |

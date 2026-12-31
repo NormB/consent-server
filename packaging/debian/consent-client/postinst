@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-FileCopyrightText: The consent-server contributors
+set -e
+
+if [ "$1" = configure ] && [ -e /usr/local/bin/consent-client ]; then
+  echo "consent-client: WARNING: /usr/local/bin/consent-client is from an installation by hand and is used in place of this package"
+  echo "consent-client: https://consent-server.com/docs/install/#from-by-hand says how to remove it"
+fi

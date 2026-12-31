@@ -99,7 +99,7 @@ fn wait_for_checkpoint(server: &Server) {
 }
 
 fn is_ready(server: &Server) -> bool {
-    server.get("recorder", "/health")["ready"] == true
+    server.is_ready()
 }
 
 fn refused(status: u16, code: &str) -> Outcome {

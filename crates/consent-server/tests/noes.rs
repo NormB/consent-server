@@ -635,7 +635,7 @@ fn an_act_that_the_database_cannot_read_comes_from_the_stop_log() {
         assert_eq!((&done["second_copy"], &done["unread_acts"]), (&json!(true), &Value::Null));
         assert!(by_erasure || !server.is_yes(&call, "record"));
         restore(&mut server, &older);
-        assert_eq!(server.get("recorder", "/health")["ready"], true);
+        assert!(server.is_ready());
         assert_eq!(server.why(&hers, "record"), ["withdrawn"], "{by_erasure}");
     }
 }
@@ -644,7 +644,7 @@ fn an_act_that_the_database_cannot_read_comes_from_the_stop_log() {
 fn an_act_that_no_copy_can_read_closes_the_server_and_stays() {
     for by_erasure in [false, true] {
         let mut server = server(if by_erasure { "lost-erase" } else { "lost-delete" });
-        let is_ready = |server: &Server| server.get("recorder", "/health")["ready"] == true;
+        let is_ready = |server: &Server| server.is_ready();
         let call = server.call_of(&json!([human(Some(JOHN))]));
         let reference = server.press(&call, 0, &yes()).expect("filed")["reference"].clone();
         let other = agreed(&server, &json!([human(None)]));
@@ -702,7 +702,7 @@ fn an_act_that_no_copy_can_read_closes_the_server_and_stays() {
 #[test]
 fn an_act_that_was_given_up_does_not_close_the_server_again() {
     let mut server = server("given-up");
-    let is_ready = |server: &Server| server.get("recorder", "/health")["ready"] == true;
+    let is_ready = |server: &Server| server.is_ready();
     server.put(JANE, &json!([]));
     stop_all(&server, JANE);
     let lost = number(&server, "SELECT max(number) FROM stop");
@@ -720,9 +720,9 @@ fn an_act_that_was_given_up_does_not_close_the_server_again() {
     let release = json!({"by": "x", "reason": "x", "database": "restored", "give_up": give_up});
     let released = server.post("staff", "/v1/release", &release).expect("released");
     assert!(released["gave_up"].as_array().is_some_and(|all| all.contains(&json!(lost))));
-    assert!(is_ready(&server), "{}", server.get("staff", "/health"));
+    assert!(is_ready(&server));
     server.restart(|_| ());
-    assert!(is_ready(&server), "{}", server.get("staff", "/health"));
+    assert!(is_ready(&server));
 }
 
 #[test]

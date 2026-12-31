@@ -81,6 +81,7 @@ call has no `taken_for`, only this call stops.
 
 ```text
 {
+  "by": null,
   "calls": [
     {
       "began": "<time>",
@@ -102,7 +103,9 @@ call has no `taken_for`, only this call stops.
   ],
   "dispute": "dis_<letters>",
   "opened": "<time>",
+  "outcome": null,
   "person": "cust-17",
+  "reason": null,
   "records": [
     "rec_<letters>"
   ]
@@ -113,6 +116,7 @@ call has no `taken_for`, only this call stops.
 - `decisions`: **who was told yes because of it.** `used_by` is the program. If one of them is a partner who got the
   recording, you have to tell them.
 - `records`: the answers that are in doubt.
+- `by`, `reason` and `outcome`: who closed it, why and how. They are `null` until then.
 
 All open disputes are in the list that somebody should [look at each day](@/docs/stop.md#hold):
 
@@ -144,6 +148,7 @@ They remember the call now, or you have heard the recording together:
 ```
 
 All is as it was before. `by` and `reason` are for you, so that you can show later who decided and why.
+They stay after an [erasure](@/docs/erase.md#what-is-left), so write no name of the customer into `reason`.
 
 ### It was somebody else
 

@@ -17,7 +17,7 @@ WORKDIR /var/lib/consent-server
 VOLUME /var/lib/consent-server
 VOLUME /var/lib/consent-stop-log
 EXPOSE 8445
-# Needs `--metrics 127.0.0.1:9090`. It says that the server answers, and not that it is
+# Needs `--metrics 127.0.0.1:9095`. It says that the server answers, and not that it is
 # ready: a closed one needs a person, and a new start does not open it.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10m --start-interval=2s CMD ["/usr/local/bin/consent-health"]
 ENTRYPOINT ["/usr/local/bin/consent-server"]

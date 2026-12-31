@@ -91,6 +91,12 @@ enum Task {
         #[arg(long, requires = "reference")]
         delete: bool,
     },
+    /// Say whether the server can answer yes to anybody, for a script or a monitor. It needs no
+    /// token.
+    Ready {
+        #[command(flatten)]
+        address: Address,
+    },
     /// Send any request of the interface, and print the answer.
     Request {
         #[command(flatten)]
@@ -107,13 +113,9 @@ enum Task {
 
 /// How to reach the server.
 #[derive(Debug, Args)]
-#[expect(clippy::struct_excessive_bools, reason = "each one is an option")]
-struct Server {
+struct Address {
     #[arg(long, help = "The server, for example https://localhost:8445")]
     url: String,
-    /// A file with the token, which only its owner can read.
-    #[arg(long, value_name = "FILE")]
-    token_file: PathBuf,
     /// Trust only the certificates in this PEM file, and not the authorities of the
     /// system. The file ca.pem of `consent-server cert create` is one.
     #[arg(long, value_name = "PEM")]
@@ -131,6 +133,16 @@ struct Server {
     /// any local program can take its port and say yes in its place.
     #[arg(long)]
     allow_http: bool,
+}
+
+/// A server, and who asks it.
+#[derive(Debug, Args)]
+struct Server {
+    #[command(flatten)]
+    address: Address,
+    /// A file with the token, which only its owner can read.
+    #[arg(long, value_name = "FILE")]
+    token_file: PathBuf,
     /// FOR TESTS ONLY: take a yes of a server that runs with an emulation of signed
     /// numbers (`consent-server serve --stir-test-trust`). It says nothing about anybody.
     /// Without this it is a no with the reason `test`.
@@ -217,12 +229,31 @@ fn main() -> ExitCode {
     ExitCode::from(status)
 }
 
+fn read(path: &Path) -> Result<String, Failure> {
+    fs::read_to_string(path).map_err(|error| Failure::Wrong(format!("{}: {error}", path.display())))
+}
+
+impl Address {
+    fn client(&self, token: &str, allow_test: bool) -> Result<Client, Failure> {
+        if self.allow_classical_tls {
+            eprintln!("warning: --allow-classical-tls: the connection may have no ML-KEM");
+        }
+        if self.allow_http && self.url.starts_with("http://") {
+            eprintln!("warning: --allow-http: nothing proves that this is the server");
+        }
+        let settings = Settings {
+            ca: self.ca.as_deref().map(read).transpose()?,
+            allow_classical_tls: self.allow_classical_tls,
+            require_post_quantum_certificate: self.require_post_quantum_certificate,
+            allow_http: self.allow_http,
+            allow_test,
+        };
+        Ok(Client::new(&self.url, token, &settings)?)
+    }
+}
+
 impl Server {
     fn client(&self) -> Result<Client, Failure> {
-        let read = |path: &Path| {
-            fs::read_to_string(path)
-                .map_err(|error| Failure::Wrong(format!("{}: {error}", path.display())))
-        };
         let token = read(&self.token_file)?;
         let mode = self.token_file.metadata().map_or(0, |found| found.permissions().mode());
         if mode & 0o077 != 0 {
@@ -230,23 +261,10 @@ impl Server {
             let text = format!("{path}: others can use this token: chmod 600 {path}");
             return Err(Failure::Wrong(text));
         }
-        if self.allow_classical_tls {
-            eprintln!("warning: --allow-classical-tls: the connection may have no ML-KEM");
-        }
-        if self.allow_http && self.url.starts_with("http://") {
-            eprintln!("warning: --allow-http: nothing proves that this is the server");
-        }
         if self.allow_test {
             eprintln!("warning: --allow-test: THIS IS A TEST. A yes can come from an emulation");
         }
-        let settings = Settings {
-            ca: self.ca.as_deref().map(read).transpose()?,
-            allow_classical_tls: self.allow_classical_tls,
-            require_post_quantum_certificate: self.require_post_quantum_certificate,
-            allow_http: self.allow_http,
-            allow_test: self.allow_test,
-        };
-        Ok(Client::new(&self.url, token.trim(), &settings)?)
+        self.address.client(token.trim(), self.allow_test)
     }
 }
 
@@ -287,6 +305,10 @@ fn run(task: Task) -> Result<(), Failure> {
                 None => json!({"session": session, "party": party}),
             };
             send(&server.client()?, "POST", "/v1/withdrawals", body)
+        }
+        // The library wants a token, and this request has no use for one.
+        Task::Ready { address } => {
+            send(&address.client("none", false)?, "GET", "/ready", Value::Null)
         }
         Task::Request { server, method, path, body } => {
             let body = serde_json::from_str(&body)

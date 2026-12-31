@@ -331,7 +331,7 @@ pub fn serve_certificates(directory: &Path, listener: &TcpListener) -> Result<()
         return Err(Error::new("an emulation is on this machine only"));
     }
     let tls = |name: &str| directory.join("tls").join(name);
-    let (config, _) = Tls::new(vec![(tls("cert.pem"), tls("key.pem"))]).load()?;
+    let config = Tls::new(vec![(tls("cert.pem"), tls("key.pem"))]).load()?.config;
     let read =
         |name: &str| files::read(&directory.join(name)).map(|text| (format!("/{name}"), text));
     let pages = ["provider.pem", "revoked.pem", "unknown.pem"].map(read);

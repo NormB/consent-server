@@ -146,6 +146,8 @@ beside the recording in your own system. What is too old goes by itself if you s
 - **Each no of the person** stays with the line on which it was said. An erasure must not turn a no into a yes.
 - **A no in the place of a yes for less.** If the person agreed to everything and later only to a summary, or for fewer days,
   the line has a no from that later time on.
+- **What your staff wrote** when they closed a [dispute](@/docs/disputes.md): `by`, `reason` and the outcome. It has no link to the
+  person any more. So never write the name of a person into `reason` or `note`.
 - **The entries of the [journal](@/docs/glossary.md#journal).** They name nobody.
 - **Codes for the calls,** made with a secret key, for one day after each call ends.
 - **Copies that you made.** An old backup, or an old copy of the stop log, still has the person. Delete those when you

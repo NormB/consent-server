@@ -15,7 +15,7 @@ cargo install --locked consent-client
 ```
 
 From 0.4.2 on, each [release on GitHub](https://github.com/NormB/consent-server/releases) also has the
-program for Linux on x86_64 and aarch64, which needs no compiler and no library of the system: an archive,
+program for Linux on `x86_64` and `aarch64`, which needs no compiler and no library of the system: an archive,
 and a package for Debian and Ubuntu.
 
 ```bash
@@ -39,9 +39,10 @@ consent-client --help > /dev/null
 | `run ... -- COMMAND` | Starts a command only after a yes. If the yes has an age limit, it is renewed, and the command is ended when the yes ends. It is told to end up to 5 seconds before. It also ends when `consent-client` itself is ended, in whatever way, and what it leaves behind ends with it. A process that begins a process group of its own is not reached |
 | `gate` | Lets rtpengine record only while there is a yes |
 | `withdraw` | Takes back what was agreed to, for a line or with a reference |
+| `ready` | Says whether the server can answer yes to anybody. Exit status 0 if so, 1 if every answer is no, 3 no answer |
 | `request` | Sends any request of the [interface](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#the-interface) |
 
-Each needs `--url` and `--token-file`, and `--ca` for a server with a certificate of its own.
+Each needs `--url` and, but for `ready`, `--token-file`, and `--ca` for a server with a certificate of its own.
 The connection has TLS 1.3 with ML-KEM (FIPS 203). `--require-post-quantum-certificate` takes
 only certificates with ML-DSA (FIPS 204). `--allow-classical-tls` and `--allow-http` allow
 less, and warn. A yes of a server that

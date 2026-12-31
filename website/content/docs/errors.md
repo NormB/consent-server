@@ -275,11 +275,15 @@ There is no computer with this name. Look for a typing error in `--url`.
 ### An old curl, or another program without ML-KEM {#old-tls}
 
 The server takes only connections whose key exchange has ML-KEM, which older programs do not have.
-`curl` has it with OpenSSL 3.5 or later: `curl --version` shows both. An older one ends with
-`alert handshake failure` or `alert protocol version`. Use `consent-client request` instead.
+`curl` has it with OpenSSL 3.5 or later: `curl -V` shows which one it has. An older one ends with
+`alert handshake failure` or `alert protocol version`. What to do, the best first:
 
-The option `--allow-classical-tls` of the server lets older programs in. But somebody who stores such a
-connection today may be able to read it one day.
+1. Use `consent-client request`. It takes the same method, address and JSON, and needs no OpenSSL.
+2. Take a newer system for this program. Debian 13 has OpenSSL 3.5.
+3. Give the server the option `--allow-classical-tls`. It lets older programs in, but somebody who stores such a connection
+   today may be able to read it one day.
+
+The option `-k` of curl does not help: it only stops curl from checking who the server is.
 
 ### `401 no-token` {#no-token}
 
@@ -335,11 +339,12 @@ server has no call with this name: perhaps the file `call` is empty, or it is fr
 ```
 
 ```text
-consent-client: 400 bad-request: a member has a name that is not known here at line 1 column <number>
+consent-client: 400 bad-request: a member has a name that is not known here: `partys`, expected one of `call_ids`, `recorder`, `parties` at line 1 column 9
 ```
 
-The JSON has a wrong or a missing word. The message says where: count the letters to that column. A word that
-the server does not know is never passed over, because it could have been a no.
+The JSON has a wrong or a missing word. The message names it, and the words that can stand there. If a value has a wrong
+form, the message begins with the name of its member. It never repeats a value, because that can be about a person. A word
+that the server does not know is never passed over, because it could have been a no.
 
 If the message is `the body: ...` and the exit status is 2, the text is no JSON at all, and nothing was sent. With
 the scripts of get started, the answer is most often a word that JSON does not know:

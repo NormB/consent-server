@@ -4,10 +4,12 @@
 //! messages the test reads.
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
+pub mod contract;
+
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{Read as _, Seek as _, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -99,7 +101,7 @@ pub struct Files {
 }
 
 /// Who has which rights.
-const ROLES: [(&str, &[Right]); 7] = [
+pub const ROLES: [(&str, &[Right]); 7] = [
     ("switchboard", &[Right::Evidence, Right::Stop]),
     ("messages", &[Right::Reply]),
     ("recorder", &[Right::Ask, Right::Record]),
@@ -237,6 +239,8 @@ type Running = (watch::Sender<()>, JoinHandle<Result<(), consent_server::Error>>
 pub struct Server {
     pub files: Files,
     pub url: String,
+    /// Where its numbers are.
+    metrics: SocketAddr,
     pub phones: Phones,
     time: Arc<Time>,
     /// How often it makes a checkpoint, from its next start on.
@@ -349,6 +353,7 @@ impl Server {
         let mut server = Self {
             files,
             url: String::new(),
+            metrics: (Ipv4Addr::LOCALHOST, 0).into(),
             phones: Phones::default(),
             time: Arc::new(time),
             checkpoints: Duration::from_secs(600),
@@ -390,7 +395,9 @@ impl Server {
         };
         self.url = format!("{scheme}://localhost:{port}");
         let (stop, stopped) = watch::channel(());
-        let options = options.checkpoints_every(self.checkpoints).until(stopped);
+        let metrics = TcpListener::bind("127.0.0.1:0").expect("a port");
+        self.metrics = metrics.local_addr().expect("a port");
+        let options = options.checkpoints_every(self.checkpoints).until(stopped).metrics(metrics);
         let thread = std::thread::spawn(move || serve(service, listener, options));
         self.running = Some((stop, thread));
         self.clients = self
@@ -502,6 +509,20 @@ impl Server {
         let sent = self.count_messages();
         let answer = self.client(role).request(method, path, body);
         self.tell_of_messages(sent);
+        let compared = match &answer {
+            Ok(good) => contract::compare((method, path, body), (200, good)),
+            Err(Error::Refused { status, code, detail, filed, .. }) if code != "no-was-lost" => {
+                let mut problem = filed.clone().unwrap_or_else(|| json!({}));
+                (problem["title"], problem["status"]) = (Value::Null, (*status).into());
+                (problem["code"], problem["detail"]) =
+                    (code.as_str().into(), detail.as_str().into());
+                contract::compare((method, path, body), (*status, &problem))
+            }
+            Err(_) => Ok(()),
+        };
+        if let Err(why) = compared {
+            panic!("contract/openapi.json: {why}");
+        }
         answer.map_err(|error| match error {
             Error::Refused { code, detail, .. } if code == "no-was-lost" => panic!("{detail}"),
             Error::Refused { status, code, .. } => (status, code),
@@ -555,6 +576,48 @@ impl Server {
             }
         }
         heard
+    }
+
+    /// Why no answer can be yes, if that is so.
+    pub fn not_ready(&self) -> Option<String> {
+        self.time.next(self.sent.fetch_add(1, SeqCst));
+        match self.client("recorder").request("GET", "/ready", &Value::Null) {
+            Ok(answer) => {
+                assert_eq!(answer["ready"], true);
+                None
+            }
+            Err(Error::Refused { status, code, detail, filed, .. }) => {
+                assert!(detail.starts_with("every answer is no"), "{detail}");
+                let filed = filed.expect("the state");
+                assert_eq!(
+                    (status, code.as_str(), &filed["ready"]),
+                    (503, "not-ready", &json!(false))
+                );
+                Some(filed["reason"].as_str().expect("a reason").to_owned())
+            }
+            Err(other) => panic!("{other}"),
+        }
+    }
+
+    /// Whether an answer can be yes.
+    pub fn is_ready(&self) -> bool {
+        self.not_ready().is_none()
+    }
+
+    /// The numbers for the operator.
+    pub fn metrics(&self) -> String {
+        self.ask_metrics("/metrics")
+    }
+
+    /// An answer at the address of the numbers.
+    pub fn ask_metrics(&self, path: &str) -> String {
+        let mut stream = TcpStream::connect(self.metrics).expect("a connection");
+        let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).expect("sent");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).expect("an answer");
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        answer.split_once("\r\n\r\n").expect("a head").1.to_owned()
     }
 
     pub fn get(&self, role: &str, path: &str) -> Value {

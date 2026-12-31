@@ -6,6 +6,14 @@ set -e
 if [ "$1" = configure ]; then
   systemd-sysusers consent-server.conf
   systemd-tmpfiles --create consent-server.conf
+  # What was installed by hand goes before this package, and nobody would notice.
+  unit=/etc/systemd/system/consent-server.service program=/usr/local/bin/consent-server
+  for old in "$unit" "$program"; do
+    if [ -e "$old" ]; then
+      echo "consent-server: WARNING: $old is from an installation by hand and is used in place of this package"
+      echo "consent-server: https://consent-server.com/docs/install/#from-by-hand says how to remove it"
+    fi
+  done
   if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     # Not restarted here: a new version can change the format of the database, and the

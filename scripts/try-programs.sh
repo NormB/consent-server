@@ -164,7 +164,7 @@ image() {
   docker run --detach --name "$name-server" "${mine[@]}" --publish 127.0.0.1:18445:8445 "$image" \
     serve --data data --stop-log "$stop_log" --rules rules.toml --tokens tokens.toml \
     --tls-cert tls/cert.pem --tls-key tls/key.pem --allow-stop-log-on-same-volume \
-    --listen 0.0.0.0:8445 --metrics 127.0.0.1:9090 >/dev/null
+    --listen 0.0.0.0:8445 --metrics 127.0.0.1:9095 >/dev/null
   cleanup+=("docker rm --force $name-server")
   wait_for 30 healthy "$name-server"
   play "$tmp/consent-client/consent-client" https://localhost:18445
@@ -212,18 +212,26 @@ debian() {
     sudo journalctl -u consent-server --no-pager | tail -n 40
     fail "the unit does not start"
   fi
-  wait_for 20 curl --fail --silent http://127.0.0.1:9090/metrics
+  wait_for 20 curl --fail --silent http://127.0.0.1:9095/metrics
   systemd-analyze security --no-pager --threshold=20 consent-server | tail -n 1
   play consent-client https://localhost:8445
   sudo systemctl reload consent-server
-  # The same package again, as an update: the server that runs is left alone.
+  # The same package again, as an update: the server that runs is left alone. What was
+  # installed by hand goes before the package, so it is named.
   local before
+  sudo touch /usr/local/bin/consent-server /usr/local/bin/consent-client /etc/systemd/system/consent-server.service
   before="$(systemctl show --property MainPID --value consent-server)"
   sudo dpkg --install "$built"/release/consent-server_*_"$arch.deb" | tee "$tmp/update"
+  sudo dpkg --install "$built"/release/consent-client_*_"$arch.deb" | tee --append "$tmp/update"
+  for old in /usr/local/bin/consent-server /usr/local/bin/consent-client /etc/systemd/system/consent-server.service; do
+    grep -q "WARNING: $old is" "$tmp/update" || fail "an update does not name $old, which goes before it"
+  done
+  sudo rm /usr/local/bin/consent-server /usr/local/bin/consent-client /etc/systemd/system/consent-server.service
+  sudo systemctl daemon-reload
   grep -q 'systemctl restart consent-server' "$tmp/update" || fail "an update does not say that a restart is needed"
   [ "$(systemctl show --property MainPID --value consent-server)" = "$before" ] || fail "an update restarts the server"
   sudo systemctl restart consent-server
-  wait_for 20 curl --fail --silent http://127.0.0.1:9090/metrics
+  wait_for 20 curl --fail --silent http://127.0.0.1:9095/metrics
   play consent-client https://localhost:8445
   sudo journalctl -u consent-server --no-pager -o cat | tail -n 30
 

@@ -76,7 +76,10 @@ impl From<Tree> for Value {
 /// said after the stop is filed.
 #[derive(Debug)]
 pub(crate) struct Members {
-    members: Vec<(String, Tree)>,
+    /// Those that nobody has asked for yet.
+    rest: Vec<(String, Tree)>,
+    /// The names that were asked for.
+    asked: Vec<&'static str>,
     /// The first thing that is wrong.
     pub(crate) wrong: Option<Refusal>,
 }
@@ -90,25 +93,26 @@ impl Members {
     /// Whether a member is there and says anything.
     pub(crate) fn has(&self, name: &str) -> bool {
         let is_null = |value: &Tree| matches!(value, Tree::Value(Value::Null));
-        self.members.iter().any(|(one, value)| one == name && !is_null(value))
+        self.rest.iter().any(|(one, value)| one == name && !is_null(value))
     }
 
     /// The same as [`one`](Self::one), but what is said in more than one way, or in a way that
     /// cannot be read, is this value.
-    pub(crate) fn widest<T: DeserializeOwned>(&mut self, name: &str, wide: T) -> Option<T> {
+    pub(crate) fn widest<T: DeserializeOwned>(&mut self, name: &'static str, wide: T) -> Option<T> {
         let is_said = self.has(name);
         self.one(name).or_else(|| is_said.then_some(wide))
     }
 
     /// Takes out each member with this name.
-    pub(crate) fn take(&mut self, name: &str) -> Vec<Tree> {
-        let taken = self.members.extract_if(.., |(one, _)| one == name);
+    pub(crate) fn take(&mut self, name: &'static str) -> Vec<Tree> {
+        self.asked.push(name);
+        let taken = self.rest.extract_if(.., |(one, _)| one == name);
         taken.map(|(_, value)| value).collect()
     }
 
     /// What a member says, if it is there once, or more than once with the same value, and can be
     /// read. For whom or for what a stop is can then only become more.
-    pub(crate) fn one<T: DeserializeOwned>(&mut self, name: &str) -> Option<T> {
+    pub(crate) fn one<T: DeserializeOwned>(&mut self, name: &'static str) -> Option<T> {
         let mut values = self.take(name).into_iter().map(Value::from);
         let first = values.next()?;
         let others: Vec<_> = values.collect();
@@ -125,24 +129,26 @@ impl Members {
     }
 
     /// Whether a member is true, or can be meant so: a child.
-    pub(crate) fn is_or_may_be(&mut self, name: &str) -> bool {
+    pub(crate) fn is_or_may_be(&mut self, name: &'static str) -> bool {
         self.widest(name, true).unwrap_or_default()
     }
 
     /// Every member was asked for. What is left is not known here.
     pub(crate) fn end(self) -> Option<Refusal> {
-        let unknown = || {
-            let text = "a member has a name that is not known here";
-            Refusal::new(400, "bad-request", text)
-        };
-        self.wrong.or_else(|| (!self.members.is_empty()).then(unknown))
+        self.wrong.or_else(|| {
+            let (name, _) = self.rest.first()?;
+            let known: Vec<_> = self.asked.iter().map(|name| format!("`{name}`")).collect();
+            let text =
+                format!("{}, expected one of {}", json_error::unknown(name), known.join(", "));
+            Some(Refusal::new(400, "bad-request", text))
+        })
     }
 }
 
 impl<'de> Deserialize<'de> for Members {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         match Tree::deserialize(from)? {
-            Tree::Object(members) => Ok(Self { members, wrong: None }),
+            Tree::Object(members) => Ok(Self { rest: members, asked: Vec::new(), wrong: None }),
             _ => Err(D::Error::custom("this is no object")),
         }
     }

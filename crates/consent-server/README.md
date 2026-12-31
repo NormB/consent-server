@@ -46,7 +46,9 @@ distribution. `consent-client` has releases of its own, for a machine that only 
 **The Debian package** is for Debian and Ubuntu. It makes the user `consent`, the directories
 `/etc/consent-server` and `/var/lib/consent-server`, and a unit for systemd. It starts nothing:
 [run it as a service](https://consent-server.com/docs/service/) has what comes next. An update does not
-restart a server that runs. Make a backup first, then restart it yourself:
+restart a server that runs. Make a backup first, then restart it yourself. A program in `/usr/local/bin` and
+a unit in `/etc/systemd/system`, from an installation by hand, go before those of the package:
+[remove them](https://consent-server.com/docs/install/#from-by-hand), and look at the version afterwards:
 
 ```bash
 arch=$(dpkg --print-architecture)
@@ -73,8 +75,8 @@ authorities, but no shell. It runs as the user 65532, or as the one that you nam
 
 - The stop log is in a volume of its own, `/var/lib/consent-stop-log`. Take a directory on another disk
   for it. Without a volume, it is gone with the container, and then every answer is no.
-- The health check asks for the metrics, so the container is unhealthy without
-  `--metrics 127.0.0.1:9090`. It says that the server answers, and not that it is ready: a closed
+- The health check asks `/alive` at the address of the metrics, so the container is unhealthy without
+  `--metrics 127.0.0.1:9095`. It says that the server answers, and not that it is ready: a closed
   server needs a person, and a new start does not open it. Kubernetes ignores the health check of an
   image: give it `/usr/local/bin/consent-health` as an `exec` probe.
 - The private key of the certificate has to belong to the user of the container, with the mode 0600.
@@ -436,7 +438,7 @@ and so does a copy of the database that is older than a week. One that runs has 
 said while the clock was wrong counts at once. For what was recorded before, it counts from the moment at which staff
 confirm the clock, so confirm it soon.
 
-**The server trusts its clock.** Keep it right, for example with NTP, and watch `/health` for `not-ready`.
+**The server trusts its clock.** Keep it right, for example with NTP, and watch `/ready`: the status 503 means `not-ready`.
 While the clock is earlier than the last entry, every answer is no. If it was wrong, confirm it at once with
 `POST /v1/release`, and do not wait until it has reached that entry. If it had been ahead, some times are
 later than the one that you confirm. The release then does this:
@@ -487,9 +489,12 @@ in `GET /v1/holds`, for the right `audit`. Read any value but `null` and `false`
 or asks for the deletion, all use ends at once, and the data and the recording go only when the dispute
 is closed. The answer then has `held` with `true`, also if its own reason is `withdrawn`.
 
+**Write no name of a person into `reason` and `note`.** What staff wrote when they closed a dispute stays after an
+erasure of the person, and `GET /v1/disputes/ID` shows it. Only its link to the person goes.
+
 **No dispute and no hold ends by itself.** So let somebody of the staff look at `GET /v1/holds` each day. It
 has the number of both in `count`, and in `holds` the oldest first: `kind` (`dispute` or `hold`), `since`,
-`session`, and the name of the `dispute` or the `reason` of the hold. A dispute about all calls of a person has no
+`session`, and the name of the `dispute` or the `reason` of the hold, with who set it: `by` and `note`. A dispute about all calls of a person has no
 `session`. Each start of the server names the numbers too. If nobody knows since when a call is on hold, as
 after an update of a restored 0.3, `since` is the begin of the call.
 
@@ -553,17 +558,34 @@ nobody can state a level. An error is a problem document with a fixed `code`.
 | `GET /v1/holds` | `audit` | [What the staff has to end](#a-deletion-and-what-is-left-of-a-yes): the number of open disputes and holds, and the oldest 1000 |
 | `POST /v1/receipts` | `audit` | What is left of a yes after a deletion: `call_date`, and `reference` or `number` |
 | `POST /v1/disputes` | `stop` | "That was not me": `session`, `party`, and if wanted the call it is `about`. While it is open, each answer about this line or person is no, also if one party is enough and this one did not answer. The same one again has `already` and the same `dispute` |
-| `GET /v1/disputes/ID` | `audit` | The calls in which the name was claimed, the records, and who relied on them |
+| `GET /v1/disputes/ID` | `audit` | The calls in which the name was claimed, the records, who relied on them, and who closed it: `by`, `reason`, `outcome` |
 | `POST /v1/disputes/ID/close` | `resolve` | `by`, `reason`, `outcome` (`same-person` or `other-person`), `calls`. With `other-person`, `calls` are those in which it was somebody else, or the one that the dispute is about. A call in which nobody was taken for this person gives 404, and the dispute stays open. If a call has the name on more than one line, the answer is 409 `which-lines` with their places: say in `lines` which it was, each as `session` and `party`. What was said on a line stays with it, and what was said there for all calls stays with each line that is named. A yes for all calls from a call that is deleted never counts again |
 | `PUT /v1/people/ID`, `DELETE` | `contacts` | All `contacts` of a person, and `staff`; a number that was taken out and is put in again, or whose person was erased and is on file again, has no STOP of before; a STOP is about the contact for which it came, so before you put a number on file for somebody else, look in your own records whether STOP came from it; erases a person |
 | `POST /v1/release` | `resolve` | Opens a server that is closed, or confirms its clock [after 7 days without an entry](#how-long-it-is-kept): `by`, `reason`. If no copy of a stop can be read, the answer is 409 `unread-acts` with the numbers. Name them in `give_up` if there is no better copy. Without a good stop log it is 409 `which-database`: say in [`database`](#without-a-good-stop-log) which one this is |
 | `GET /v1/journal?from=N` | `audit` | The entries, which name nobody |
 | `GET /v1/records/HANDLE/decisions` | `audit` | Every program that was told yes because of a record |
-| `GET /v1/keys`, `GET /health` | none | The public key of the records; whether the server is ready |
+| `GET /v1/keys` | none | The public key of the records |
+| `GET /ready` | none | Whether an answer can be yes: 200, or 503 with the `reason` while every answer is no. For a monitor |
+| `GET /health` | none | 200 as long as the server takes requests, with the same in `ready`. For a load balancer: a closed server still takes each no and each stop |
 
 A reference can be guessed only slowly: after 10 wrong ones in a minute from one `client`, and 30
 from one token, the answer is 429. **A web page has to send `client`,** something that differs for
 each visitor, such as a hash of the address. Without it one visitor can use up the tries of all.
+
+For tools, [`contract/openapi.json`](https://github.com/NormB/consent-server/blob/main/contract/openapi.json) describes
+each request and answer. [`examples/ask.py`](https://github.com/NormB/consent-server/blob/main/examples/ask.py) is a
+recorder in Python to copy from. A curl or a Python needs OpenSSL 3.5 or later for ML-KEM.
+
+### Monitoring
+
+`consent-client ready` ends with 0 while the server can say yes, and with 1 while every answer is no. It asks `GET /ready`,
+which has the status 200 or 503. A load balancer asks `GET /health` instead: it has 200 also while every answer is no,
+because a no and a stop count then too. `serve --metrics
+127.0.0.1:9095` gives numbers in the text format of Prometheus at `/metrics`, on a loopback address only: whether it is
+ready, answers and refusals, open disputes and holds, stops that are not in the stop log, and when the certificates end.
+No person, no call and no token is in them, but each program on the machine can read them. `/alive` there says only that
+the process answers, and never waits for the database. From 30 days before a certificate ends, the log has a line with
+`CERTIFICATE ENDS:` each day. [The page about it](https://consent-server.com/docs/monitoring/) has alarms to begin with.
 
 ## A code through a known contact
 
