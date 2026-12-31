@@ -33,11 +33,13 @@ The commands use the directories of [run it as a service](@/docs/service.md). If
 
 ## 1. Get the new program, and do not use it yet
 
-[Build it with cargo](@/docs/getting-started.md#1-install-the-programs), and give it a name of its own for now:
+Take [the program from its archive](@/docs/install.md#program), and give it a name of its own for now. Do not take the package for this
+step, because the old program would still be the one that starts. After the update you can
+[change to the package](@/docs/install.md#from-by-hand):
 
 <!-- docs-test: skip it changes the machine -->
 ```sh
-sudo install -m 755 ~/.cargo/bin/consent-server /usr/local/bin/consent-server-new
+sudo install -m 755 consent-server-0.4.2-*/consent-server /usr/local/bin/consent-server-new
 consent-server-new --version
 ```
 
@@ -131,7 +133,8 @@ before. No command lists the calls that this concerns. So do this while 0.4.0 st
    without `days`, and has another yes for more.
 3. **Recordings that must stay:** put a [hold](@/docs/stop.md#hold) on each of these calls. A recorder can remove what is no longer
    agreed to, and a hold stops that. It is no yes, and one of your staff has to end it.
-4. Change the program and start, as in [step 5](#5-change-the-program-and-start). The line about the new format does not come.
+4. Change the program and start, as in [step 5](#5-change-the-program-and-start). The line about the new format does not come. If you take
+   the package, [remove the old program and its unit](@/docs/install.md#from-by-hand), or the old version goes on.
 5. **If you need more than they said last, ask these people again.** A new yes counts from then on.
 
 `consent-client` did not change. The [exact rules](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#for-how-much)

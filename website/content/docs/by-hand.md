@@ -10,7 +10,7 @@ group = "start"
 [Get started](@/docs/getting-started.md) uses a script, so that the first answer comes soon. This page does the
 same by hand and says what each step is for. Read it before you set up a real server.
 
-You need the two programs from [step 1](@/docs/getting-started.md#1-install-the-programs), and `jq`. If the trial
+You need the two programs from [step 1](@/docs/getting-started.md#1-install-the-programs), in this terminal too, and `jq`. If the trial
 still runs, stop it with Ctrl-C. Then go to the directory above its folder, the one with `try.sh`, and remove the
 folder: `rm -r consent-try`.
 

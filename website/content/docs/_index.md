@@ -23,7 +23,8 @@ There are whole guides for [Asterisk](@/docs/asterisk.md), and for [Kamailio](@/
 [a person asks to be erased](@/docs/erase.md). **When it is not sure who is on the line:**
 [a person confirms by their own telephone](@/docs/confirm.md).
 
-**For a server that stays:** [run it as a service](@/docs/service.md), [certificates and keys](@/docs/tls.md),
+**For a server that stays:** [install](@/docs/install.md), [run it as a service](@/docs/service.md) or
+[in a container](@/docs/container.md), [certificates and keys](@/docs/tls.md),
 [tokens and rights](@/docs/tokens.md), [rules](@/docs/rules.md), and [backup and restore](@/docs/restore.md).
 
 Do you have a server of version 0.3? Then read [update to 0.4](@/docs/update.md).

@@ -15,7 +15,7 @@ second disk** for the stop log. A small one is enough. If you have not seen the 
 
 | What | Where on this page |
 |---|---|
-| The programs | `/usr/local/bin` |
+| The programs | `/usr/bin` with the package, `/usr/local/bin` without |
 | Rules, tokens, certificate | `/etc/consent-server` |
 | The database and its keys | `/var/lib/consent-server/data` |
 | The [stop log](@/docs/glossary.md#stop-log): each no, a second time | `/srv/consent-stop-log/log`, on the other disk |
@@ -25,25 +25,24 @@ You can choose other places. Then change them in every command and in the unit.
 
 ## 1. Install the programs
 
-There are no ready programs yet, so [build them with cargo](@/docs/getting-started.md#1-install-the-programs). That can be on
-another machine with the same system, so that the server needs no compiler. Then copy them to where every user finds
-them:
-
-<!-- docs-test: skip it changes the machine -->
-```sh
-sudo install -m 755 ~/.cargo/bin/consent-server \
-  ~/.cargo/bin/consent-client /usr/local/bin/
-consent-server --version
-```
+[Install](@/docs/install.md) has the ways. On Debian and Ubuntu take the package: it makes the user, two of the directories and
+the unit too. If you build with cargo, copy the programs to where every user finds them:
+`sudo install ~/.cargo/bin/consent-server ~/.cargo/bin/consent-client /usr/local/bin/`.
 
 ## 2. Make a user and the directories
 
-Mount the second disk at `/srv/consent-stop-log` first, and see that it is in `/etc/fstab`. Then:
+**With the package,** the user is there already. Without it, make it now:
 
 <!-- docs-test: skip it changes the machine -->
 ```sh
 sudo useradd --system --home-dir /var/lib/consent-server \
   --shell /usr/sbin/nologin consent
+```
+
+Mount the second disk at `/srv/consent-stop-log`, and see that it is in `/etc/fstab`. Then, with or without the package:
+
+<!-- docs-test: skip it changes the machine -->
+```sh
 sudo install -d -m 700 -o consent -g consent \
   /etc/consent-server /var/lib/consent-server /srv/consent-stop-log
 sudo -u consent consent-server init \
@@ -90,45 +89,36 @@ sudo -u consent consent-server check-rules /etc/consent-server/rules.toml
 
 ## 4. The unit
 
-A unit tells systemd how to run a program. Write this one to `/etc/systemd/system/consent-server.service`:
+A unit tells systemd how to run a program. **The package has installed it.** Without the package, take it from the archive of the server:
+
+<!-- docs-test: skip it changes the machine -->
+```sh
+sudo install -m 644 consent-server-0.4.2-*/systemd/consent-server.service /etc/systemd/system/
+```
+
+If you built with cargo, [download it](https://github.com/NormB/consent-server/blob/main/packaging/systemd/consent-server.service).
+This is the line that starts the server:
 
 ```ini
-[Unit]
-Description=consent-server
-Wants=network-online.target
-After=network-online.target
-RequiresMountsFor=/var/lib/consent-server /srv/consent-stop-log
-
-[Service]
-User=consent
-Group=consent
-ExecStart=/usr/local/bin/consent-server serve \
+ExecStart=/usr/bin/consent-server serve \
   --data /var/lib/consent-server/data \
   --stop-log /srv/consent-stop-log/log \
   --rules /etc/consent-server/rules.toml \
   --tokens /etc/consent-server/tokens.toml \
   --tls-cert /etc/consent-server/tls/cert.pem \
   --tls-key /etc/consent-server/tls/key.pem \
-  --listen 127.0.0.1:8445
-ExecReload=/bin/kill -HUP $MAINPID
-Restart=on-failure
-RestartSec=5
-UMask=0077
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-ReadWritePaths=/var/lib/consent-server /srv/consent-stop-log
-
-[Install]
-WantedBy=multi-user.target
+  --listen 127.0.0.1:8445 --metrics 127.0.0.1:9095
 ```
+
+To change it, do not edit the file, because the next version brings a new one. `sudo systemctl edit consent-server` makes a file of your own.
+Write `[Service]`, then a line with only `ExecStart=`, which takes the old one away, and then your own:
 
 - **`--listen`** is where it listens. `127.0.0.1` is this machine alone. If your recorder is on another machine, write the
   address of this machine in your private network, such as `192.0.2.5:8445`. Do not open it to the internet.
 - **`RequiresMountsFor`** waits for both disks.
 - **`--allow-stop-log-on-same-volume` is not here.** The trial needed it because it has one disk.
-- **`ProtectSystem` and the lines around it** let the program write only into its two directories.
+- **The unit lets the program write only into its two directories,** and gives it no privilege of the machine. A program of
+  [`--message-command`](@/docs/confirm.md) runs under the same rules.
 
 Start it, now and with each start of the machine:
 
@@ -208,8 +198,8 @@ Your telephone system has a clock of its own. It sends its times in `at` and `si
 | What you changed | What to do |
 |---|---|
 | Rules, tokens or certificate | `sudo systemctl reload consent-server`. It goes on running |
-| The unit, for example another address | `sudo systemctl daemon-reload`, then `sudo systemctl restart consent-server` |
-| The programs | [Make a backup](@/docs/restore.md#make-a-backup) first. Then install them and restart |
+| The unit, for example another address | `sudo systemctl edit consent-server`, then `sudo systemctl restart consent-server` |
+| The programs | [Update](@/docs/install.md#update): a backup, the new package, and a restart |
 
 After a reload look at the log. **`systemctl reload` says nothing if the server refuses the new file.** It goes on with the old
 one.
@@ -221,7 +211,8 @@ While the server restarts, a recorder goes on with the yes that it has, for a mi
 - `log/lock: No such file or directory`: the disk of the stop log is not mounted.
 - [`the stop log is on the volume of the database`](@/docs/errors.md#same-volume): the same, if the directory `log` is there on
   the first disk by mistake.
-- `sudo: consent-server: command not found`: on some systems `sudo` does not look into `/usr/local/bin`. Write
+- `Failed at step NAMESPACE`: `/srv/consent-stop-log` is not there.
+- `sudo: consent-server: command not found`: without the package, on some systems `sudo` does not look into `/usr/local/bin`. Write
   `/usr/local/bin/consent-server`.
 - `Permission denied`: a file belongs to `root`. Make files with `sudo -u consent`, as above, or
   `sudo chown -R consent:consent /etc/consent-server`.
