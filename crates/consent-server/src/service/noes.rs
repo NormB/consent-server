@@ -3,17 +3,10 @@
 //! Whom a no reaches: a line, and the person whose name it has. Whoever does not file a no again
 //! asks here, so that none is lost on the way.
 
-use rusqlite::OptionalExtension as _;
-
 use super::party;
 use crate::error::Refusal;
 use crate::model::{About, Act, Body, DetailWord, Hearings, Proof};
-use crate::store::{Filed, NAME_REMOVED, Session, Store, is_yes};
-
-fn is_staff(store: &Store, person: &str) -> Result<bool, Refusal> {
-    let sql = "SELECT staff FROM person WHERE id = ?1";
-    Ok(store.db().query_row(sql, [person], |row| row.get(0)).optional()?.unwrap_or(false))
-}
+use crate::store::{CUT_DOWN, Filed, NAME_REMOVED, Session, Store, is_staff, is_yes};
 
 /// The person whom a line was taken for, if a stop from this line reaches them. A
 /// member of staff is reached only with a login. A closed server stores none, and gives no yes.
@@ -25,7 +18,7 @@ pub(super) fn reached<'a>(
     let line = party(session, place)?;
     let Some(person) = line.person.as_deref() else { return Ok(None) };
     let is_reached = store.closed.is_some()
-        || !is_staff(store, person)?
+        || !is_staff(store.db(), person)?
         || line.link.contains(&Proof::StaffLogin);
     Ok(is_reached.then_some(person))
 }
@@ -150,7 +143,9 @@ impl Said {
             return Self::default();
         }
         let read = || {
-            let records = store.records(session, None)?;
+            let mut records = store.records(session, None)?;
+            // One in the place of a lost yes is in no stop log, so the same no is none again.
+            records.retain(|one| one.body.by != CUT_DOWN);
             let yeses = records.iter().filter(|one| is_yes(one.body.answer)).map(|one| one.seq);
             let own = yeses.max().unwrap_or_default();
             let own = own.max(person.map_or(Ok(0), |person| store.last_yes_of(person))?);

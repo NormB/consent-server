@@ -657,7 +657,7 @@ impl Service {
         // Whoever was on the line said no all the same. An older no can be filed in this
         // name only. What this person said in other calls does not concern the line any more.
         let mut acts = Vec::new();
-        let mut taken = None;
+        let (mut taken, mut less) = (None, Vec::new());
         if let Some(whom) = whom.as_deref().filter(|_| is_other) {
             let there = calls.iter().map(|call| store.session(call));
             let there = there.collect::<Result<Vec<_>, _>>()?;
@@ -668,6 +668,7 @@ impl Service {
             for call in &there {
                 for (_, place) in found.lines.iter().filter(|(one, _)| *one == call.id) {
                     acts.extend(noes_of_line(&store.view(), call, *place, whom, Some(&found))?);
+                    less.extend(store.less_of_line(call, *place, whom)?);
                 }
             }
             taken = Some(found.lines);
@@ -680,6 +681,8 @@ impl Service {
             person: whom.filter(|_| is_other).map(|whom| person_code(&store.keys, &whom)),
             lines: taken,
         });
+        // Then the line has no name, so whoever gets it has said this too.
+        acts.append(&mut less);
         let ((), copied) = store.stop(now, &acts, |change| {
             let act = json!({"by": close.by, "reason": close.reason});
             change.staff_act(&act, session.as_deref(), person.as_deref())

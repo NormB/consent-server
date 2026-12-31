@@ -526,6 +526,16 @@ impl Heard {
                 is_before(*no, apart)
             })
     }
+
+    /// Whether this no was surely said later than a yes, in the same way. A time by the clock of this
+    /// server can be one of a call to which ten seconds were added.
+    pub(crate) fn is_after(&self, at: u64, call: &str) -> bool {
+        let is_later = |no: u64, apart: u64| !self.unsure && no > at.saturating_add(apart);
+        self.apart.is_some_and(|no| is_later(no, 2 * Self::APART_MS))
+            || self.here.as_ref().is_some_and(|(no, other)| {
+                is_later(*no, if other == call { 0 } else { 2 * Self::APART_MS })
+            })
+    }
 }
 
 /// All times at which somebody said a no, for each clock by which they were heard: a new one

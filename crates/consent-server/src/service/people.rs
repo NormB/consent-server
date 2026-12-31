@@ -14,7 +14,7 @@ use crate::crypto::{random, random_name, seal, unseal};
 use crate::error::Refusal;
 use crate::messages::Message;
 use crate::model::{About, Act, ChannelWord, ContactKind, Proof, from_word, word};
-use crate::store::{Store, lines_of, noes_of_line, person_code};
+use crate::store::{Store, lines_of, lines_to_keep, noes_of_line, person_code};
 
 const MAX_CONTACTS: usize = 16;
 
@@ -271,7 +271,7 @@ impl Service {
         // Otherwise "stop, and then delete me" would end in a yes.
         let mut acts = Vec::new();
         let lines = lines_of(store.db(), id)?;
-        for (call, place) in &lines {
+        for (call, place) in &lines_to_keep(store.db(), id)? {
             acts.extend(noes_of_line(&store.view(), &store.session(call)?, *place, id, None)?);
         }
         acts.extend(objections_of_lines(&store, id, lines, self.clock.now())?);
@@ -327,27 +327,36 @@ mod tests {
         serde_json::from_value(value).expect("a request")
     }
 
-    /// A server with its files, and rules for two purposes.
+    fn places(place: &std::path::Path) -> Places {
+        Places {
+            data: place.join("data"),
+            stop_log: place.join("stops"),
+            rules: place.join("rules.toml"),
+            tokens: place.join("tokens.toml"),
+        }
+    }
+
+    fn open(place: &std::path::Path) -> Service {
+        let clock = Clock::new(|| NOW + LATER.load(SeqCst));
+        Service::open(&places(place), None, clock, None).expect("a service")
+    }
+
+    /// A server with its files, and rules for three purposes.
     fn service(name: &str) -> (std::path::PathBuf, Service) {
         let place =
             std::env::temp_dir().join(format!("consent-people-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&place);
         std::fs::create_dir_all(&place).expect("a directory");
-        let places = Places {
-            data: place.join("data"),
-            stop_log: place.join("stops"),
-            rules: place.join("rules.toml"),
-            tokens: place.join("tokens.toml"),
-        };
+        let places = places(&place);
         crate::store::init(&places.data, &places.stop_log, SigningAlgorithm::MlDsa65)
             .expect("the directories");
         let rules = "version = 1\noperator = 'Example Bank'\n\
-            [purpose.record]\nabout = 'participant'\n[purpose.transcribe]\nabout = 'participant'\n";
+            [purpose.record]\nabout = 'participant'\n[purpose.transcribe]\nabout = 'participant'\n\
+            [purpose.train]\nabout = 'person'\nlevel = 0\nallow_weak = true\n";
         std::fs::write(&places.rules, rules).expect("the rules");
         crate::tokens::create_token(&places.tokens, "x", &[crate::tokens::Right::Ask], false)
             .expect("a token");
-        let service = Service::open(&places, None, Clock::new(|| NOW + LATER.load(SeqCst)), None)
-            .expect("a service");
+        let service = open(&place);
         (place, service)
     }
 
@@ -370,6 +379,80 @@ mod tests {
         assert_eq!([no(), no()], [true, true]);
         service.store().break_stop_log();
         assert_eq!([name(), name(), no(), no()], [false; 4]);
+        drop(service);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// The no that a line keeps for "a summary" says nothing of who it was, here, in the stop log and
+    /// after a restore. What the other person said stays as it is.
+    #[test]
+    fn what_a_line_keeps_of_somebody_erased_names_nobody() {
+        let (place, service) = service("less-erased");
+        for person in ["per_john", "per_jane"] {
+            service.put_person(person, &read(json!({"contacts": []}))).expect("known");
+        }
+        let line = |person: &str, number: &str| json!({"kind": "human", "taken_for": person, "number": number});
+        let lines = [line("per_john", "+15550100"), line("per_jane", "+15550111")];
+        let new = service.new_session(&read(json!({"parties": lines}))).expect("a call");
+        let call = new["session"].as_str().expect("a name").to_owned();
+        drop(service);
+        let copy = |from: &str, to: &str| {
+            let _ = std::fs::remove_dir_all(place.join(to));
+            std::fs::create_dir(place.join(to)).expect("a directory");
+            for file in std::fs::read_dir(place.join(from)).expect("files") {
+                let file = file.expect("a file");
+                std::fs::copy(file.path(), place.join(to).join(file.file_name())).expect("copied");
+            }
+        };
+        copy("data", "older");
+
+        let mut service = open(&place);
+        for party in [0, 1] {
+            let time = NOW + 11_000 + LATER.fetch_add(11_000, SeqCst);
+            let body = json!({
+                "party": party, "answers": {"train": true}, "detail": "summary",
+                "by": "key-press", "at": to_text(time),
+                "prompt": {"id": "p", "version": 1, "language": "en"},
+            });
+            service.answers(&call, &read(body)).expect("filed");
+        }
+        let code = person_code(&service.store().keys, "per_john");
+        service.erase("per_john", false).expect("erased");
+        for stage in ["erased", "restored"] {
+            if stage == "restored" {
+                drop(service);
+                copy("older", "data");
+                service = open(&place);
+            }
+            let store = service.store();
+            let (mut texts, mut kept) = (String::new(), Vec::new());
+            let see = |_, act: Act| {
+                // Only this one says whom a copy has to erase, by a code.
+                if !matches!(act, Act::Erase { .. }) {
+                    texts += &serde_json::to_string(&act).expect("a text");
+                }
+                if let Act::No { about, purpose, .. } = act {
+                    kept.push((about.party(), purpose));
+                }
+                true
+            };
+            store.see_acts(see).expect("the acts");
+            assert_eq!(kept, [(Some(0), "train".to_owned())], "{stage}");
+            let sql = "SELECT coalesce(group_concat(body), '') FROM event";
+            let journal: String = store.db().query_row(sql, [], |row| row.get(0)).expect("read");
+            texts += &journal;
+            for trace in ["per_john", "+15550100", code.as_str()] {
+                assert!(!texts.contains(trace), "{stage}: {trace} in {texts}");
+            }
+            let count = |which: &str| -> u64 {
+                let sql = format!("SELECT count(*) FROM record WHERE {which}");
+                store.db().query_row(&sql, [], |row| row.get(0)).expect("a number")
+            };
+            assert_eq!(count("party = 0 AND person IS NULL"), 1, "{stage}");
+            assert_eq!(count("party = 1"), 0, "{stage}: nothing of hers changed");
+            // The copy is from before her yes.
+            assert_eq!(count("person = 'per_jane'"), u64::from(stage == "erased"), "{stage}");
+        }
         drop(service);
         std::fs::remove_dir_all(&place).expect("removed");
     }

@@ -183,3 +183,5 @@ jobs:
           done
           tail -n 80 "$RUNNER_TEMP"/restores-*.log
           exit "$failed"
+      - name: Each sequence of up to three answers
+        run: CONSENT_LENGTH=3 cargo test --release --locked -p consent --test every_sequence

@@ -670,16 +670,15 @@ fn cuts(store: &Store, asked: &Asked, now: u64) -> Result<Vec<Act>, Refusal> {
     let mut acts = Vec::new();
     for item in &asked.shown.items {
         let about = item.about(asked, &session.id);
-        let earlier = store.records(&session, Some(&[item.purpose.as_str()]))?;
-        let earlier = replaced(&earlier, &about, item.recipient.as_deref());
         let given = Given {
             about: &about,
             purpose: &item.purpose,
             recipient: item.recipient.as_deref(),
             detail: item.detail.unwrap_or(DetailWord::Full),
             until: store.act_time(now) + MAX_DAYS * DAY_MS,
+            is_without_name: false,
         };
-        acts.extend(given.cut_down(store, now, earlier, session.began)?);
+        acts.extend(given.cut_down(store, now, session.began)?);
     }
     Ok(acts)
 }

@@ -285,6 +285,13 @@ pub struct Record {
     /// The number of the earlier yes that this one takes the place of, for each participant for
     /// whom this one counts.
     pub replaces: Option<u64>,
+    /// A yes for less limits each yes that it reaches, up to the one with this number: a larger one
+    /// than its own if it is not sure that that one was said later, and 0 if it limits no other one.
+    /// Without it, its own number counts. If it is not sure either that it was said before or after a no
+    /// to the same purpose, it is at least the number of that no.
+    pub limits_until: Option<u64>,
+    /// A yes that has ended, and still limits the other ones. It is no yes any more.
+    pub only_limits: bool,
     /// The answer in which it was given. A yes to what is made from a source ends a no to the
     /// source only if both are named and not the same: in one answer, and in doubt, the no wins.
     pub given_in: Option<AnswerId>,
@@ -319,6 +326,8 @@ impl Record {
         Self {
             number,
             replaces: None,
+            limits_until: None,
+            only_limits: false,
             given_in: None,
             subject,
             line: None,

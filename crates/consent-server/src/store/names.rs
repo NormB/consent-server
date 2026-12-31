@@ -5,11 +5,13 @@
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::{Change, Filed, Session, Store, heard_of, is_yes, records};
+use super::{CUT_DOWN, Change, Filed, Session, Store, heard_of, is_yes, meets, records};
 use crate::Error;
 use crate::crypto::{Signer, random_name};
 use crate::error::Refusal;
-use crate::model::{About, Act, AnswerWord, Body, Hearings, Refused, TheirNo};
+use crate::model::{
+    About, Act, AnswerWord, Body, DAY_MS, DetailWord, Hearings, MAX_DAYS, Refused, TheirNo,
+};
 use crate::place::Place;
 
 /// How somebody said a no that stays with a line when the name on it goes.
@@ -106,6 +108,27 @@ fn is_own(
     Ok(false)
 }
 
+/// Whether this yes says less than the line has agreed to itself, or than anybody can if it has not.
+/// When the person is erased, nothing else says that any more, so the line gets a no in its place.
+fn is_less(less: &Filed, line: &About, records: &[Filed]) -> bool {
+    if !is_yes(less.body.answer) || less.limits_until == Some(0) {
+        return false;
+    }
+    let is_part = |one: &Filed| one.body.detail == Some(DetailWord::Summary);
+    let is_same = |one: &&Filed| {
+        one.about == *line
+            && is_yes(one.body.answer)
+            && !one.has_ended
+            && one.body.purpose == less.body.purpose
+            && meets(&less.body, &one.body)
+    };
+    let mut own = records.iter().filter(is_same).peekable();
+    if own.peek().is_none() {
+        return is_part(less) || less.body.until < Some(less.body.time + MAX_DAYS * DAY_MS);
+    }
+    own.any(|one| (is_part(less) && !is_part(one)) || less.body.until < one.body.until)
+}
+
 /// The noes that reach a line only through the name on it, as acts that make them noes of this
 /// line. They name nobody, so they stay when the name goes. If it was somebody else, only those
 /// are its own that were said on it or on another line which that finding names.
@@ -144,12 +167,30 @@ pub(crate) fn noes_of_line(
             }
     };
     let of_others = taken.into_iter().flat_map(|taken| &taken.noes);
-    let mut theirs: Vec<_> =
-        noes().filter(reaches).chain(of_others.filter(|no| no.about != line)).collect();
+    // Also of somebody else in whose name this line was asked. One that began to count with a later
+    // call never reached this one.
+    let limits = |one: &&Filed| {
+        let is_here = one.about.session().is_none_or(|call| *call == session.id)
+            && one.since.is_none_or(|since| session.began >= since);
+        let is_void_here = one.has_ended && one.line.is_some() && one.about == line;
+        taken.is_none()
+            && ((one.about.person() == Some(person) && is_here) || is_void_here)
+            && is_less(one, &line, &records)
+    };
+    let mut theirs: Vec<_> = noes()
+        .filter(reaches)
+        .chain(of_others.filter(|no| no.about != line))
+        .chain(records.iter().filter(limits))
+        .collect();
     theirs.sort_by_key(|no| no.seq);
-    let yeses: Vec<u64> =
-        records.iter().filter(|one| is_yes(one.body.answer)).map(|one| one.seq).collect();
-    let mut own: Vec<_> = noes().filter(|one| one.about == line).collect();
+    let yeses: Vec<u64> = records
+        .iter()
+        .filter(|one| is_yes(one.body.answer) && !limits(one))
+        .map(|one| one.seq)
+        .collect();
+    // The one in the place of a lost yes for less is in no stop log, so another copy does not get it.
+    let is_everywhere = |one: &&Filed| one.about == line && one.body.by != CUT_DOWN;
+    let mut own: Vec<_> = noes().filter(is_everywhere).collect();
     let mut acts = Vec::new();
     for no in &theirs {
         // One from before it is not enough, also if nobody agreed to anything here since: another
@@ -181,19 +222,26 @@ pub(crate) fn noes_of_line(
             continue;
         }
         own.push(*no);
+        let is_no = !is_yes(no.body.answer);
+        // From before the update it can have no such time.
+        let heard = if no.hearings == Hearings::default() {
+            Hearings::old(no.body.time)
+        } else {
+            no.hearings.clone()
+        };
         acts.push(Act::No {
             handle: random_name("rec_")?,
-            time: no.body.time,
+            time: if is_no { no.body.time } else { no.takes_from() },
             about: line.clone(),
             purpose: no.body.purpose.clone(),
             recipient: no.body.recipient.clone(),
-            answer: no.body.answer,
+            answer: if is_no { no.body.answer } else { AnswerWord::Withdrawn },
             prompt: None,
             by: NAME_REMOVED.to_owned(),
-            answer_id: no.body.answer().map(ToOwned::to_owned),
+            answer_id: no.body.answer().filter(|_| is_no).map(ToOwned::to_owned),
             place: Some(Place::of(view.db, no.seq)?),
             all: Some(taken.is_some() && no.about.session() != Some(&session.id)),
-            heard: Some(no.hearings.clone()),
+            heard: Some(heard),
             said: None,
         });
     }
@@ -206,6 +254,21 @@ pub(crate) fn lines_of(db: &Connection, person: &str) -> Result<Vec<(String, usi
     let mut statement = db.prepare(sql)?;
     let lines = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(lines.collect::<Result<_, _>>()?)
+}
+
+/// The same with each line on which it was somebody else, who said there for how much. That is filed
+/// in the name of the person, and goes with it.
+pub(crate) fn lines_to_keep(db: &Connection, person: &str) -> Result<Vec<(String, usize)>, Error> {
+    let mut lines = lines_of(db, person)?;
+    let sql = "SELECT DISTINCT r.origin, r.line FROM record r JOIN party p
+            ON p.session = r.origin AND p.place = r.line
+        WHERE r.person = ?1 AND r.void AND p.person IS NOT ?1 ORDER BY r.origin, r.line";
+    let mut statement = db.prepare(sql)?;
+    let others = statement.query_map([person], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    for line in others {
+        lines.push(line?);
+    }
+    Ok(lines)
 }
 
 /// Where a no was said again, if it is here and was, or if this copy keeps that for another one.
@@ -312,12 +375,14 @@ impl Change<'_> {
             let heard = heard.clone().unwrap_or_else(|| Hearings::old(time.max(self.now)));
             self.file_no(about, Body::no(what.clone(), AnswerWord::Withdrawn, time, by), &heard)?;
         }
-        for (session, party) in lines_of(&self.db, person)? {
+        let theirs = lines_of(&self.db, person)?;
+        for (session, party) in lines_to_keep(&self.db, person)? {
             let call = self.session(&session)?;
             for act in noes_of_line(&self.view(), &call, party, person, None)? {
                 self.apply(&act)?;
             }
             let sql = "SELECT EXISTS (SELECT 1 FROM objection WHERE session = ?1 AND party = ?2)";
+            let objects = objects && theirs.contains(&(session.clone(), party));
             if objects && !self.db.query_row(sql, params![session, party], |row| row.get(0))? {
                 let about = About::Participant { session, party };
                 self.object(&random_name("obj_")?, self.now, &about)?;

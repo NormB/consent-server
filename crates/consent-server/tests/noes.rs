@@ -188,6 +188,72 @@ fn a_no_said_in_one_named_call_stays_with_the_lines_of_the_others() {
     assert!(server.is_yes(&first, "record"));
 }
 
+/// The clerk has no login there, so the dispute has no person and is about its line alone. In another
+/// call staff still say which line it was.
+#[test]
+fn a_dispute_about_a_line_alone_keeps_its_no_and_asks_which_line_of_another_call() {
+    let server = server("line-alone");
+    let staff = json!({"contacts": [], "staff": true});
+    server.send("customers", "PUT", "/v1/people/clerk", &staff).expect("a person");
+    let logged_in = json!({"kind": "human", "taken_for": "clerk", "staff_login": true});
+    let first = agreed(&server, &json!([logged_in]));
+    let clerk = human(Some("clerk"));
+    let own = agreed(&server, &json!([clerk]));
+    let other = agreed(&server, &json!([clerk, clerk]));
+    stop(&server, &first, 0);
+    // From here on nobody can tell whether it was the clerk who took it back.
+    close(&server, &dispute(&server, &first, 0), &json!({"calls": [first]})).expect("closed");
+    assert_eq!(server.why(&own, "record"), ["withdrawn"]);
+    close(&server, &dispute(&server, &own, 0), &json!({})).expect("closed");
+    assert_eq!(server.why(&own, "record"), ["withdrawn"]);
+    server.press(&own, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&own, "record"));
+
+    let last = agreed(&server, &json!([clerk]));
+    let opened = dispute(&server, &last, 0);
+    let calls = json!([last, other]);
+    assert_eq!(close(&server, &opened, &json!({"calls": calls})), refused("which-lines", 409));
+    let lines = json!([{"session": last, "party": 0}, {"session": other, "party": 1}]);
+    close(&server, &opened, &json!({"calls": calls, "lines": lines})).expect("closed");
+}
+
+/// Somebody else used John's name on two lines of a call and said no on one of them. When both lose
+/// the name, the no stays on both.
+#[test]
+fn a_no_to_one_call_stays_on_each_line_that_loses_the_name() {
+    let mut server = server("both-lines");
+    let call = agreed(&server, &json!([human(Some(JOHN)), human(Some(JOHN))]));
+    answer(&server, &call, 1, &json!({"record": false}), "this").expect("filed");
+    let lines = [0, 1].map(|party| json!({"session": call, "party": party}));
+    let body = json!({"calls": [call], "lines": lines});
+    close(&server, &dispute(&server, &call, 0), &body).expect("closed");
+    answer(&server, &call, 1, &yes(), "this").expect("filed");
+    for _ in 0..2 {
+        assert_eq!(server.why(&call, "record"), ["refused"]);
+        server.restart(|_| ());
+    }
+    server.press(&call, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&call, "record"));
+}
+
+/// Before 0.4 a no in a name was filed for the name only, and nothing says on which line it was.
+#[test]
+fn a_no_from_before_0_4_stays_on_the_line_that_loses_the_name() {
+    let mut server = server("name-only");
+    let call = agreed(&server, &json!([human(None), human(Some(JOHN))]));
+    answer(&server, &call, 1, &json!({"record": false}), "this").expect("filed");
+    let of_line = format!("DELETE FROM record WHERE session = '{call}' AND party = 1");
+    assert_eq!(sql(&server, &of_line), 1);
+    assert_eq!(server.why(&call, "record"), ["refused"]);
+    close(&server, &dispute(&server, &call, 1), &json!({"calls": [call]})).expect("closed");
+    for _ in 0..2 {
+        assert_eq!(server.why(&call, "record"), ["refused"]);
+        server.restart(|_| ());
+    }
+    server.press(&call, 1, &yes()).expect("filed");
+    assert!(server.is_yes(&call, "record"));
+}
+
 #[test]
 fn a_closing_asks_which_line_it_was() {
     let mut server = server("which-line");

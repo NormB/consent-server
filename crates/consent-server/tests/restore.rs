@@ -92,6 +92,8 @@ struct World {
     calls: Vec<String>,
     lines: BTreeMap<String, Vec<Line>>,
     on_file: BTreeSet<&'static str>,
+    /// Each line whose name was refused because a release had taken the person off file.
+    refused: Vec<(String, usize, &'static str)>,
     /// Each with its call and the day.
     references: Vec<(String, String, String)>,
     /// Each with the line from which it came.
@@ -563,6 +565,11 @@ impl World {
                 .contains(&code.as_str()),
         };
         if let (true, Some(lines)) = (is_there, self.lines.get_mut(call)) {
+            if let (Err((_, code)), Some(name)) = (&done, name)
+                && code == "ask-again"
+            {
+                self.refused.push((call.to_owned(), lines.len(), name));
+            }
             let name = name.filter(|name| self.on_file.contains(name));
             lines.push(Line { name });
         }
@@ -596,6 +603,9 @@ impl World {
         let path = format!("/v1/sessions/{call}/parties/{party}");
         let done = server.post("switchboard", &path, &body);
         let is_known = self.on_file.contains(name);
+        if matches!(&done, Err((_, code)) if code == "ask-again") {
+            self.refused.push((call.to_owned(), party, name));
+        }
         // Whoever has to be put on file first has no name on the line.
         if (done.is_ok() || matches!(&done, Err((409, code)) if code != "ask-again"))
             && let Some(line) = self.line(call, party)
@@ -639,8 +649,17 @@ impl World {
         if scene == Scene::SaysNoAgain {
             self.stop_all(server, random, JOHN).ok()?;
         }
-        let name = (scene == Scene::WasNotTheClerk).then_some(CLERK);
+        // After a yes of John for all calls, the one for less is for this call alone.
+        let is_johns = scene == Scene::AgreesToLess && random.below(2) == 0;
+        let name = match scene {
+            Scene::WasNotTheClerk => Some(CLERK),
+            _ if is_johns => Some(JOHN),
+            _ => None,
+        };
         let call = self.call_of(server, random, name).ok()?;
+        if is_johns {
+            self.john_confirms(server, &call);
+        }
         for party in [0, 2] {
             // The clerk is logged in, mostly, and says it for all calls. That counts for the name.
             let is_all = name.is_some() && party == 0;
@@ -922,6 +941,14 @@ impl World {
         self.days = 1 + random.below(60);
         self.detail = if random.below(8) == 0 { "summary" } else { "full" };
         self.say(server, call, party, &answers, by, is_all);
+        // And then for less, for the same calls or for others.
+        if random.below(3) == 0 {
+            server.advance(common::SECOND * random.one_of(&[1, 30, 3600]).expect("a time"));
+            (self.days, self.detail) =
+                random.one_of(&[(60, "summary"), (1, "full")]).copied().expect("one");
+            let less = json!({"record": true, "train": true});
+            self.say(server, call, party, &less, by, random.below(2) == 0);
+        }
         // What is said on purpose has to be enough for the questions.
         self.detail = "full";
     }
@@ -1543,29 +1570,74 @@ fn acts_of(place: &Path) -> usize {
 
 /// How many acts have this word when they are opened: those of the database, and those of the stop log.
 fn acts_with(place: &Path, word: &str) -> [usize; 2] {
-    use aws_lc_rs::{aead, hmac};
+    opened(place).map(|acts| acts.iter().filter(|act| act.contains(word)).count())
+}
+
+/// The acts that must not name this person. If the last that the customer system said of them is their
+/// erasure, that is each one. If they were put on file again since, it is each one of before the last
+/// erasure, and it says nothing if the act of that is lost.
+fn acts_of_erased(server: &Server, person: &str) -> [usize; 2] {
+    let place = &server.files.place;
+    let path = format!("/v1/people/{person}");
+    let heard = server.heard();
+    let mut own = heard
+        .iter()
+        .rev()
+        .filter(|(sent, said)| sent.path == path && sent.method != "GET" && said["status"] == 200);
+    if own.next().is_none_or(|(sent, _)| sent.method == "DELETE") {
+        return acts_with(place, person);
+    }
+    let search = derived(&store_key(place), "consent-server search");
+    let code = derived(search.as_ref(), &format!("person\0{person}"));
+    let code = URL_SAFE_NO_PAD.encode(code.as_ref());
+    opened(place).map(|acts| {
+        let is_erasure = |act: &String| act.contains("\"act\":\"erase\"") && act.contains(&code);
+        let last = acts.iter().rposition(is_erasure).unwrap_or_default();
+        acts[..last].iter().filter(|act| act.contains(person)).count()
+    })
+}
+
+fn store_key(place: &Path) -> Vec<u8> {
     let secret = std::fs::read_to_string(place.join("data").join("store-key")).expect("the key");
-    let secret = URL_SAFE_NO_PAD.decode(secret.trim()).expect("a key");
-    let key = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA384, &secret), b"consent-server fields");
+    URL_SAFE_NO_PAD.decode(secret.trim()).expect("a key")
+}
+
+fn derived(key: &[u8], what: &str) -> aws_lc_rs::hmac::Tag {
+    use aws_lc_rs::hmac;
+    hmac::sign(&hmac::Key::new(hmac::HMAC_SHA384, key), what.as_bytes())
+}
+
+/// The key that seals the acts.
+fn act_key(place: &Path) -> aws_lc_rs::aead::LessSafeKey {
+    use aws_lc_rs::aead;
+    let key = derived(&store_key(place), "consent-server fields");
     let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key.as_ref()[..32]).expect("a key");
-    let key = aead::LessSafeKey::new(key);
-    let has_word = |act: &Vec<u8>| {
+    aead::LessSafeKey::new(key)
+}
+
+/// The acts in their order, opened: those of the database, and those of the stop log.
+fn opened(place: &Path) -> [Vec<String>; 2] {
+    use aws_lc_rs::aead;
+    let key = act_key(place);
+    let open = |act: Vec<u8>| {
         let (nonce, sealed) = act.split_first_chunk().expect("an act");
         let nonce = aead::Nonce::assume_unique_for_key(*nonce);
         let mut sealed = sealed.to_vec();
         let text = key.open_in_place(nonce, aead::Aad::from("stop"), &mut sealed).expect("open");
-        String::from_utf8_lossy(text).contains(word)
+        String::from_utf8_lossy(text).into_owned()
     };
     let database = rusqlite::Connection::open(place.join("data").join("consent.sqlite"));
     let database = database.expect("the database");
-    let mut acts = database.prepare("SELECT act FROM stop WHERE act IS NOT NULL").expect("a query");
+    let mut acts = database
+        .prepare("SELECT act FROM stop WHERE act IS NOT NULL ORDER BY number")
+        .expect("a query");
     let acts = acts.query_map([], |row| row.get(0)).expect("an answer");
     let acts: Vec<Vec<u8>> = acts.collect::<Result<_, _>>().expect("the acts");
     let log = std::fs::read_to_string(place.join("stop-log").join("stops.log"));
     let log = log.expect("the stop log");
     let lines = log.lines().filter_map(|line| line.split(' ').nth(1)).filter(|act| *act != "-");
     let lines: Vec<_> = lines.map(|act| URL_SAFE_NO_PAD.decode(act).expect("an act")).collect();
-    [acts, lines].map(|acts| acts.iter().filter(|act| has_word(act)).count())
+    [acts, lines].map(|acts| acts.into_iter().map(open).collect())
 }
 
 /// The stop log loses the last acts, but none that this database has. Often it is only a few: one
@@ -1695,6 +1767,9 @@ fn file_again(server: &mut Server, random: &mut Random, world: &mut World, stori
     for person in [JOHN, JANE].into_iter().filter(|person| world.on_file.contains(*person)) {
         let number = if person == JOHN { JOHNS_NUMBER } else { JANES_NUMBER };
         server.put(person, &json!([{"kind": "personal-mobile", "value": number}]));
+    }
+    if extended::is_new() {
+        world.name_again(server, random);
     }
     if extended::is_new() && random.below(3) == 0 {
         let name = if random.below(2) == 0 { JOHN } else { JANE };
@@ -1951,6 +2026,11 @@ fn count_releases(server: &Server, counts: &mut Counts) {
         }
     };
     let list = std::fs::read_to_string(server.files.place.join("witness")).expect("the list");
+    // Courses that the witness lets pass and counts.
+    for line in list.lines().filter(|line| line.starts_with(r#"{"known":"#)) {
+        let line: Value = serde_json::from_str(line).expect("a line");
+        add(&format!("known: {}", line["known"].as_str().expect("a text")), 1);
+    }
     for line in list.lines().filter(|line| line.contains(r#""judged":"#)) {
         let line: Value = serde_json::from_str(line).expect("a line");
         let Some(is_judged) = line["judged"].as_bool() else { continue };
@@ -2163,4 +2243,38 @@ fn a_restore_allows_nothing_that_was_refused_and_keeps_nothing_that_was_deleted(
         eprintln!("{done:>9} done {refused:>9} refused  {what}");
     }
     assert!(bad.is_empty(), "these sequences: {bad:?}");
+}
+
+/// What `acts_of_erased` finds: an act that names Jane after her erasure, unless she was put on file
+/// again, and one of before it always.
+#[test]
+fn an_act_that_names_somebody_erased_is_found() {
+    use aws_lc_rs::aead;
+    // The first act has the number 1.
+    for (number, is_back, expected) in
+        [(1_000_000, false, 1), (1_000_000, true, 0), (0, false, 1), (0, true, 1)]
+    {
+        let server = Server::plain(&format!("names-{number}-{is_back}"), common::RULES);
+        server.put(JANE, &json!([{"kind": "personal-mobile", "value": JANES_NUMBER}]));
+        let path = format!("/v1/people/{JANE}");
+        server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
+        if is_back {
+            server.put(JANE, &json!([]));
+        }
+        assert_eq!(acts_of_erased(&server, JANE), [0, 0]);
+        let place = &server.files.place;
+        let nonce = [7; 12];
+        let mut act = json!({"act": "contact-stopped", "id": "ctc_a", "person": JANE})
+            .to_string()
+            .into_bytes();
+        let sealed = aead::Nonce::assume_unique_for_key(nonce);
+        act_key(place)
+            .seal_in_place_append_tag(sealed, aead::Aad::from("stop"), &mut act)
+            .expect("sealed");
+        let database = rusqlite::Connection::open(place.join("data").join("consent.sqlite"));
+        let sql = "INSERT INTO stop (number, act, hash, mac, copied) VALUES (?1, ?2, x'', x'', 1)";
+        let act = [&nonce[..], &act].concat();
+        database.expect("the database").execute(sql, (number, act)).expect("filed");
+        assert_eq!(acts_of_erased(&server, JANE), [expected, 0], "{number} {is_back}");
+    }
 }

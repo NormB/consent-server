@@ -534,6 +534,10 @@ mod tests {
             let (_log, found) = StopLog::open(&place, &key).expect("the directory");
             assert!(found.expect_err("damaged").why.contains("line 1"));
         }
+        // Staff read which file is missing.
+        std::fs::remove_file(&path).expect("removed");
+        let (_log, found) = StopLog::open(&place, &key).expect("the directory");
+        assert!(found.expect_err("missing").why.contains(STOPS));
         std::fs::remove_dir_all(&place).expect("removed");
     }
 

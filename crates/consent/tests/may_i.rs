@@ -820,13 +820,13 @@ fn a_yes_takes_the_place_of_another_only_where_it_counts() {
     };
     let claims = || as_john(Evidence::Claim);
     let (full, part) = (Detail::Full, Detail::Summary);
-    // What was said on the second line changes nothing for the first one, if nobody knows that it
-    // is the same person. If it surely is, the last word counts for both.
+    // What the second line agreed to is no yes of the first one, if nobody knows that it is the same
+    // person. That it is for less counts for each line with the name.
+    let one = ask(&rules(), "share", &call(vec![claims(), claims()]), &[on(2, 1, full)]);
+    assert_eq!(codes(&one), [Code::NotLinked]);
     let records = [on(1, 0, full), on(2, 1, part)];
     let both = ask(&rules(), "share", &call(vec![claims(), claims()]), &records);
-    assert_eq!(codes(&both), [Code::NotCovered]);
-    let Decision::No(no) = both else { panic!("a no") };
-    assert_eq!(no.reasons[0].party, Some(1));
+    assert_eq!(codes(&both), [Code::NotCovered; 2]);
     let sure = || as_john(CONFIRMED);
     let both = ask(&rules(), "share", &call(vec![sure(), sure()]), &records);
     assert_eq!(codes(&both), [Code::NotCovered; 2]);
@@ -844,7 +844,7 @@ fn a_yes_takes_the_place_of_another_only_where_it_counts() {
     let records = [on(1, 0, full), on(2, 1, full), on(3, 0, part)];
     let both = ask(&rules(), "share", &call(vec![claims(), claims()]), &records);
     let Decision::No(no) = both else { panic!("a no") };
-    assert_eq!(no.reasons.iter().map(|one| one.party).collect::<Vec<_>>(), [Some(0)]);
+    assert_eq!(no.reasons.iter().map(|one| one.party).collect::<Vec<_>>(), [Some(0), Some(1)]);
 }
 
 #[test]
@@ -1027,4 +1027,397 @@ fn nobody_who_joins_and_no_stop_ever_gives_a_yes() {
         assert!(yes || !after.is_yes(), "{round}: {parties:?}\n{records:?}");
     }
     assert!(yeses > 1000, "{yeses}");
+}
+
+/// A yes to this purpose for so much. One for all conversations rests on the link of the line.
+fn for_as_much(number: u64, name: &str, detail: Detail, is_for_all: bool) -> Record {
+    let mut yes = of_john(number, name, given(), CONFIRMED);
+    yes.subject = Subject::Person {
+        person: john(),
+        scope: if is_for_all { Scope::Since(Time::from_unix(0)) } else { Scope::One(this_call()) },
+    };
+    let (from, until) = (Time::from_unix(NOW - 30), Time::from_unix(NOW + DAY));
+    yes.answer = Answer::Given { detail, from, until };
+    yes
+}
+
+#[test]
+fn the_last_yes_says_for_how_much_in_each_conversation_that_it_covers() {
+    let (full, part) = (Detail::Full, Detail::Summary);
+    let john = call(vec![as_john(CONFIRMED)]);
+    let share = purpose("share");
+    for (first, second) in [(true, false), (false, true), (true, true), (false, false)] {
+        let said = [
+            for_as_much(1, "share", full, first),
+            for_as_much(2, "share", part, second),
+            for_as_much(3, "share", full, first),
+        ];
+        for (records, is_whole) in [(&said[..1], true), (&said[..2], false), (&said[..], true)] {
+            let mut question = Question::new(&share, &john);
+            let now = Time::from_unix(NOW);
+            let expected = if is_whole { vec![] } else { vec![Code::NotCovered] };
+            let answer = may_i(&rules(), &question, records, now);
+            assert_eq!(codes(&answer), expected, "{first} {second} {}", records.len());
+            question.detail = part;
+            assert!(may_i(&rules(), &question, records, now).is_yes(), "{first} {second}");
+        }
+    }
+    // It says nothing of conversations before those that it is for, of another purpose, or of
+    // somebody else.
+    let whole = for_as_much(1, "share", full, true);
+    let mut later = for_as_much(2, "share", part, true);
+    let from_now = Scope::Since(Time::from_unix(NOW));
+    later.subject = Subject::Person { person: self::john(), scope: from_now };
+    let mut somebody_else = for_as_much(2, "share", part, true);
+    let scope = Scope::Since(Time::from_unix(0));
+    somebody_else.subject = Subject::Person { person: PersonId::new("per_jane"), scope };
+    let on_another_line = {
+        let mut yes = line(2, 1, "share", given());
+        yes.answer = somebody_else.answer;
+        yes
+    };
+    let another_purpose = for_as_much(2, "record", part, true);
+    for other in [later, somebody_else, on_another_line, another_purpose] {
+        assert!(ask(&rules(), "share", &john, &[whole.clone(), other]).is_yes());
+    }
+}
+
+/// It reaches as far as a no in its place, and nobody has to know that it is the same person.
+#[test]
+fn a_yes_for_less_reaches_as_far_as_a_no() {
+    let (full, part) = (Detail::Full, Detail::Summary);
+    let share = purpose("share");
+    let (acme, globex) = (Recipient::new("acme"), Recipient::new("globex"));
+    let sure = call(vec![as_john(CONFIRMED)]);
+    for (of_more, of_less, reaches) in [
+        (Some(&acme), None, true),
+        (None, Some(&acme), true),
+        (Some(&acme), Some(&acme), true),
+        (Some(&acme), Some(&globex), false),
+    ] {
+        let mut more = for_as_much(1, "share", full, true);
+        let mut less = for_as_much(2, "share", part, false);
+        (more.recipient, less.recipient) = (of_more.cloned(), of_less.cloned());
+        let mut question = Question::new(&share, &sure);
+        question.recipient = of_more;
+        let answer = may_i(&rules(), &question, &[more, less], Time::from_unix(NOW));
+        assert_eq!(!answer.is_yes(), reaches, "{of_more:?} {of_less:?}");
+    }
+    let mut here = for_as_much(1, "share", full, false);
+    here.line = Some(0);
+    let records = [here.clone(), for_as_much(2, "share", part, true)];
+    let not_proved = call(vec![as_john(Evidence::Claim)]);
+    assert_eq!(codes(&ask(&rules(), "share", &not_proved, &records)), [Code::NotCovered]);
+    // What a line said before it had a name is no yes of the person, and it is for less.
+    let mut said = line(2, 0, "share", given());
+    said.answer = records[1].answer;
+    assert_eq!(codes(&ask(&rules(), "share", &sure, &[here, said])), [Code::NotCovered]);
+}
+
+#[test]
+fn a_yes_for_less_ends_the_other_one_no_later_than_itself() {
+    let rules = rules_with(|rule| rule.max_age_s = 60);
+    let john = call(vec![as_john(CONFIRMED)]);
+    let whole = for_as_much(1, "share", Detail::Full, true);
+    let mut short = for_as_much(2, "share", Detail::Full, false);
+    let (from, until) = (Time::from_unix(NOW - 30), Time::from_unix(NOW + 5));
+    short.answer = Answer::Given { detail: Detail::Full, from, until };
+    short.recipient = Some(Recipient::new("acme"));
+    let Decision::Yes(yes) = ask(&rules, "share", &john, &[whole.clone(), short.clone()]) else {
+        panic!("a yes")
+    };
+    assert_eq!((yes.basis[0].record, yes.max_age_s), (1, 5));
+    // One with a larger number is limited only if it is not sure that it was said later.
+    let mut again = whole;
+    again.number = 3;
+    let left = |records: &[Record]| match ask(&rules, "share", &john, records) {
+        Decision::Yes(yes) => yes.max_age_s,
+        Decision::No(no) => panic!("{no:?}"),
+    };
+    assert!(left(&[short.clone(), again.clone()]) > 5);
+    short.limits_until = Some(3);
+    assert_eq!(left(&[short, again]), 5);
+}
+
+/// A yes for less is none to the whole, so it does not end a no to that.
+#[test]
+fn where_one_is_enough_a_yes_to_a_summary_leaves_a_no_to_the_whole() {
+    let one = rules_with(|rule| rule.parties = Parties::One);
+    let both = call(vec![as_john(CONFIRMED), somebody()]);
+    let mut no = for_as_much(2, "record", Detail::Full, true);
+    no.answer = Answer::Refused;
+    let records = [
+        line(1, 1, "record", given()),
+        for_as_much(1, "record", Detail::Full, true),
+        no,
+        for_as_much(3, "record", Detail::Summary, false),
+    ];
+    assert_eq!(codes(&ask(&one, "record", &both, &records)), [Code::Refused, Code::NoRecord][..1]);
+}
+
+/// John took it back, agreed to all of it, and then only to a summary. The last yes says for how much,
+/// so for the whole his no is still there, and the yes of somebody else is not enough.
+#[test]
+fn a_no_ends_only_as_far_as_the_last_yes_goes() {
+    let one = rules_with(|rule| rule.parties = Parties::One);
+    let two = call(vec![as_john(CONFIRMED), somebody()]);
+    let record = purpose("record");
+    for (first, second) in [(true, false), (false, true), (true, true), (false, false)] {
+        let mut less = for_as_much(4, "record", Detail::Summary, second);
+        less.replaces = (first == second).then_some(3);
+        let records = [
+            of_john(1, "record", Answer::Withdrawn, CONFIRMED),
+            line(2, 1, "record", given()),
+            for_as_much(3, "record", Detail::Full, first),
+            less,
+        ];
+        let ask = |records: &[Record], detail| {
+            let mut question = Question::new(&record, &two);
+            question.detail = detail;
+            may_i(&one, &question, records, Time::from_unix(NOW))
+        };
+        assert!(ask(&records[..3], Detail::Full).is_yes(), "{first} {second}");
+        assert_eq!(codes(&ask(&records, Detail::Full)), [Code::Withdrawn], "{first} {second}");
+        assert!(ask(&records, Detail::Summary).is_yes(), "{first} {second}");
+        // Without a no nobody has said that the others are not enough.
+        assert!(ask(&records[1..], Detail::Full).is_yes(), "{first} {second}");
+    }
+}
+
+/// The same for a no to what it is made from.
+#[test]
+fn a_no_to_the_source_ends_only_as_far_as_the_last_yes_goes() {
+    let one = rules_with_sources(Parties::One);
+    let two = call(vec![as_john(CONFIRMED), somebody()]);
+    let transcribe = purpose("transcribe");
+    for (first, second) in [(true, false), (false, true), (true, true), (false, false)] {
+        let mut less = for_as_much(4, "transcribe", Detail::Summary, second);
+        less.replaces = (first == second).then_some(3);
+        let records = [
+            in_answer("a", of_john(1, "record", Answer::Withdrawn, CONFIRMED)),
+            in_answer("b", line(2, 1, "transcribe", given())),
+            in_answer("c", for_as_much(3, "transcribe", Detail::Full, first)),
+            in_answer("d", less),
+        ];
+        let ask = |records: &[Record], detail| {
+            let mut question = Question::new(&transcribe, &two);
+            question.detail = detail;
+            may_i(&one, &question, records, Time::from_unix(NOW))
+        };
+        assert!(ask(&records[..3], Detail::Full).is_yes(), "{first} {second}");
+        let whole = codes(&ask(&records, Detail::Full));
+        assert!(whole.contains(&Code::SourceWithdrawn), "{first} {second}: {whole:?}");
+        assert!(ask(&records, Detail::Summary).is_yes(), "{first} {second}");
+        let mut disputed = records;
+        disputed[0].disputed = true;
+        let whole = codes(&ask(&disputed, Detail::Full));
+        assert!(whole.contains(&Code::SourceDisputed), "{first} {second}: {whole:?}");
+    }
+}
+
+/// What the first line said to the recording and to the transcript, each in an answer of its own.
+fn said(number: u64, name: &str, detail: Detail, to: Option<&str>, seconds: (i64, i64)) -> Record {
+    let Answer::Given { from, until, .. } = given_from(seconds.0, seconds.1) else {
+        unreachable!("it is a yes")
+    };
+    let mut yes = line(number, 0, name, Answer::Given { detail, from, until });
+    yes.recipient = to.map(Recipient::new);
+    in_answer(&number.to_string(), yes)
+}
+
+/// May the whole be transcribed, for this recipient?
+fn transcribe(
+    rules: &Rules,
+    call: &Conversation,
+    to: Option<&str>,
+    records: &[Record],
+) -> Decision {
+    let (purpose, to) = (purpose("transcribe"), to.map(Recipient::new));
+    let mut question = Question::new(&purpose, call);
+    question.recipient = to.as_ref();
+    may_i(rules, &question, records, Time::from_unix(NOW))
+}
+
+#[test]
+fn what_a_yes_to_the_source_is_good_for() {
+    let (full, part, long) = (Detail::Full, Detail::Summary, (-30, 1000));
+    let (rules, call) = (rules_with_sources(Parties::All), call(vec![somebody()]));
+    let ask = |to, records: &[Record]| transcribe(&rules, &call, to, records);
+    let whole = said(2, "transcribe", full, None, long);
+    // Also the earlier one says how much of it there can be.
+    let less = said(1, "record", part, None, long);
+    assert_eq!(codes(&ask(None, &[less, whole.clone()])), [Code::NotCovered]);
+    // In the same answer the no wins, and if nobody knows in which answer it was.
+    for answer in [Some("2"), None] {
+        let mut no = line(1, 0, "record", Answer::Withdrawn);
+        no.given_in = answer.map(AnswerId::new);
+        assert_eq!(codes(&ask(None, &[no, whole.clone()])), [Code::SourceWithdrawn]);
+    }
+    // It was over when they agreed to the transcript.
+    let over = said(1, "record", full, None, (-100, -50));
+    assert!(ask(None, &[over, whole.clone()]).is_yes());
+    // Also if it ended in the second in which they did.
+    let over = said(1, "record", part, None, (-100, -30));
+    assert!(ask(None, &[over, whole.clone()]).is_yes());
+    // One number for a yes and a no: nobody can tell which was later, so the yes still limits.
+    let no = in_answer("1", line(1, 0, "record", Answer::Withdrawn));
+    let same = said(1, "record", part, None, long);
+    let answer = ask(None, &[no, same, whole.clone()]);
+    assert_eq!(codes(&answer), [Code::SourceWithdrawn]);
+    // Only one that is surely later than the no is named as the yes to the source.
+    for (number, named) in [(1, 0), (2, 1)] {
+        let no = in_answer("0", line(1, 0, "record", Answer::Withdrawn));
+        let source = said(number, "record", full, None, long);
+        let whole = said(3, "transcribe", full, None, long);
+        let answer = ask(None, &[no, source, whole]);
+        let Decision::Yes(yes) = answer else { panic!("{number}: {answer:?}") };
+        assert_eq!(yes.sources.len(), named, "{number}");
+    }
+    // It begins later, or now.
+    for (from, expected) in [(10, vec![Code::NotYetValid]), (0, Vec::new())] {
+        let begins = said(1, "record", full, None, (from, 1000));
+        assert_eq!(codes(&ask(None, &[begins, whole.clone()])), expected);
+    }
+    // It ends while that goes on.
+    let ends = said(1, "record", full, None, (-100, 0));
+    assert_eq!(codes(&ask(None, &[ends, whole])), [Code::SourceExpired]);
+    // One without a recipient is good for Acme, and then it is named and its end counts.
+    let records =
+        [said(1, "record", full, None, (-10, 40)), said(2, "transcribe", full, Some("acme"), long)];
+    let Decision::Yes(yes) = ask(Some("acme"), &records) else { panic!("it is a yes") };
+    assert_eq!((yes.sources.len(), yes.max_age_s, yes.agreed_since.unix()), (1, 40, NOW - 10));
+}
+
+#[test]
+fn what_is_over_for_a_source() {
+    let (full, part, long) = (Detail::Full, Detail::Summary, (-30, 1000));
+    let (rules, one) = (rules_with_sources(Parties::All), call(vec![somebody()]));
+    let ask = |to, records: &[Record]| codes(&transcribe(&rules, &one, to, records));
+    let acme = Some("acme");
+    // "All of it" without a name is no yes for Acme. It takes back what was said without a name.
+    for (to, expected) in [(acme, vec![Code::NotCovered]), (None, Vec::new())] {
+        let records = [
+            said(1, "record", part, to, long),
+            said(2, "record", full, None, long),
+            said(3, "transcribe", full, acme, long),
+        ];
+        assert_eq!(ask(acme, &records), expected, "{to:?}");
+    }
+    // With a yes for Acme, only a later one for Acme ends what was said for less.
+    for (last, expected) in [(None, vec![Code::NotCovered]), (acme, Vec::new())] {
+        let records = [
+            said(1, "record", full, acme, long),
+            said(2, "record", part, None, long),
+            said(3, "record", full, last, long),
+            said(4, "transcribe", full, acme, long),
+        ];
+        assert_eq!(ask(acme, &records), expected, "{last:?}");
+    }
+}
+
+/// It says for how much as far as a no in its place would, also where it is no yes to the source.
+#[test]
+fn a_yes_to_the_source_for_less_reaches_as_far_as_a_no() {
+    let (full, part, long) = (Detail::Full, Detail::Summary, (-30, 1000));
+    let (rules, one) = (rules_with_sources(Parties::All), call(vec![somebody()]));
+    let ask = |to, records: &[Record]| codes(&transcribe(&rules, &one, to, records));
+    let acme = Some("acme");
+    // Nobody is named in the question, so what was said for Acme is about it too.
+    for (first, second) in [(1, 2), (2, 1)] {
+        let records =
+            [said(first, "record", part, acme, long), said(second, "transcribe", full, None, long)];
+        assert_eq!(ask(None, &records), [Code::NotCovered]);
+    }
+    // The summary came before the no. It is not sure that all of it, after the no, was said later.
+    let mut unsure = said(1, "record", part, None, long);
+    for (last, expected) in [(None, Vec::new()), (Some(3), vec![Code::SourceWithdrawn])] {
+        unsure.limits_until = last;
+        let records = [
+            unsure.clone(),
+            in_answer("2", line(2, 0, "record", Answer::Withdrawn)),
+            said(3, "record", full, None, long),
+            said(4, "transcribe", full, None, long),
+        ];
+        assert_eq!(ask(None, &records), expected, "{last:?}");
+    }
+    // His name is only claimed here, and he said it for all calls.
+    let claimed = call(vec![as_john(Evidence::Claim)]);
+    let mut needs = PurposeRule::new(About::Participant);
+    needs.level = Level::ContactConfirmed;
+    let mut made = needs.clone();
+    made.from = Some(purpose("record"));
+    let purposes = BTreeMap::from([(purpose("record"), needs), (purpose("transcribe"), made)]);
+    let rules = Rules::new(1, purposes).expect("good rules");
+    for (detail, until, code) in [(part, DAY, Code::NotCovered), (full, 0, Code::SourceExpired)] {
+        let mut weak = for_as_much(1, "record", detail, true);
+        let until = Time::from_unix(NOW + until);
+        weak.answer = Answer::Given { detail, from: Time::from_unix(NOW - 60), until };
+        let mut whole = said(2, "transcribe", full, None, long);
+        whole.evidence = vec![CONFIRMED];
+        assert_eq!(codes(&transcribe(&rules, &claimed, None, &[weak, whole])), [code]);
+    }
+    // "All of it" with less proof takes nothing back that had the proof.
+    for (evidence, expected) in [(Evidence::Claim, vec![Code::NotCovered]), (CONFIRMED, Vec::new())]
+    {
+        let less = for_as_much(1, "record", part, true);
+        let mut whole = said(2, "transcribe", full, None, long);
+        whole.evidence = vec![CONFIRMED];
+        let mut anew = for_as_much(3, "record", full, true);
+        anew.evidence = vec![evidence];
+        let records = [less, whole, anew];
+        assert_eq!(codes(&transcribe(&rules, &claimed, None, &records)), expected);
+    }
+    // The no to the source has ended for a summary only, and one yes is not enough for the whole.
+    let two = call(vec![somebody(), somebody()]);
+    let mut no = line(1, 0, "record", Answer::Withdrawn);
+    no.given_in = Some(AnswerId::new("1"));
+    let records = [
+        no,
+        said(2, "transcribe", full, None, long),
+        said(3, "record", part, None, long),
+        in_answer("4", line(4, 1, "transcribe", given())),
+    ];
+    let rules = rules_with_sources(Parties::One);
+    assert!(transcribe(&rules, &two, None, &[&records[..2], &records[3..]].concat()).is_yes());
+    assert_eq!(codes(&transcribe(&rules, &two, None, &records)), [Code::SourceWithdrawn]);
+}
+
+/// A yes to the source counts for a recipient if it names this one or none.
+#[test]
+fn a_yes_to_the_source_for_another_recipient_says_nothing() {
+    let (share, mut train) = (PurposeRule::new(About::Person), PurposeRule::new(About::Person));
+    train.from = Some(purpose("share"));
+    let purposes = BTreeMap::from([(purpose("share"), share), (purpose("train"), train)]);
+    let rules = Rules::new(1, purposes).expect("good rules");
+    let john = call(vec![as_john(CONFIRMED)]);
+    let train = purpose("train");
+    let (acme, globex) = (Recipient::new("acme"), Recipient::new("globex"));
+    for (of_source, expected) in [(None, 1), (Some(&acme), 1), (Some(&globex), 0)] {
+        let mut source = for_as_much(1, "share", Detail::Full, true);
+        let mut made = for_as_much(2, "train", Detail::Full, true);
+        (source.recipient, made.recipient) = (of_source.cloned(), Some(acme.clone()));
+        let mut question = Question::new(&train, &john);
+        question.recipient = Some(&acme);
+        let answer = may_i(&rules, &question, &[source, made], Time::from_unix(NOW));
+        let Decision::Yes(yes) = answer else { panic!("{answer:?}") };
+        assert_eq!(yes.sources.len(), expected, "{of_source:?}");
+    }
+}
+
+#[test]
+fn the_last_yes_to_the_source_says_for_how_much_also_if_it_is_weak() {
+    let (mut share, mut train) = (PurposeRule::new(About::Person), PurposeRule::new(About::Person));
+    (share.level, train.from) = (Level::ContactConfirmed, Some(purpose("share")));
+    let purposes = BTreeMap::from([(purpose("share"), share), (purpose("train"), train)]);
+    let made = Rules::new(1, purposes).expect("good rules");
+    let john = call(vec![as_john(CONFIRMED)]);
+    let mut weak = for_as_much(3, "share", Detail::Summary, false);
+    weak.evidence = vec![Evidence::Claim];
+    let records = [
+        for_as_much(1, "share", Detail::Full, true),
+        for_as_much(2, "train", Detail::Full, false),
+        weak,
+    ];
+    assert!(ask(&made, "train", &john, &records[..2]).is_yes());
+    assert_eq!(codes(&ask(&made, "train", &john, &records)), [Code::NotCovered]);
 }
