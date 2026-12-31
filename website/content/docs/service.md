@@ -141,22 +141,22 @@ systemctl status consent-server
 
 ## 5. Is it ready?
 
-`status` says that the program runs. **It does not say that it answers yes to anybody.** For that, ask it. On a machine with
-one of the tokens and with `ca.pem`:
+`status` says that the program runs. **It does not say that it answers yes to anybody.** For that, ask it. On a machine
+with `ca.pem`:
 
 <!-- docs-test: skip there is no server with this name -->
 ```sh
-consent-client request --url https://consent.example.internal:8445 \
-  --ca ca.pem --token-file recorder-1.token GET /health
+consent-client ready --url https://consent.example.internal:8445 --ca ca.pem
 ```
 
 ```text
 {"ready":true}
 ```
 
-`{"ready":false}` means that the server is [closed](@/docs/glossary.md#closed): it runs, but every answer is no. Let your
-monitoring send this request every minute, and call somebody if the answer is anything else than `true`. The command ends
-with 0 for `false` too, so look at the words.
+It needs no token. The command ends with 0 for `true`. If it is `false`, the server is [closed](@/docs/glossary.md#closed), or not
+sure of itself: it runs, but every answer is no. Then the command ends with 1, and with 3 if no server answers. Let your monitoring
+do this every minute, and call somebody if it fails twice.
+[Monitoring](@/docs/monitoring.md) has more: numbers, alarms, and what to do for each.
 
 ## What it writes to the log
 
@@ -169,6 +169,7 @@ with 0 for `false` too, so look at the words.
 | `consent-server: the database was behind the stop log` | An old database was put back, or the machine crashed | [What is different now](@/docs/restore.md#database-lost) |
 | `consent-server: the old rules and tokens stay:` | Your change was not taken, and the reason is there | [Correct the file](@/docs/rules.md#change), and reload |
 | `consent-server: the old certificate stays:` | The same, for the certificate | [Correct it](@/docs/tls.md#renew), and reload |
+| `CERTIFICATE ENDS:`, `CERTIFICATE EXPIRED:` | From 30 days before the end, at each start, after a reload and once a day. After the end nobody can connect | [Renew it](@/docs/tls.md#renew) |
 | `warning:` with `open disputes` and `holds` | Somebody has to decide | [Look at the list](@/docs/stop.md#hold) |
 | `warning:` | A setting is weaker than it could be | Read it once, and decide |
 
@@ -180,7 +181,7 @@ it listens.
 **The server trusts the clock of its machine.** From it come the times of each yes and each no. So let the machine get its time from the network
 (NTP). On most systems with systemd, `timedatectl` says `System clock synchronized: yes`.
 
-If the clock is earlier than the last entry in the journal, the server is not sure of it. Then every answer is no, and `/health` says `false`.
+If the clock is earlier than the last entry in the journal, the server is not sure of it. Then every answer is no, and `/ready` has the status 503.
 A no still counts. Do this at once, and do not wait until the clock has reached that entry:
 
 1. Set the clock right.
@@ -233,4 +234,5 @@ While the server restarts, a recorder goes on with the yes that it has, for a mi
 
 - [Certificates and keys](@/docs/tls.md), [tokens and rights](@/docs/tokens.md), [rules](@/docs/rules.md).
 - [Backup and restore](@/docs/restore.md): do this before the first real call.
+- [Monitoring](@/docs/monitoring.md): who hears of it when something is wrong.
 - [Connect a telephone system](@/docs/connect.md).

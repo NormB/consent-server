@@ -17,6 +17,10 @@ use consent_server::{
     describe_trust, identity, init, make_certificate, serve, serve_certificates, verify,
 };
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const LIMITS: &str = "\
 A yes means that consent of the quality that the rules ask for is on file. It \
 does not make a recording lawful.";
@@ -112,6 +116,10 @@ struct ServeOptions {
     /// The address to listen on.
     #[arg(long, default_value = "127.0.0.1:8445")]
     listen: SocketAddr,
+    /// Serve numbers about the server at /metrics on this loopback address, over plain HTTP. No
+    /// person and no call is in them.
+    #[arg(long, value_name = "ADDRESS")]
+    metrics: Option<SocketAddr>,
     /// The certificate of the server in PEM, with those that vouch for it. The file can
     /// have two, one with ML-DSA (FIPS 204) and a classical one, or the option is there
     /// twice. Each client gets the one that it can check.
@@ -530,24 +538,40 @@ fn run(options: ServeOptions) -> Outcome {
              release (POST /v1/release)."
         );
     }
+    warn_of_holds(&service)?;
+    eprintln!(
+        "consent-server: whoever joins is in the call from the report on. If it comes late, send \
+         since (POST /v1/sessions/ID/parties)"
+    );
+    eprintln!("consent-server: records are signed with {}", service.signing_algorithm().name());
+    let network = if let Some(address) = options.metrics {
+        let listener = listen(address)?;
+        eprintln!("consent-server: metrics on http://{}/metrics", listener.local_addr()?);
+        network.metrics(listener)
+    } else {
+        network
+    };
+    let listener = listen(options.listen)?;
+    let address = listener.local_addr()?;
+    let scheme = if options.allow_http { "http" } else { "https" };
+    eprintln!("consent-server: {scheme}://{address}");
+    let network = network.checkpoints_every(Duration::from_secs(options.checkpoint_interval));
+    Ok(serve(service, listener, network.ready(|| eprintln!("consent-server: ready")))?)
+}
+
+fn listen(address: SocketAddr) -> Result<TcpListener, String> {
+    TcpListener::bind(address).map_err(|error| format!("{address}: {error}"))
+}
+
+/// What waits for the staff.
+fn warn_of_holds(service: &Service) -> Outcome {
     if let Some((disputes, holds, oldest)) = service.count_holds()? {
         eprintln!(
             "warning: {disputes} open disputes and {holds} holds, the oldest since {oldest}. \
              Nothing that they reach is deleted before somebody ends them (GET /v1/holds)"
         );
     }
-    eprintln!(
-        "consent-server: whoever joins is in the call from the report on. If it comes late, send \
-         since (POST /v1/sessions/ID/parties)"
-    );
-    eprintln!("consent-server: records are signed with {}", service.signing_algorithm().name());
-    let listener = TcpListener::bind(options.listen)
-        .map_err(|error| format!("{}: {error}", options.listen))?;
-    let address = listener.local_addr()?;
-    let scheme = if options.allow_http { "http" } else { "https" };
-    eprintln!("consent-server: {scheme}://{address}");
-    let network = network.checkpoints_every(Duration::from_secs(options.checkpoint_interval));
-    Ok(serve(service, listener, network.ready(|| eprintln!("consent-server: ready")))?)
+    Ok(())
 }
 
 /// How a signed number is checked, or what can never be reached because it is not.

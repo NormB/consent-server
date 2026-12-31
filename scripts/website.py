@@ -78,9 +78,9 @@ UNTOUCHED = re.compile(r"<!--email_off-->.*?<!--/email_off-->", re.S)
 ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 LINK = re.compile(r"(\]\(|^\[[^\]]+\]:\s*)([^)\s]+)", re.M)
 # A crate with its version, as in a command, a sentence, an address or a manifest:
-# `consent-server@0.1.0-alpha.2`, `consent = "0.1.0"`.
+# `consent-server@0.1.0-alpha.2`, `consent = "0.1.0"`, `consent-server_0.1.0-1_arm64.deb`.
 VERSIONED = re.compile(
-    r"\b(consent(?:-server|-client)?)(?:[@/ -]|-v| = (?:\{ version = )?(?:\"|&quot;)=?)(\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?)"
+    r"\b(consent(?:-server|-client)?)(?:[@/ :_-]|-v| = (?:\{ version = )?(?:\"|&quot;)=?)(\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?)"
 )
 EXPIRES = re.compile(r"^Expires: (\S+)$", re.M)
 

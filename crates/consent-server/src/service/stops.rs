@@ -16,8 +16,8 @@ use crate::error::Refusal;
 use crate::members::{Members, read_by_members};
 use crate::model::{About, Act, AnswerWord, Found};
 use crate::store::{
-    Change, DatabaseWord, LOST_CALL, LOST_SINCE, Order, Party, Session, Store, Stories, Taken,
-    handles_of, noes_of_line, person_code,
+    Change, DatabaseWord, HOLDS, LOST_CALL, LOST_SINCE, Order, Party, Session, Store, Stories,
+    Taken, handles_of, noes_of_line, person_code,
 };
 
 /// How many wrong references one client of a caller can send in a minute, and all of
@@ -33,13 +33,6 @@ const MAX_ENTRIES: u64 = 1000;
 /// What a deletion says to somebody who agreed for all calls.
 const FOR_ALL_CALLS: &str = "a yes for all calls still counts. A withdrawal by session and party in \
                              another call of this person ends it";
-/// Each dispute that is open and each conversation on hold. If nobody knows since when one is on
-/// hold, it is since it began.
-const HOLDS: &str = "(SELECT 1 AS is_dispute, id AS name, time AS since, session FROM dispute
-        WHERE closed IS NULL
-    UNION ALL SELECT 0, hold, coalesce(held_since, began), id FROM session
-        WHERE hold IS NOT NULL
-    UNION ALL SELECT 0, 'two-stories', stories, id FROM session WHERE stories IS NOT NULL)";
 
 #[derive(Debug)]
 pub(crate) struct Withdraw {
@@ -65,7 +58,7 @@ read_by_members!(Withdraw);
 
 impl Withdraw {
     fn read(mut from: Members) -> Self {
-        let read = |from: &mut Members, name: &str| from.one::<String>(name);
+        let read = |from: &mut Members, name: &'static str| from.one::<String>(name);
         // Without a good one it is each use, and each recipient.
         let mut purpose_ = read(&mut from, "purpose");
         if let Some(Err(why)) = purpose_.as_deref().map(purpose) {
@@ -544,12 +537,19 @@ impl Service {
             count = row.get(4)?;
             let is_dispute = row.get(0)?;
             let name = if is_dispute { "dispute" } else { "reason" };
-            found.push(json!({
+            let (word, since): (String, u64) = (row.get(1)?, row.get(2)?);
+            let session: Option<String> = row.get(3)?;
+            let mut one = json!({
                 "kind": if is_dispute { "dispute" } else { "hold" },
-                name: row.get::<_, String>(1)?,
-                "since": to_text(row.get(2)?),
-                "session": row.get::<_, Option<String>>(3)?,
-            }));
+                name: word,
+                "since": to_text(since),
+                "session": session,
+            });
+            if let Some(session) = session.filter(|_| !is_dispute) {
+                let act = store.who_held(&session, &word, since)?;
+                (one["by"], one["note"]) = (act["by"].clone(), act["note"].clone());
+            }
+            found.push(one);
         }
         Ok(json!({"count": count, "holds": found}))
     }
@@ -561,14 +561,8 @@ impl Service {
     ///
     /// If the database cannot be read.
     pub fn count_holds(&self) -> Result<Option<(u64, u64, String)>, Error> {
-        let sql = format!(
-            "SELECT count(*) FILTER (WHERE is_dispute),
-            count(*) FILTER (WHERE NOT is_dispute), min(since) FROM {HOLDS}"
-        );
-        let store = self.store();
-        let (disputes, holds, oldest): (_, _, Option<u64>) =
-            store.db().query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-        Ok(oldest.map(|since| (disputes, holds, to_text(since))))
+        let waiting = self.store().waiting_for_staff()?;
+        Ok(waiting.oldest.map(|since| (waiting.disputes, waiting.holds, to_text(since))))
     }
 
     /// A dispute with everything that somebody has to look at: the calls in which the
@@ -591,10 +585,14 @@ impl Service {
             Ok(json!({"session": row.get::<_, String>(0)?, "began": to_text(row.get(1)?)}))
         })?;
         let calls: Vec<Value> = calls.collect::<Result<_, _>>()?;
+        let (outcome, act) = store.who_closed(id)?.unwrap_or_default();
         Ok(json!({
             "dispute": id,
             "opened": to_text(time),
             "closed": closed.map(to_text),
+            "outcome": outcome,
+            "by": act["by"],
+            "reason": act["reason"],
             "person": person,
             "calls": calls,
             "records": handles_of(db, id)?,

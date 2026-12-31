@@ -20,6 +20,7 @@ mod http;
 mod json_error;
 mod members;
 mod messages;
+mod metrics;
 mod model;
 mod place;
 mod rules_file;

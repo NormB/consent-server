@@ -38,6 +38,10 @@ all of them.
    scripts/check-rtpengine.sh   # the gate with a real rtpengine; needs Docker
    ```
 
+   For a change to `packaging/`, or to how the programs are built, run
+   `scripts/programs.py build consent-server`, the same with `consent-client`, and
+   `scripts/try-programs.sh archives`. They need Docker and `dpkg-deb`. The workflow
+   "Programs" also tests the container image and the Debian packages.
 4. If somebody who uses the project would notice the change, add an
    [entry](#changelog-entries) under `[Unreleased]` in
    [CHANGELOG.md](CHANGELOG.md).
@@ -211,7 +215,8 @@ have; GPL, LGPL and AGPL are not among them. New versions are taken as soon as
 they are released: Dependabot proposes them once a week, and CI has to pass.
 
 Actions in workflows are pinned by commit. The tools in `scripts/tools.sh` are
-pinned by SHA-256 and updated by hand. OSV-Scanner looks for known vulnerabilities in
+pinned by SHA-256 and updated by hand, and so are the container images that
+`scripts/programs.py` and `scripts/try-programs.sh` name. OSV-Scanner looks for known vulnerabilities in
 the lock file, and CodeQL reads the code, every night and on the pull requests of others.
 Before a pull request of the owner, `scripts/before-pr.sh` runs OSV-Scanner.
 

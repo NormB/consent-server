@@ -20,6 +20,36 @@ use crate::{Error, files};
 const ML_DSA: [SignatureScheme; 3] =
     [SignatureScheme::ML_DSA_44, SignatureScheme::ML_DSA_65, SignatureScheme::ML_DSA_87];
 
+/// For each kind of certificate the time at which it, or one that vouches for it, ends first, in
+/// seconds since 1970.
+pub(crate) type Ends = Vec<(&'static str, u64)>;
+
+/// From how many days before its end the server warns of a certificate.
+const WARN_DAYS: u64 = 30;
+const DAY: u64 = 24 * 60 * 60;
+
+/// What the operator has to hear of certificates that end soon or have ended at `now`.
+pub(crate) fn notes_of_ends(ends: &Ends, now: u64) -> impl Iterator<Item = String> {
+    ends.iter().filter(move |(_, end)| *end <= now.saturating_add(WARN_DAYS * DAY)).map(
+        move |(kind, end)| {
+            let (word, verb) = if *end <= now { ("EXPIRED", "ended") } else { ("ENDS", "ends") };
+            let time = crate::clock::to_text(end.saturating_mul(1000));
+            format!(
+                "CERTIFICATE {word}: the {kind} certificate for TLS, or one that vouches for it, \
+                 {verb} at {time}. Put a new one in its place, and send the signal SIGHUP"
+            )
+        },
+    )
+}
+
+/// What the files say.
+pub(crate) struct Loaded {
+    pub(crate) config: Arc<ServerConfig>,
+    /// What the operator is to hear.
+    pub(crate) notes: Vec<String>,
+    pub(crate) ends: Ends,
+}
+
 /// The certificates of the server with their keys. They are read at the start and at
 /// each SIGHUP.
 #[derive(Debug, Clone)]
@@ -48,8 +78,8 @@ impl Tls {
         self
     }
 
-    /// Reads the files. With the configuration comes what the operator is to hear.
-    pub(crate) fn load(&self) -> Result<(Arc<ServerConfig>, Vec<String>), Error> {
+    /// Reads the files.
+    pub(crate) fn load(&self) -> Result<Loaded, Error> {
         let provider = Arc::new(provider(self.allow_classical));
         let mut pairs: Vec<Pair<'_>> = Vec::new();
         for (certificates, keys) in &self.pairs {
@@ -85,6 +115,8 @@ impl Tls {
             // The groups with ML-KEM are defined for this version only.
             &[&rustls::version::TLS13]
         };
+        let kind = |pair: &Pair<'_>| if pair.is_ml_dsa { "ml-dsa" } else { "classical" };
+        let ends = pairs.iter().map(|pair| (kind(pair), pair.end)).collect();
         let keys = pairs.into_iter().map(|pair| Arc::new(pair.certified)).collect();
         let mut config = ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(versions)
@@ -92,7 +124,7 @@ impl Tls {
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(Certificates(keys)));
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Ok((Arc::new(config), notes))
+        Ok(Loaded { config: Arc::new(config), notes, ends })
     }
 }
 
@@ -102,6 +134,8 @@ struct Pair<'a> {
     /// The place of the certificate among those of the file, from 1.
     number: usize,
     is_ml_dsa: bool,
+    /// When the first one of its chain ends, in seconds since 1970.
+    end: u64,
     certified: CertifiedKey,
 }
 
@@ -172,11 +206,14 @@ fn read_pairs<'a>(
         for at in &chain {
             in_a_chain[*at] = true;
         }
+        let ends = chain.iter().map(|at| parsed[*at].validity().not_after.timestamp());
+        let end = ends.min().and_then(|end| u64::try_from(end).ok()).unwrap_or_default();
         let chain = chain.into_iter().map(|at| certificates[at].clone()).collect();
         pairs.push(Pair {
             file,
             number: own + 1,
             is_ml_dsa: key.choose_scheme(&ML_DSA).is_some(),
+            end,
             certified: CertifiedKey::new(chain, key),
         });
     }
@@ -329,10 +366,46 @@ mod tests {
         (certificate, key)
     }
 
+    fn new_p256() -> KeyPair {
+        KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("a key")
+    }
+
+    #[test]
+    fn a_certificate_is_named_from_30_days_before_the_first_end_of_its_chain() {
+        const DAY: u64 = 86_400;
+        let now = 1_798_034_551;
+        let said = |days: u64| {
+            super::notes_of_ends(&vec![("classical", now + days * DAY)], now).collect::<Vec<_>>()
+        };
+        assert_eq!(said(31), Vec::<String>::new());
+        assert!(said(30)[0].starts_with("CERTIFICATE ENDS: the classical "), "{:?}", said(30));
+        assert!(said(30)[0].contains("ends at 2027-01-22T14:02:31Z"), "{:?}", said(30));
+        assert!(said(0)[0].starts_with("CERTIFICATE EXPIRED: "), "{:?}", said(0));
+
+        // The one between it and the root ends before it.
+        let (root_key, middle_key, key) = (new_p256(), new_p256(), new_p256());
+        let until = |name: &str, days: u64| {
+            let mut params = named(name);
+            let end = i64::try_from(now + days * DAY).expect("a time");
+            params.not_after = time::OffsetDateTime::from_unix_timestamp(end).expect("a time");
+            params
+        };
+        let (mut root, mut middle) = (until("root", 900), until("middle", 5));
+        root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        middle.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let middle_pem = middle.signed_by(&middle_key, &Issuer::new(root, root_key));
+        let own = until("own", 90).signed_by(&key, &Issuer::new(middle, middle_key));
+        let chain = own.expect("a certificate").pem() + &middle_pem.expect("an authority").pem();
+        let pair = written(&chain, &key.serialize_pem());
+        let loaded = Tls::new(vec![pair.clone()]).load().map(|loaded| loaded.ends);
+        std::fs::remove_dir_all(pair.0.parent().expect("a directory")).expect("removed");
+        assert_eq!(loaded, Ok(vec![("classical", now + 5 * DAY)]));
+    }
+
     /// Loads pairs of files and removes them. A name of a file in an error is short.
     fn load(pairs: &[(PathBuf, PathBuf)]) -> Result<Arc<ServerConfig>, String> {
         let loaded = Tls::new(pairs.to_owned()).allow_classical().load();
-        let mut loaded = loaded.map(|(config, _)| config).map_err(|error| error.to_string());
+        let mut loaded = loaded.map(|loaded| loaded.config).map_err(|error| error.to_string());
         for (number, (certificate, _)) in pairs.iter().enumerate() {
             let place = certificate.parent().expect("a directory");
             let short = format!("{}/", number + 1);

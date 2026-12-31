@@ -43,6 +43,8 @@ check "refused text and license headers" python3 -I scripts/scan_forbidden.py tr
 check "tests of the text scan and the sign-off check" python3 -I scripts/test_scripts.py --quiet
 check "tests of the website builder" python3 -I scripts/test_website.py --quiet
 check "tests of the runner of the pages' commands" python3 -I scripts/test_try_it.py --quiet
+check "tests of the build of the programs" python3 -I scripts/test_programs.py --quiet
+check "tests of the example in Python" python3 -I scripts/test_ask.py --quiet
 check "tests of the release script" python3 -I scripts/test_release.py --quiet
 check "tests of the proof after a merge and the gate of a release" python3 -I scripts/test_proven_tree.py --quiet
 check "tests of the changelog check" python3 -I scripts/test_changelog.py --quiet

@@ -224,6 +224,19 @@ Four things that are easy to get wrong:
   have, and ask new questions.
 - **Do not wait for a message.** The server sends none. If your recorder does not ask, it hears nothing of a no.
 
+In Python, [`examples/ask.py`](https://github.com/NormB/consent-server/blob/main/examples/ask.py) does all of the table
+[above](#in-short) but the last row, in some hundred lines to copy from. It needs no package, but a Python with OpenSSL
+3.5 or later, as Debian 13 has it: `python3 -c "import ssl; print(ssl.OPENSSL_VERSION)"` shows it. In the folder of the trial:
+
+<!-- docs-test: skip an older Python cannot connect, and check-docs.sh runs it over plain HTTP -->
+```sh
+python3 ask.py record --token-file recorder.token "$(cat call)"
+```
+
+For another language, [`contract/openapi.json`](https://github.com/NormB/consent-server/blob/main/contract/openapi.json)
+describes every request and answer for tools that make a client. **Look at what such a client does with a member that it does
+not know:** it has to go on without it, because a later version can have more.
+
 In Rust, the [library](https://github.com/NormB/consent-server/blob/main/crates/consent-client/README.md#the-library)
 does the counting and the change of the epoch for you.
 

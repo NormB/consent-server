@@ -40,6 +40,12 @@ toml = { version = "1.2.3", default-features = false, features = ["display", "pa
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
 x509-parser = "0.18.1"
 
+# Only for the program: with the allocator of musl each answer takes about half as much
+# processor time again. `override` is for the C code, SQLite and AWS-LC. The library does
+# not name the crate, so a program that uses the library does not link it.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "3.7.3", features = ["override"] }
+
 [dev-dependencies]
 # By path only, so it is left out of what is published.
 consent-client = { path = "../consent-client", default-features = false }

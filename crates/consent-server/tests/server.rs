@@ -184,13 +184,195 @@ fn with_a_clock_before_the_last_entry_every_answer_is_no() {
     assert!(server.is_yes(&call, "record"));
     server.advance(-HOUR);
     assert_eq!(server.why(&call, "record"), ["not-ready"]);
-    assert_eq!(server.get("recorder", "/health")["ready"], false);
+    assert_eq!(server.not_ready().as_deref(), Some("clock-behind"));
     assert_eq!(server.press(&call, 0, &yes()), Err((503, "not-ready".to_owned())));
     // Somebody can still stop.
     let stop = json!({"session": call, "party": 0});
     server.post("website", "/v1/withdrawals", &stop).expect("done");
     server.advance(HOUR + SECOND);
     assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+}
+
+/// A load balancer that takes a server out would keep each stop from it.
+#[test]
+fn a_closed_server_is_healthy_and_not_ready_and_takes_a_stop() {
+    let mut server = Server::start("closed");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &yes()).expect("filed");
+    assert_eq!(server.get("recorder", "/health"), json!({"ready": true}));
+    assert_eq!(server.not_ready(), None);
+    server.restart(|files| {
+        let log = files.place.join("stop-log");
+        std::fs::rename(&log, files.place.join("lost")).expect("moved");
+        std::fs::create_dir(&log).expect("an empty disk");
+        std::fs::set_permissions(&log, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("the mode");
+    });
+    assert_eq!(server.not_ready().as_deref(), Some("closed"));
+    assert_eq!(server.get("recorder", "/health"), json!({"ready": false}));
+    assert_eq!(server.ask_metrics("/alive"), "alive\n");
+    let stop = json!({"session": call, "party": 0});
+    let done = server.post("website", "/v1/withdrawals", &stop).expect("the stop counts");
+    assert_eq!(done["done"], true);
+    let release = json!({"by": "Ann", "reason": "a new disk", "database": "current"});
+    server.post("staff", "/v1/release", &release).expect("open");
+    assert_eq!(server.not_ready(), None);
+    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+}
+
+/// The value of a line of the metrics.
+fn metric(text: &str, name: &str) -> u64 {
+    let value = |line: &str| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok();
+    text.lines().find_map(value).unwrap_or_else(|| panic!("no {name} in {text}"))
+}
+
+#[test]
+fn the_metrics_say_what_waits_and_name_nobody() {
+    let mut server = Server::start("metrics");
+    server.john_is_known();
+    let call = server.call(Some(JOHN), JANES_NUMBER);
+    server.ask(&call, "record");
+    server.press(&call, 0, &yes()).expect("filed");
+    let decision = server.ask(&call, "record")["decision"].clone();
+    let renew = format!("/v1/decisions/{}/renew", decision.as_str().expect("a name"));
+    server.post("recorder", &renew, &json!({})).expect("a yes");
+    for _ in 0..3 {
+        server.post("recorder", "/v1/nothing", &json!({})).expect_err("refused");
+    }
+    let text = server.metrics();
+    let reasons = ["storage-failed", "closed", "clock-behind", "clock-ahead"];
+    let not_ready = |text: &str| {
+        reasons.map(|why| metric(text, &format!(r#"consent_not_ready{{reason="{why}"}}"#)))
+    };
+    assert_eq!(not_ready(&text), [0; 4]);
+    assert_eq!(metric(&text, r#"consent_answers_total{answer="yes"}"#), 2);
+    assert_eq!(metric(&text, r#"consent_answers_total{answer="no"}"#), 1);
+    assert_eq!(metric(&text, r#"consent_no_reasons_total{reason="no-record"}"#), 1);
+    assert_eq!(metric(&text, r#"consent_refusals_total{code="not-found"}"#), 3);
+    for kind in ["ml-dsa", "classical"] {
+        let name =
+            format!(r#"consent_tls_certificate_end_timestamp_seconds{{certificate="{kind}"}}"#);
+        // The clock of this test is a month ahead, and the certificates last two days.
+        let end = i64::try_from(metric(&text, &name)).expect("a time") * SECOND;
+        let now = i64::try_from(server.now()).expect("a time") - 30 * DAY;
+        assert!(
+            (now + DAY..=now + 2 * DAY + MINUTE).contains(&end),
+            "{kind}: {end}, and it is {now}"
+        );
+    }
+    let empty = ["open_disputes", "holds", "oldest_hold_timestamp_seconds", "deletions_waiting"];
+    for name in empty.into_iter().chain(["stops_not_copied", "metrics_read_errors_total"]) {
+        assert_eq!(metric(&text, &format!("consent_{name}")), 0, "{name}");
+    }
+
+    let since = server.now() / 1000;
+    let hold = json!({"by": "A. Clerk", "reason": "billing"});
+    server.post("staff", &format!("/v1/sessions/{call}/hold"), &hold).expect("on hold");
+    server.advance(MINUTE);
+    let dispute = json!({"session": call, "party": 0});
+    server.post("website", "/v1/disputes", &dispute).expect("a dispute");
+    // The numbers are there while each answer is no: then somebody needs them.
+    server.advance(-HOUR);
+    let text = server.metrics();
+    assert_eq!(not_ready(&text), [0, 0, 1, 0]);
+    assert_eq!(metric(&text, "consent_open_disputes"), 1);
+    assert_eq!(metric(&text, "consent_holds"), 1);
+    let oldest = metric(&text, "consent_oldest_hold_timestamp_seconds");
+    assert!((since..since + 60).contains(&oldest), "{oldest}, and not {since}");
+    for name in [JOHN, JANES_NUMBER, &call, "recorder", "A. Clerk"] {
+        assert!(!text.contains(name), "{name}: {text}");
+    }
+    server.stop();
+    // The next start says the same.
+    let service = Service::open(&server.files.places(), None, Clock::default(), None);
+    let waiting = service.expect("a service").count_holds().expect("a count");
+    let (disputes, holds, said) = waiting.expect("some wait");
+    assert_eq!((disputes, holds, ms(&said.into()) / 1000), (1, 1, oldest));
+}
+
+#[test]
+fn metrics_are_served_on_this_machine_only() {
+    let files = common::Files::new("metrics-everywhere", RULES);
+    let service = Service::open(&files.places(), None, Clock::default(), None).expect("a service");
+    let listen = |address: &str| TcpListener::bind(address).expect("a port");
+    let options = Options::https(common::tls()).metrics(listen("0.0.0.0:0"));
+    let error = consent_server::serve(service, listen("127.0.0.1:0"), options);
+    assert!(error.expect_err("refused").to_string().contains("loopback"));
+}
+
+#[test]
+fn staff_see_who_set_a_hold_and_who_closed_a_dispute() {
+    let mut server = Server::start("who-did-it");
+    let call = server.call(None, JANES_NUMBER);
+    let hold = format!("/v1/sessions/{call}/hold");
+    let first = json!({"by": "Ann", "reason": "billing", "note": "invoice 12"});
+    server.post("staff", &hold, &first).expect("on hold");
+    let shown = |server: &Server| {
+        let one = server.get("staff", "/v1/holds")["holds"][0].clone();
+        (one["by"].clone(), one["note"].clone())
+    };
+    assert_eq!(shown(&server), (json!("Ann"), json!("invoice 12")));
+    server.advance(MINUTE);
+    server.post("staff", &format!("{hold}/end"), &json!({"by": "Ann"})).expect("ended");
+
+    let dispute = json!({"session": call, "party": 0});
+    let opened = server.post("website", "/v1/disputes", &dispute).expect("a dispute");
+    let path = format!("/v1/disputes/{}", opened["dispute"].as_str().expect("a name"));
+    let details = |server: &Server| {
+        let found = server.get("staff", &path);
+        json!([found["outcome"], found["by"], found["reason"]])
+    };
+    assert_eq!(details(&server), json!([null, null, null]));
+    let open = server.get("staff", "/v1/holds")["holds"][0].clone();
+    assert_eq!((&open["kind"], open.get("by")), (&json!("dispute"), None));
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+
+    let close = json!({"by": "Bob", "reason": "called back", "outcome": "same-person"});
+    server.post("staff", &format!("{path}/close"), &close).expect("closed");
+    assert_eq!(details(&server), json!(["same-person", "Bob", "called back"]));
+    server.advance(MINUTE);
+    let second = json!({"by": "Carl", "reason": "billing"});
+    server.post("staff", &hold, &second).expect("on hold");
+    assert_eq!(shown(&server), (json!("Carl"), Value::Null));
+
+    // A restore does both again, and nobody knows any more who did it. It must not be Ann, who set the
+    // hold before.
+    server.restart(|files| files.restore(&backup));
+    assert_eq!(server.get("staff", "/v1/holds")["count"], 1);
+    assert_eq!(shown(&server), (Value::Null, Value::Null));
+    assert_eq!(details(&server), json!(["same-person", null, null]));
+    server.stop();
+}
+
+#[test]
+fn an_error_names_the_member_and_never_repeats_what_was_sent() {
+    let server = Server::start("which-member");
+    let call = server.call(None, JANES_NUMBER);
+    let say = |path: &str, body: Value| match server
+        .client("switchboard")
+        .request("POST", path, &body)
+    {
+        Err(Error::Refused { status: 400, code, detail, .. }) if code == "bad-request" => detail,
+        other => panic!("{path} {body}: {other:?}"),
+    };
+    let evidence = format!("/v1/sessions/{call}/evidence");
+    let said = say("/v1/sessions", json!({"partys": []}));
+    assert!(
+        said.contains(": `partys`, expected one of `call_ids`, `recorder`, `parties`"),
+        "{said}"
+    );
+    let said = say("/v1/sessions", json!({"parties": [{"kind": "human", "name": "John"}]}));
+    assert!(said.contains(": `name`, expected one of `kind`, `since`, `leg`"), "{said}");
+    let said = say(&evidence, json!({"party": 0, "by": "key-press", "answers": {}, "At": 1}));
+    assert!(said.contains("`party`, ") && !said.contains("`At`"), "{said}");
+    let said = say("/v1/sessions", json!({"parties": [], "recorder": 12_025_550_123_u64}));
+    assert!(said.starts_with("recorder: ") && !said.contains("2025550123"), "{said}");
+    // A request that can have a stop in it is read member by member.
+    let said = say("/v1/withdrawals", json!({"session": call, "party": JANES_NUMBER}));
+    assert!(said.starts_with("party: a value has the wrong type or form"), "{said}");
+    assert!(!said.contains(JANES_NUMBER), "{said}");
 }
 
 #[test]
@@ -682,7 +864,7 @@ fn a_report_that_is_refused_closes_nothing() {
             let path = format!("/v1/sessions/{call}/parties{place}");
             let refused = server.post("switchboard", &path, &body).expect_err("refused");
             assert!((400..500).contains(&refused.0), "{path} {body} {refused:?}");
-            assert_eq!(server.get("recorder", "/health")["ready"], true, "{path} {body}");
+            assert!(server.is_ready(), "{path} {body}");
             // That somebody joins is a stop, and so is the name of somebody who is known.
             let is_named = body["taken_for"] == "somebody";
             joined += usize::from(place.is_empty()) + usize::from(is_named);
@@ -1372,11 +1554,11 @@ fn an_open_dispute_and_a_hold_are_listed_and_keep_the_call_until_they_end_and_no
     );
     assert_eq!(agreed(&server)["held"], true);
     server.restart(|_| ());
-    // The oldest first, and no word of the staff.
+    // The oldest first, and who set the hold.
     let list = server.get("staff", "/v1/holds");
     let mut expected = json!({"count": 2, "holds": [
         {"kind": "dispute", "dispute": opened.rsplit('/').next(), "session": call},
-        {"kind": "hold", "reason": "billing", "session": later},
+        {"kind": "hold", "reason": "billing", "session": later, "by": "A. Clerk", "note": "case 17"},
     ]});
     for place in 0..2 {
         expected["holds"][place]["since"] = list["holds"][place]["since"].clone();

@@ -22,11 +22,13 @@
 # question. The record is then "before-pr-x86_64", and a release needs no run of CI on
 # GitHub. The work stays there in ~/before-pr/, for the next time.
 #
-# Not here: CodeQL, and links to other sites. GitHub does them on main.
+# Not here: CodeQL, and links to other sites. GitHub does them on main. The image, the
+# Debian packages and their unit are tried on GitHub, which has machines to throw away.
 #
 # It gets the pinned tools itself, but not osv-scanner and, on aarch64,
 # cargo-mutants and cargo-fuzz (scripts/tools.sh has them for x86_64 alone). A change
-# to the recorder needs Docker.
+# to the recorder needs Docker, and so do the programs of a release (scripts/programs.py),
+# with dpkg-deb beside it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -97,6 +99,11 @@ ln -s "$TMPDIR" target/tmp
 nice scripts/check-rust.sh
 EOF
 }
+programs() {
+  python3 -I scripts/programs.py build consent-server &&
+    python3 -I scripts/programs.py build consent-client &&
+    scripts/try-programs.sh archives
+}
 fuzz() {
   local target targets
   targets="$(scripts/fuzz.sh list)"
@@ -123,6 +130,9 @@ part "commands of the docs" commands_of_the_docs
 part "website" website
 if touches '^crates/consent-client/|^crates/consent-server/src/|^Cargo\.|^scripts/check-rtpengine\.sh$|^\.github/workflows/recorder\.yml$'; then
   part "rtpengine" scripts/check-rtpengine.sh
+fi
+if touches '^(crates|packaging)/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^scripts/(programs\.py|(publish-image|try-programs)\.sh)$|^website/static/try\.sh$|^\.github/workflows/programs\.yml$'; then
+  part "programs" programs
 fi
 if touches '^(fuzz|\.clusterfuzzlite)/|^crates/consent-(client|server)/src/|^\.github/workflows/fuzz\.yml$'; then
   part "fuzz" fuzz

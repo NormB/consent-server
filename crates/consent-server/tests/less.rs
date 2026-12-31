@@ -482,6 +482,41 @@ fn a_yes_for_less_of_somebody_else_limits_nobody() {
     assert!(is_yes(&server, &call, "record", None, "full"));
 }
 
+/// The call in which he agreed for one day is deleted. Staff find somebody else in a third call, and then
+/// nobody can say who that was in the deleted one: it can have been John.
+#[test]
+fn a_yes_that_nobody_can_place_is_no_yes_and_still_limits() {
+    let server = start("less-not-placed");
+    let first = johns(&server);
+    say(&server, &first, "train", &json!({"scope": "all", "days": 60}));
+    server.advance(MINUTE);
+    let deleted = johns(&server);
+    say(&server, &deleted, "train", &json!({"scope": "all", "days": 1}));
+    let own = server.press(&deleted, 0, &json!({"record": true})).expect("filed");
+    server.post("switchboard", &format!("/v1/sessions/{deleted}/end"), &json!({})).expect("over");
+    let day = &server.time()[..10];
+    let body = json!({"reference": own["reference"], "call_date": day, "delete": true});
+    let done = server.post("website", "/v1/withdrawals", &body).expect("deleted");
+    assert_eq!(done["own_data"]["state"], "removed");
+    let same_day = johns(&server);
+    assert!(is_yes(&server, &same_day, "train", None, "full"));
+    server.advance(2 * DAY);
+    let after = johns(&server);
+    assert!(!is_yes(&server, &after, "train", None, "full"), "the day is over");
+    let third = johns(&server);
+    let body = json!({"session": third, "party": 0});
+    let dispute = server.post("website", "/v1/disputes", &body).expect("opened");
+    let path = format!("/v1/disputes/{}/close", dispute["dispute"].as_str().expect("a name"));
+    let body = json!({
+        "by": "A. Clerk", "reason": "asked", "outcome": "other-person", "calls": [third],
+    });
+    server.post("staff", &path, &body).expect("closed");
+    let asked = json!({"purpose": "train"});
+    let told = server.post("recorder", &format!("/v1/sessions/{after}/agreed"), &asked);
+    assert_eq!(told.expect("told")["intervals"], json!([]));
+    assert!(!is_yes(&server, &after, "train", None, "full"));
+}
+
 /// Staff found that it was not Jane, and then the line gets the name of John, who had said it.
 #[test]
 fn a_yes_for_less_stays_with_its_line_when_the_name_was_wrong() {

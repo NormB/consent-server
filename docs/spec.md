@@ -249,7 +249,7 @@ decision that got a no before.
 | SRV-241 | A stop with a member that is wrong, not known or there twice MUST count, as far as it can be read and otherwise for everything and for all calls, and is refused all the same. A purpose with a yes and a no in one answer is a no. An objection, a dispute and somebody who joins count in the same way. | `a_withdrawal_and_a_doubled_answer_count_as_a_no` |
 | SRV-242 | An act that the stop log has MUST NOT be added to it again, whenever the process ended. | `an_act_that_the_stop_log_has_already_is_not_added_again` |
 | SRV-243 | If an older copy was in use, and then a newer one is restored, a no from the time between MUST be later than each yes of the newer one. | `a_newer_copy_after_an_older_one_brings_no_yes_back` |
-| SRV-244 | When a name goes, a line MUST get one no for each purpose and recipient, however often it was said. | `repeated_noes_of_a_person_do_not_grow_with_the_yeses_of_others` |
+| SRV-244 | When a name goes, a line MUST get one no for each purpose and recipient, however often it was said. After a restore it can be more (SRV-363). | `repeated_noes_of_a_person_do_not_grow_with_the_yeses_of_others` |
 | SRV-245 | While the server is closed, it MUST NOT write to the stop log, and MUST NOT say that a stop is in it. | `a_closed_server_claims_no_second_copy` |
 | SRV-246 | An act that the database cannot read MUST be read from the stop log and written back. A deletion and an erasure MUST be done beside it, and MUST NOT take it out. | `an_act_that_the_database_cannot_read_comes_from_the_stop_log` |
 | SRV-247 | An erasure MUST find a person of whom only a record, an objection or a dispute is there. | `an_erasure_finds_somebody_who_only_objected` |
@@ -346,6 +346,17 @@ decision that got a no before.
 | SRV-343 | If a person is erased who said for less than a line had agreed to, the line MUST get a no in the place of that, for this purpose and recipient. | `what_a_person_agreed_to_for_less_stays_with_the_line_when_they_are_erased` |
 | SRV-344 | The same MUST hold for what somebody else said on a line in the name of the person. | `what_somebody_else_said_for_less_stays_with_the_line_when_the_person_is_erased` |
 | SRV-345 | If it is not sure which of a no to a source and a yes to it for less was said later (SRV-263), the yes is none and MUST still limit what is made from the source. | `a_yes_to_the_source_for_less_that_came_right_after_a_no_still_limits` |
+| SRV-350 | The numbers for the operator MUST be served on a loopback address only, MUST be there while the server is not ready, and MUST NOT name a person, a number, a call or a program. | `the_metrics_say_what_waits_and_name_nobody` |
+| SRV-351 | A hold and a closed dispute MUST be shown with who did it and why, to the right `audit` alone. If a restore lost that, it MUST be shown as not known, and never as that of an earlier one. | `staff_see_who_set_a_hold_and_who_closed_a_dispute` |
+| SRV-352 | An error about a member MUST name it and what is expected, and MUST NOT repeat a value, or a name that does not look like one of the interface. | `an_error_names_the_member_and_never_repeats_what_was_sent` |
+| SRV-353 | From 30 days before a certificate or one of its chain ends, the server MUST say so at each start, at each reload and once a day. | `a_certificate_is_named_from_30_days_before_the_first_end_of_its_chain` |
+| SRV-364 | Acts that are done again MUST NOT give a line a no twice that it got when a name went (SRV-363). | `a_line_gets_no_no_twice_when_an_erasure_is_done_again` |
+| SRV-408 | A yes for all calls whose own call is deleted MUST be no yes any more when staff find somebody else in a dispute about all calls, and MUST go on limiting the other ones (LIB-433). | `a_yes_that_nobody_can_place_is_no_yes_and_still_limits` |
+| SRV-409 | A release MUST NOT remove the data of a call whose deletion waits for a hold or a dispute, whatever the closed server heard about it. | `a_release_removes_no_data_that_a_dispute_keeps` |
+| SRV-363 | When a name goes, a line MUST get each no that was filed again after a restore or a release, and the first one after them: another copy can have a yes that is not here (SRV-244). | `a_no_beside_a_yes_that_is_only_in_another_copy_stays_when_the_name_goes` |
+| SRV-356 | `/alive`, at the address of the numbers, MUST answer without waiting for the database. | `whether_the_server_is_alive_waits_for_nothing` |
+| SRV-355 | While every answer is no, `/ready` MUST have the status 503 with the reason, `/health` MUST have 200, and a stop MUST count. | `a_closed_server_is_healthy_and_not_ready_and_takes_a_stop` |
+| SRV-354 | `contract/openapi.json` MUST have each address with its right, each member and each code of the interface, and nothing else. | `every_address_of_the_contract_is_there_and_needs_the_right_that_it_names` |
 | SRV-338 | A call whose data was removed MUST get nobody and no answer by a release. | `nobody_joins_a_call_that_was_removed` |
 | SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |
 | SRV-166 | A basis MUST NOT be offered after the day of its review. | `a_basis_ends_with_its_review` |

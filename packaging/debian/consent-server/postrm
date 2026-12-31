@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-FileCopyrightText: The consent-server contributors
+set -e
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+fi
+if [ "$1" = purge ]; then
+  # They say who said no, so only a person deletes them.
+  echo "consent-server: /etc/consent-server, /var/lib/consent-server and the stop log are still there"
+fi

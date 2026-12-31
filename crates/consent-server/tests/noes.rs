@@ -473,6 +473,49 @@ fn one_number_is_another_place_in_each_journal() {
     assert_eq!(server.why(&call, "record"), ["withdrawn"]);
 }
 
+/// The line got his no when it lost his name, and agreed since. Then he says that no once more, and
+/// the line gets his name again. When he is erased, the no that the line has is not enough.
+#[test]
+fn a_no_said_again_after_a_yes_of_the_line_stays_beside_its_older_copy() {
+    let server = server("again-beside-copy");
+    let line = agreed(&server, &json!([human(Some(JOHN))]));
+    let first = stop_all(&server, JOHN);
+    let calls = json!({"calls": [line, first]});
+    close(&server, &dispute(&server, &first, 0), &calls).expect("closed");
+    assert_eq!(server.why(&line, "record"), ["withdrawn"]);
+    server.press(&line, 0, &yes()).expect("filed");
+    assert!(server.is_yes(&line, "record"));
+    take_for(&server, &first, 0, JOHN).expect("named");
+    stop(&server, &first, 0);
+    take_for(&server, &line, 0, JOHN).expect("named");
+    let again = format!("SELECT count(*) FROM record WHERE person = '{JOHN}' AND said IS NOT NULL");
+    assert!(number(&server, &again) > 0, "it was filed anew");
+    erase(&server, JOHN).expect("erased");
+    assert_eq!(server.why(&line, "record"), ["withdrawn"]);
+}
+
+/// The line gets the no that the restore filed again, the first one after it and the last one.
+#[test]
+fn repeated_noes_after_a_restore_do_not_grow() {
+    let mut server = server("repeated-after-restore");
+    let call = agreed(&server, &json!([human(None)]));
+    let backup = copy(&mut server);
+    server.advance(MINUTE);
+    stop_all(&server, JOHN);
+    restore(&mut server, &backup);
+    for _ in 0..5 {
+        server.advance(MINUTE);
+        stop_all(&server, JOHN);
+    }
+    take_for(&server, &call, 0, JOHN).expect("named");
+    erase(&server, JOHN).expect("erased");
+    let sql = format!(
+        "SELECT count(*) FROM record WHERE session = '{call}' AND party = 0
+            AND purpose = 'record' AND person IS NULL"
+    );
+    assert_eq!(number(&server, &sql), 4, "with its own yes");
+}
+
 #[test]
 fn repeated_noes_of_a_person_do_not_grow_with_the_yeses_of_others() {
     let server = server("many-repeated");
@@ -635,7 +678,7 @@ fn an_act_that_the_database_cannot_read_comes_from_the_stop_log() {
         assert_eq!((&done["second_copy"], &done["unread_acts"]), (&json!(true), &Value::Null));
         assert!(by_erasure || !server.is_yes(&call, "record"));
         restore(&mut server, &older);
-        assert_eq!(server.get("recorder", "/health")["ready"], true);
+        assert!(server.is_ready());
         assert_eq!(server.why(&hers, "record"), ["withdrawn"], "{by_erasure}");
     }
 }
@@ -644,7 +687,7 @@ fn an_act_that_the_database_cannot_read_comes_from_the_stop_log() {
 fn an_act_that_no_copy_can_read_closes_the_server_and_stays() {
     for by_erasure in [false, true] {
         let mut server = server(if by_erasure { "lost-erase" } else { "lost-delete" });
-        let is_ready = |server: &Server| server.get("recorder", "/health")["ready"] == true;
+        let is_ready = |server: &Server| server.is_ready();
         let call = server.call_of(&json!([human(Some(JOHN))]));
         let reference = server.press(&call, 0, &yes()).expect("filed")["reference"].clone();
         let other = agreed(&server, &json!([human(None)]));
@@ -702,7 +745,7 @@ fn an_act_that_no_copy_can_read_closes_the_server_and_stays() {
 #[test]
 fn an_act_that_was_given_up_does_not_close_the_server_again() {
     let mut server = server("given-up");
-    let is_ready = |server: &Server| server.get("recorder", "/health")["ready"] == true;
+    let is_ready = |server: &Server| server.is_ready();
     server.put(JANE, &json!([]));
     stop_all(&server, JANE);
     let lost = number(&server, "SELECT max(number) FROM stop");
@@ -720,9 +763,9 @@ fn an_act_that_was_given_up_does_not_close_the_server_again() {
     let release = json!({"by": "x", "reason": "x", "database": "restored", "give_up": give_up});
     let released = server.post("staff", "/v1/release", &release).expect("released");
     assert!(released["gave_up"].as_array().is_some_and(|all| all.contains(&json!(lost))));
-    assert!(is_ready(&server), "{}", server.get("staff", "/health"));
+    assert!(is_ready(&server));
     server.restart(|_| ());
-    assert!(is_ready(&server), "{}", server.get("staff", "/health"));
+    assert!(is_ready(&server));
 }
 
 #[test]

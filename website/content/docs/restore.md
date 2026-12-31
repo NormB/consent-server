@@ -183,7 +183,18 @@ CLOSED: stop-log/stops.log: No such file or directory (os error 2). Every answer
 {"ready":false}
 ```
 
-The server runs, but it is **closed**. It cannot know whether its database is the newest one:
+The server runs, but it is **closed**. A stop still counts. A monitor sees it by the exit status, which is 1:
+
+<!-- docs-test: exit 1 -->
+```sh
+consent-client ready --url https://localhost:8445 --ca tls/ca.pem
+```
+
+```text
+{"ready":false,"reason":"closed"}
+```
+
+The server cannot know whether its database is the newest one:
 
 <!-- docs-test: exit 1 -->
 ```sh
@@ -361,7 +372,7 @@ Then go to the directory above with `cd ..`, and remove the trial with `rm -r co
 - **Try a restore before you need one,** on another machine and with a copy.
 - **Keep a backup no longer than you need it.** It still has the calls and people that were deleted since.
 - **Write down each deletion and each erasure** in a place outside of this machine.
-- **Watch `/health`.** `"ready":false` means that every answer is no.
+- **Watch `/ready`.** The status 503 means that every answer is no. [Monitoring](@/docs/monitoring.md) has the alarms.
 
 A server that was off for more than a week can be closed too, if you set how long data are kept. Then the message names the
 day of the last entry. If [the clock](@/docs/service.md#clock) of the machine is right, one release opens it.

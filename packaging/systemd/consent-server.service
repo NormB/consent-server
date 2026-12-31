@@ -1,0 +1,62 @@
+# https://consent-server.com/docs/service/ makes the user, the directories, the
+# certificate, the rules and the tokens that this unit needs.
+[Unit]
+Description=consent-server, which answers "may I record?"
+Documentation=https://consent-server.com/docs/
+After=network-online.target
+Wants=network-online.target
+# The stop log is on a disk of its own. Without it the server does not start.
+RequiresMountsFor=/var/lib/consent-server /srv/consent-stop-log
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=consent
+Group=consent
+ExecStart=/usr/local/bin/consent-server serve \
+  --data /var/lib/consent-server/data \
+  --stop-log /srv/consent-stop-log/log \
+  --rules /etc/consent-server/rules.toml \
+  --tokens /etc/consent-server/tokens.toml \
+  --tls-cert /etc/consent-server/tls/cert.pem \
+  --tls-key /etc/consent-server/tls/key.pem \
+  --listen 127.0.0.1:8445 --metrics 127.0.0.1:9095
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+# What it may write, and nothing else.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/consent-server /srv/consent-stop-log
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+
+# No privilege. A program of --message-command runs under the same rules.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+
+KeyringMode=private
+LimitCORE=0
+LockPersonality=yes
+PrivateIPC=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -24,6 +24,7 @@ There are two programs. `consent-server` is the server. `consent-client` asks it
 | Run a recorder only while there is a yes | [`consent-client run`](#run) |
 | Let rtpengine record only while there is a yes | [`consent-client gate`](#gate) |
 | Stop a use, or delete a call | [`consent-client withdraw`](#withdraw) |
+| Know whether the server can say yes, for a script | [`consent-client ready`](#ready) |
 | Send any other request | [`consent-client request`](#request) |
 | Check signed calling numbers | [`consent-server check-trust`](#check-trust), and [`stir-test`](#stir-test) for tests |
 
@@ -34,8 +35,8 @@ Each program says its version with `--version`. The texts below are what `--help
 
 | Exit status | `consent-server` | `consent-client` |
 |---|---|---|
-| 0 | It is done | A yes, or it is done |
-| 1 | It is refused or failed. The message says why | A no, or it is refused |
+| 0 | It is done | A yes, it is done, or the server is ready |
+| 1 | It is refused or failed. The message says why | A no, it is refused, or the server is not ready |
 | 2 | The command line is wrong | The command line is wrong, or a file that it names |
 | 3 | | **No answer.** The server cannot be reached, or its certificate is not trusted |
 
@@ -190,6 +191,8 @@ Options:
           The file of tokens that `token create` writes
       --listen <LISTEN>
           The address to listen on [default: 127.0.0.1:8445]
+      --metrics <ADDRESS>
+          Serve numbers about the server at /metrics on this loopback address, over plain HTTP. No person and no call is in them
       --tls-cert <PEM>
           The certificate of the server in PEM, with those that vouch for it. The file can have two, one with ML-DSA (FIPS 204) and a classical one, or the option is there twice. Each client gets the one that it can check
       --tls-key <PEM>
@@ -288,6 +291,7 @@ Options:
 ### request {#request}
 
 [All requests](@/docs/requests.md) has an example for each. The first seven options are the same for every command of this program.
+`ready` has only the first five.
 
 ```sh
 consent-client request --help
@@ -306,8 +310,6 @@ Arguments:
 Options:
       --url <URL>
           The server, for example https://localhost:8445
-      --token-file <FILE>
-          A file with the token, which only its owner can read
       --ca <PEM>
           Trust only the certificates in this PEM file, and not the authorities of the system. The file ca.pem of `consent-server cert create` is one
       --allow-classical-tls
@@ -316,10 +318,26 @@ Options:
           Take only certificates with ML-DSA (FIPS 204): that of the server and those that vouch for it. As far as we know no public authority issues them, so this goes with --ca
       --allow-http
           Allow an http URL, for a server on this machine only. While the server is down, any local program can take its port and say yes in its place
+      --token-file <FILE>
+          A file with the token, which only its owner can read
       --allow-test
           FOR TESTS ONLY: take a yes of a server that runs with an emulation of signed numbers (`consent-server serve --stir-test-trust`). It says nothing about anybody. Without this it is a no with the reason `test`
   -h, --help
           Print help
+```
+
+### ready {#ready}
+
+For a script or a [monitor](@/docs/monitoring.md#ready).
+
+```sh
+consent-client ready --help | head -n 3
+```
+
+```text
+Say whether the server can answer yes to anybody, for a script or a monitor. It needs no token
+
+Usage: consent-client ready [OPTIONS] --url <URL>
 ```
 
 ### ask {#ask}

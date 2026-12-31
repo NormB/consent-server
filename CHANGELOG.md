@@ -45,6 +45,77 @@ where to read more.
   - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
   - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
 
+## [consent-server 0.4.2] - 2027-01-01
+
+This release contains security fixes. Install it.
+
+### Changed
+
+- **`consent-server`: an error names the wrong member and those that can stand there.**
+  - Effect: `partys` gets the answer that `parties` was expected. A value is never repeated, because it can be about a person.
+  - Docs: [`400 bad-request`](https://consent-server.com/docs/errors/#bad-request)
+
+### Fixed
+
+- **`consent-server`: after an erasure, a line keeps each no that a restore filed again.**
+  - Effect: `/agreed` ends at it, also if another copy of the database comes back later.
+  - Limit: Only for an erasure from this version on. For a yes that only the other copy had, `/agreed` can say less than was agreed.
+- **`consent-server`: a release keeps the data that a dispute or a hold needs.**
+  - Effect: A deletion that waits for the end of one takes nothing away, whatever the closed server heard about the call.
+  - Docs: [Restore](https://consent-server.com/docs/restore/)
+- **`consent-server`: a yes that nobody can place still says for how much.**
+  - Effect: It was given in a deleted call, and staff then found somebody else. It is no yes, and a longer one ends no later.
+  - Limit: For a dispute that staff close from this version on.
+
+### Added
+
+- **`consent-server`: `GET /ready` says whether an answer can be yes.**
+  - Effect: The status is 503 with the reason while every answer is no. It needs no token.
+  - Do: Let your monitoring ask it. A load balancer asks `/health`, which stays 200, because a stop counts on a closed server too.
+  - Docs: [Monitoring](crates/consent-server/README.md#monitoring)
+- **`consent-server`: `serve --metrics` gives numbers for Prometheus.**
+  - Effect: Whether every answer is no, answers and errors, open disputes and holds, stops without a second copy, and the end of certificates.
+  - Limit: On a loopback address only, over plain HTTP. No person and no call is in them.
+  - Docs: [Monitoring](crates/consent-server/README.md#monitoring)
+- **`consent-server`: the log warns from 30 days before a certificate ends.**
+  - Effect: The line begins with `CERTIFICATE ENDS:`, at each start, after a reload and once a day, also for one that vouches for it.
+  - Docs: [Monitoring](crates/consent-server/README.md#monitoring)
+- **`consent-server`: staff see who set a hold and who closed a dispute.**
+  - Effect: `GET /v1/holds` has `by` and `note`, and `GET /v1/disputes/ID` has `by`, `reason` and `outcome`, for the right `audit`.
+  - Do: Write no name of a person into `reason` and `note`: an erasure leaves what was written about a closed dispute.
+  - Limit: They are `null` if a restore lost them.
+  - Docs: [The interface](crates/consent-server/README.md#the-interface)
+- **`consent-server`: an OpenAPI description of the interface, and a recorder in Python.**
+  - Effect: `contract/openapi.json` is compared with the answers of the server in the tests. `examples/ask.py` needs no package.
+  - Limit: The example needs a Python with OpenSSL 3.5 or later.
+  - Docs: [The interface](crates/consent-server/README.md#the-interface)
+- **`consent-server`: programs to download, which need no compiler.**
+  - Effect: Static ones for Linux on x86_64 and aarch64, as archives and Debian packages, with checksums, an attestation and an SBOM.
+  - Limit: On other systems, such as macOS, `cargo install` stays the way.
+  - Docs: [Without a compiler](crates/consent-server/README.md#without-a-compiler)
+- **`consent-server`: the Debian package makes the user, two directories and a unit.**
+  - Effect: It starts nothing, and an update does not restart a server that runs. Your data stay when the package is removed.
+  - Do: Make a backup before each update, and restart the server yourself. Remove a program and a unit that you installed by hand.
+  - Docs: [Without a compiler](crates/consent-server/README.md#without-a-compiler)
+- **`consent-server`: a container image, `ghcr.io/normb/consent-server`.**
+  - Effect: For amd64 and arm64, without a shell, not as root. It works with a read-only file system and no capabilities.
+  - Do: Give the stop log a volume on another disk, and `serve` the option `--metrics 127.0.0.1:9095`, where the health check asks.
+  - Limit: There is no tag `latest`.
+  - Docs: [Without a compiler](crates/consent-server/README.md#without-a-compiler)
+
+## [consent-client 0.4.2] - 2027-01-01
+
+### Added
+
+- **`consent-client`: `ready` says whether the server can answer yes.**
+  - Effect: It ends with 1 and the reason while every answer is no. It needs no token.
+  - Limit: It needs a server from 0.4.2.
+  - Docs: [Monitoring](crates/consent-server/README.md#monitoring)
+- **`consent-client`: programs to download, which need no compiler.**
+  - Effect: Static ones for Linux on x86_64 and aarch64, as archives and Debian packages, with checksums, an attestation and an SBOM.
+  - Limit: On other systems, such as macOS, `cargo install` stays the way.
+  - Docs: [Without a compiler](crates/consent-client/README.md)
+
 ## [consent-server 0.4.1] - 2026-12-31
 
 This release contains security fixes. Install it.

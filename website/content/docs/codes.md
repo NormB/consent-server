@@ -31,7 +31,7 @@ no error: its [reasons](@/docs/errors.md#reasons) are there too.
 
 | Code and status | What it means | What to do |
 |---|---|---|
-| <code id="bad-request">bad-request</code> 400 | It is no JSON, a member is missing, or one is not known | The text says which |
+| <code id="bad-request">bad-request</code> 400 | It is no JSON, a member is missing, or one is not known | The text names it, and what can stand there |
 | <code id="no-body">no-body</code> 400 | The request did not arrive whole | Send it again |
 | <code id="too-long">too-long</code> 413 | The body has more than 64 KiB | Send less |
 | <code id="not-found">not-found</code> 404 | There is no such address, or not with this method | Compare it with [the list](@/docs/requests.md#the-list) |

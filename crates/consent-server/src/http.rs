@@ -15,7 +15,7 @@ use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use hyper::service::service_fn;
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode, Uri};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls::ServerConfig;
 use serde::de::DeserializeOwned;
@@ -27,7 +27,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::error::Refusal;
 use crate::service::{Outcome, Service};
-use crate::tls::{Tls, has_ml_kem};
+use crate::tls::{Loaded, Tls, has_ml_kem, notes_of_ends};
 use crate::tokens::{Caller, Right};
 use crate::{Error, json_error};
 
@@ -49,10 +49,16 @@ const NOTICE_TIME: Duration = Duration::from_secs(60);
 
 type Answer = Response<Full<Bytes>>;
 
+/// The most connections for the metrics at a time. They have places of their own.
+const MAX_METRICS_CONNECTIONS: usize = 8;
+/// How often the server looks whether a certificate ends soon.
+const DAY: Duration = Duration::from_millis(crate::model::DAY_MS);
+
 /// How [`serve`] listens.
 #[derive(Debug)]
 pub struct Options {
     tls: Option<Tls>,
+    metrics: Option<TcpListener>,
     checkpoints: Duration,
     ready: Option<fn()>,
     stop: Option<watch::Receiver<()>>,
@@ -62,7 +68,7 @@ impl Options {
     /// HTTPS with these certificates.
     #[must_use]
     pub const fn https(tls: Tls) -> Self {
-        Self { tls: Some(tls), checkpoints: Duration::from_secs(600), ready: None, stop: None }
+        Self::new(Some(tls))
     }
 
     /// Plain HTTP on a loopback address, for a proxy with TLS on this machine. **While
@@ -70,7 +76,20 @@ impl Options {
     /// place.**
     #[must_use]
     pub const fn plain_http() -> Self {
-        Self { tls: None, checkpoints: Duration::from_secs(600), ready: None, stop: None }
+        Self::new(None)
+    }
+
+    const fn new(tls: Option<Tls>) -> Self {
+        let checkpoints = Duration::from_secs(600);
+        Self { tls, metrics: None, checkpoints, ready: None, stop: None }
+    }
+
+    /// Serves numbers about the server at `/metrics` on `listener`, always over plain HTTP. It has
+    /// to listen on a loopback address.
+    #[must_use]
+    pub fn metrics(mut self, listener: TcpListener) -> Self {
+        self.metrics = Some(listener);
+        self
     }
 
     /// Signs how far the journal is so often, 10 minutes without this.
@@ -104,25 +123,41 @@ impl Options {
 /// not of this machine.
 pub fn serve(service: Service, listener: TcpListener, options: Options) -> Result<(), Error> {
     let network = |error: std::io::Error| Error::new(format!("network: {error}"));
-    let Options { tls, checkpoints, ready, stop } = options;
-    if tls.is_none() && !listener.local_addr().map_err(network)?.ip().is_loopback() {
+    let Options { tls, metrics, checkpoints, ready, stop } = options;
+    let is_open =
+        |one: &TcpListener| Ok::<_, Error>(!one.local_addr().map_err(network)?.ip().is_loopback());
+    if tls.is_none() && is_open(&listener)? {
         return Err(Error::new("plain HTTP is served on a loopback address only"));
     }
+    if let Some(metrics) = &metrics {
+        if is_open(metrics)? {
+            return Err(Error::new("metrics are served on a loopback address only"));
+        }
+        metrics.set_nonblocking(true).map_err(network)?;
+    }
+    let service = Arc::new(service);
+    let warn = || {
+        for note in notes_of_ends(&service.numbers.ends(), service.now() / 1000) {
+            eprintln!("{note}");
+        }
+    };
     let load = || -> Result<Option<Arc<ServerConfig>>, Error> {
         let Some(tls) = &tls else { return Ok(None) };
-        let (config, notes) = tls.load()?;
+        let Loaded { config, notes, ends } = tls.load()?;
         for note in notes {
             eprintln!("consent-server: {note}");
         }
+        service.numbers.set_ends(ends);
+        warn();
         Ok(Some(config))
     };
     let first = load()?;
     listener.set_nonblocking(true).map_err(network)?;
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build();
     let runtime = runtime.map_err(|error| Error::new(format!("threads: {error}")))?;
-    let service = Arc::new(service);
     let ended = runtime.block_on(async {
         let listener = tokio::net::TcpListener::from_std(listener).map_err(network)?;
+        let metrics = metrics.map(tokio::net::TcpListener::from_std).transpose().map_err(network)?;
         let signal = |kind| signal(kind).map_err(|error| Error::new(format!("signals: {error}")));
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut terminate = signal(SignalKind::terminate())?;
@@ -141,14 +176,18 @@ pub fn serve(service: Service, listener: TcpListener, options: Options) -> Resul
             tokio::time::Instant::now() + checkpoints,
             checkpoints.max(Duration::from_millis(1)),
         );
+        let mut daily = tokio::time::interval_at(tokio::time::Instant::now() + DAY, DAY);
         if let Some(ready) = ready {
             ready();
         }
         // On the heap, so that it can be dropped with the place that it holds.
         let mut accept = Box::pin(accept(&listener, &service, &config, &places, &end));
+        let mut accept_metrics = Box::pin(accept_metrics(metrics, &service, &end));
         loop {
             tokio::select! {
                 () = accept.as_mut() => break,
+                () = accept_metrics.as_mut() => break,
+                _ = daily.tick() => warn(),
                 () = stopped.as_mut() => break,
                 _ = interrupt.recv() => break,
                 _ = terminate.recv() => break,
@@ -170,7 +209,7 @@ pub fn serve(service: Service, listener: TcpListener, options: Options) -> Resul
                 }
             }
         }
-        drop((accept, ending));
+        drop((accept, accept_metrics, ending));
         // All places are free when the last connection has ended.
         let _ = tokio::time::timeout(END_TIME, places.acquire_many(MAX_CONNECTIONS)).await;
         Ok(())
@@ -245,7 +284,8 @@ async fn accept(
             // Behind a proxy all of them have its address.
             tokio::spawn(async move {
                 let _place = place;
-                connection(service, stream, end).await;
+                let answer = move |request| answer(Arc::clone(&service), request);
+                connection(answer, stream, end).await;
             });
             continue;
         };
@@ -262,7 +302,8 @@ async fn accept(
                     if !group.is_some_and(|group| has_ml_kem(group.name())) {
                         note(&noticed, start, "a client came with a classical key exchange");
                     }
-                    connection(service, stream, end).await;
+                    let answer = move |request| answer(Arc::clone(&service), request);
+                    connection(answer, stream, end).await;
                 }
                 Ok(Err(error)) => {
                     note(&noticed, start, &format!("a client was refused by TLS: {error}"));
@@ -271,6 +312,59 @@ async fn accept(
             }
         });
     }
+}
+
+/// Lets those in that read the numbers, if there is a listener for them.
+async fn accept_metrics(
+    listener: Option<tokio::net::TcpListener>,
+    service: &Arc<Service>,
+    end: &watch::Receiver<()>,
+) {
+    let Some(listener) = listener else { return std::future::pending().await };
+    let places = Arc::new(Semaphore::new(MAX_METRICS_CONNECTIONS));
+    loop {
+        let Ok(place) = Arc::clone(&places).acquire_owned().await else { return };
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let (service, end) = (Arc::clone(service), end.clone());
+        tokio::spawn(async move {
+            let _place = place;
+            let answer = move |request: Request<Incoming>| {
+                let (head, _) = request.into_parts();
+                metrics(Arc::clone(&service), head.method, head.uri)
+            };
+            connection(answer, stream, end).await;
+        });
+    }
+}
+
+/// The numbers, without a token: only programs on this machine can ask. And whether the process
+/// answers, for whatever starts it again if it does not: that waits for nothing, because a server
+/// that is busy must not be started again.
+async fn metrics(service: Arc<Service>, method: Method, address: Uri) -> Answer {
+    let is_get = method == Method::GET;
+    let text = match address.path() {
+        "/alive" if is_get => "alive\n".to_owned(),
+        "/metrics" if is_get => {
+            // It waits for the database.
+            let text = tokio::task::spawn_blocking(move || service.metrics()).await;
+            let Ok(text) = text else {
+                let text = "the numbers could not be read";
+                return problem(&Refusal::new(500, "failed", text), false);
+            };
+            text
+        }
+        _ => {
+            let text = "there is only GET /metrics and GET /alive here";
+            return problem(&Refusal::new(404, "not-found", text), false);
+        }
+    };
+    let mut answer = Response::new(Full::new(Bytes::from(text)));
+    let kind = HeaderValue::from_static("text/plain; version=0.0.4");
+    answer.headers_mut().insert(CONTENT_TYPE, kind);
+    answer
 }
 
 /// Writes about a client, once a minute at most.
@@ -285,14 +379,14 @@ fn note(noticed: &AtomicU64, start: Instant, text: &str) {
 }
 
 /// Answers the requests of one connection.
-async fn connection(
-    service: Arc<Service>,
+async fn connection<A: Future<Output = Answer>>(
+    answer: impl Fn(Request<Incoming>) -> A,
     stream: impl AsyncRead + AsyncWrite + Unpin,
     mut end: watch::Receiver<()>,
 ) {
-    let answer = service_fn(move |request| {
-        let service = Arc::clone(&service);
-        async move { Ok::<_, Infallible>(answer(service, request).await) }
+    let answer = service_fn(|request| {
+        let answer = answer(request);
+        async move { Ok::<_, Infallible>(answer.await) }
     });
     let connection = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
@@ -342,6 +436,7 @@ fn marked(mut body: Value, is_test: bool) -> Value {
 
 async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
     let is_test = service.is_test();
+    let numbers = Arc::clone(&service.numbers);
     let done = async {
         let token = request
             .headers()
@@ -382,7 +477,10 @@ async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
     };
     match done.await {
         Ok(value) => respond(200, "application/json", &marked(value, is_test)),
-        Err(refusal) => problem(&refusal, is_test),
+        Err(refusal) => {
+            numbers.refuse(refusal.code);
+            problem(&refusal, is_test)
+        }
     }
 }
 
@@ -421,8 +519,9 @@ impl Asked<'_> {
 
     /// The body. A name that is not known is refused, so nobody can state a level.
     fn read<T: DeserializeOwned>(&self) -> Result<T, Refusal> {
-        serde_json::from_slice(self.body)
-            .map_err(|error| Refusal::new(400, "bad-request", json_error::problem(&error)))
+        serde_json::from_slice(self.body).map_err(|error| {
+            Refusal::new(400, "bad-request", json_error::problem_in(&error, self.body))
+        })
     }
 
     fn parameter(&self, name: &str) -> Option<&str> {
@@ -437,6 +536,7 @@ impl Asked<'_> {
         let (get, post) = (self.method == Method::GET, self.method == Method::POST);
         match parts[..] {
             ["health"] if get => Ok(service.health()),
+            ["ready"] if get => service.ready(),
             ["v1", "keys"] if get => Ok(service.keys()),
 
             ["v1", "sessions"] if post => {
@@ -483,11 +583,13 @@ impl Asked<'_> {
 
             ["v1", "decisions"] if post => {
                 let caller = self.by(Right::Ask)?;
-                service.ask(&caller.name, &self.read()?)
+                let answer = service.ask(&caller.name, &self.read()?);
+                answer.inspect(|answer| service.numbers.count(answer))
             }
             ["v1", "decisions", id, "renew"] if post => {
                 self.by(Right::Ask)?;
-                service.renew(id, &self.read()?)
+                let answer = service.renew(id, &self.read()?);
+                answer.inspect(|answer| service.numbers.count(answer))
             }
             ["v1", "decisions", id, "end"] if post => {
                 self.by(Right::Ask)?;
@@ -573,5 +675,35 @@ impl Asked<'_> {
             }
             _ => Err(Refusal::new(404, "not-found", "there is no such address and method")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+    use crate::{Clock, Places, SigningAlgorithm, create_token, init};
+
+    /// So a server whose database is busy is not started again.
+    #[test]
+    fn whether_the_server_is_alive_waits_for_nothing() {
+        let place = std::env::temp_dir().join(format!("consent-alive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let [data, stop_log, rules, tokens] =
+            ["data", "stop-log", "rules.toml", "tokens.toml"].map(|name| place.join(name));
+        init(&data, &stop_log, SigningAlgorithm::MlDsa65).expect("the directories");
+        let text = "version = 1\n[purpose.record]\nabout = 'participant'\n";
+        std::fs::write(&rules, text).expect("the rules");
+        create_token(&tokens, "x", &[Right::Ask], false).expect("a token");
+        let places = Places { data, stop_log, rules, tokens };
+        let service = Service::open(&places, None, Clock::default(), None).expect("a service");
+        let address = Uri::from_static("/alive");
+        let answer = pin!(metrics(Arc::new(service), Method::GET, address));
+        // Whatever waits is not done the first time.
+        let answer = answer.poll(&mut Context::from_waker(Waker::noop()));
+        assert!(matches!(answer, Poll::Ready(answer) if answer.status() == 200));
+        std::fs::remove_dir_all(&place).expect("removed");
     }
 }

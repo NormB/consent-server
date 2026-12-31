@@ -64,7 +64,8 @@ Many answers have one of these members:
 | [`POST /v1/release`](#release) | resolve | Open a server that is closed |
 | [`PUT /v1/people/ID`](#put-person) | contacts | Put a person on file |
 | [`DELETE /v1/people/ID`](#erase) | contacts | Erase a person |
-| [`GET /health`](#health) | none | Is the server ready? |
+| [`GET /ready`](#ready) | none | Can an answer be yes? For a monitor |
+| [`GET /health`](#health) | none | Does the server take requests? For a load balancer |
 | [`GET /v1/keys`](#keys) | none | The public key of the server |
 
 [Tokens and rights](@/docs/tokens.md) says which program needs which right.
@@ -90,6 +91,9 @@ sleep 1
 curl --cacert tls/ca.pem -H "Authorization: Bearer $(cat phone.token)" \
   -d '{"parties": [{"kind": "human"}]}' https://localhost:8445/v1/sessions
 ```
+
+For tools, [`contract/openapi.json`](https://github.com/NormB/consent-server/blob/main/contract/openapi.json) has all of
+this page as an OpenAPI description, and the tests compare each answer of the server with it.
 
 ## A call
 
@@ -381,7 +385,8 @@ jq -r .dispute dispute.json > dispute
 {"dispute":"dis_<letters>","kind":"dispute","session":"ses_<letters>","since":"<time>"}
 ```
 
-`count` is the number of all. `holds` has at most 1000, the oldest first.
+`count` is the number of all. `holds` has at most 1000, the oldest first. A hold has the `reason`, and who set it: `by` and
+`note`. They are `null` if a restore lost them, or if [a release](@/docs/two-stories.md) set the hold.
 
 ### One dispute {#dispute-details}
 
@@ -390,8 +395,10 @@ jq -r .dispute dispute.json > dispute
 ```
 
 ```text
-["calls","closed","decisions","dispute","opened","person","records"]
+["by","calls","closed","decisions","dispute","opened","outcome","person","reason","records"]
 ```
+
+`by`, `reason` and `outcome` say who closed it and how. They are `null` while it is open, or if a restore lost them.
 
 ### Your staff has decided {#close-dispute}
 
@@ -416,7 +423,7 @@ jq -r .dispute dispute.json > dispute
 {"held":true,"second_copy":true}
 ```
 
-`reason` is `legal-hold`, `billing` or `dispute`. If wanted a `note`.
+`reason` is `legal-hold`, `billing` or `dispute`. If wanted a `note`, without the name of a person.
 
 ### End the hold {#end-hold}
 
@@ -572,7 +579,20 @@ At most 1000 entries from this number on. They name nobody. [`verify`](@/docs/co
 
 ## The server itself
 
-### Is it ready? {#health}
+### Can an answer be yes? {#ready}
+
+```sh
+consent-client ready --url https://localhost:8445 --ca tls/ca.pem
+```
+
+```text
+{"ready":true}
+```
+
+The status is 200, or 503 with the code `not-ready` while every answer is no. `reason` is then `closed`, `clock-behind`, `clock-ahead`
+or `storage-failed`: [what to do](@/docs/monitoring.md#ready). This request needs no token.
+
+### Does it take requests? {#health}
 
 ```sh
 ./as phone GET /health
@@ -582,7 +602,8 @@ At most 1000 entries from this number on. They name nobody. [`verify`](@/docs/co
 {"ready":true}
 ```
 
-`false` means that every answer is no. This request needs no token. `consent-client` wants one in any case.
+The status is 200 as long as the server takes requests, also while `ready` is `false`: a no and a stop count then too. So this is the
+address for a load balancer. It needs no token, but `request` of `consent-client` wants one in any case.
 
 ### The public key {#keys}
 

@@ -4,6 +4,7 @@
 a built site finds each thing it is there to find."""
 
 import datetime
+import json
 import pathlib
 import re
 import sys
@@ -53,6 +54,8 @@ class Reference(unittest.TestCase):
         codes = {code for path in files for code in re.findall(r'\(\s*[45]\d\d,\s*"([a-z-]+)"', path.read_text(encoding="utf-8"))}
         self.assertGreater(len(codes), 50)
         self.assertEqual(set(re.findall(r'<code id="([a-z-]+)">', self.read("website/content/docs/codes.md"))), codes)
+        contract = json.loads(self.read("contract/openapi.json"))
+        self.assertEqual(set(contract["components"]["schemas"]["Problem"]["properties"]["code"]["enum"]), codes)
 
     def test_every_request_is_listed(self):
         found = re.findall(r'^ +\[("[^\]]*)\] if (get|post|self\.method == Method::(?:PUT|DELETE)) =>', self.read("crates/consent-server/src/http.rs"), re.M)
@@ -63,6 +66,8 @@ class Reference(unittest.TestCase):
         }
         listed = re.findall(r"^\| \[`([A-Z]+) ([^`?]+)[^`]*`\]", self.read("website/content/docs/requests.md"), re.M)
         self.assertEqual({(method, re.sub(r"/(?:ID|LINE)(?=/|$)", "/*", path)) for method, path in listed}, requests)
+        paths = json.loads(self.read("contract/openapi.json"))["paths"]
+        self.assertEqual({(method.upper(), re.sub(r"\{\w+\}", "*", path)) for path, item in paths.items() for method in item}, requests)
 
     def test_a_guide_shows_what_its_file_has(self):
         for name, count in (("kamailio", 5), ("opensips", 4)):
@@ -219,6 +224,11 @@ class Check(unittest.TestCase):
         (self.out / "robots.txt").unlink()
         (self.out / ".env").write_text("x")
         self.assertEqual(self.problems(), ["robots.txt is missing", ".env is a hidden file"])
+
+    def test_an_old_version_is_found_in_the_name_of_a_file_and_of_an_image(self):
+        for text in ("./consent-server_0.4.1-1_$arch.deb", "ghcr.io/normb/consent-server:0.4.1"):
+            self.assertEqual(list(website.other_versions(text, {"consent-server": "0.4.2"})), ["consent-server 0.4.1"])
+            self.assertEqual(list(website.other_versions(text, {"consent-server": "0.4.1"})), [])
 
     def test_security_txt_is_renewed_in_time(self):
         self.assertEqual(self.problems(datetime.date(2027, 11, 1)), [])

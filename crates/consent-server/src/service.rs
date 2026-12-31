@@ -24,6 +24,7 @@ use crate::Error;
 use crate::clock::Clock;
 use crate::error::Refusal;
 use crate::messages::Messages;
+use crate::metrics::Numbers;
 use crate::model::{Unit, evidence, secs_up};
 use crate::rules_file::RulesFile;
 use crate::stir::{Checker, Stir};
@@ -61,6 +62,7 @@ pub struct Service {
     /// Wrong references for each caller, and for each client that it named: the minute,
     /// and how many.
     wrong: Mutex<Wrong>,
+    pub(crate) numbers: Arc<Numbers>,
     /// The check that only tests have.
     #[cfg(feature = "witness")]
     witness: Option<Witness>,
@@ -117,6 +119,7 @@ impl Service {
             clock,
             stir,
             wrong: Mutex::default(),
+            numbers: Arc::default(),
             #[cfg(feature = "witness")]
             witness: None,
         };
@@ -152,7 +155,6 @@ impl Service {
         self.settings().rules.keep_days() != (None, None)
     }
 
-    #[cfg(feature = "witness")]
     pub(crate) fn now(&self) -> u64 {
         self.clock.now()
     }
@@ -266,8 +268,28 @@ impl Service {
         self.settings().tokens.find(token).cloned()
     }
 
+    /// Whether the server takes requests. It does so too while every answer is no, because a stop
+    /// counts then: whatever sends requests here must not take it out.
     pub(crate) fn health(&self) -> Value {
         json!({"ready": self.closed().is_none()})
+    }
+
+    /// An error if every answer is no, so that a monitor sees it by the status. Nobody needs a
+    /// token to ask.
+    pub(crate) fn ready(&self) -> Outcome {
+        let Some(why) = self.store().not_ready(self.clock.now()) else {
+            return Ok(json!({"ready": true}));
+        };
+        let filed = Some(json!({"ready": false, "reason": why.word()}));
+        Err(Refusal { filed, ..Refusal::new(503, "not-ready", why.text()) })
+    }
+
+    pub(crate) fn metrics(&self) -> String {
+        let store = self.store();
+        let waiting = store.waiting_for_staff();
+        let not_ready = store.not_ready(self.clock.now());
+        drop(store);
+        self.numbers.text(not_ready, waiting.ok())
     }
 
     pub(crate) fn keys(&self) -> Value {

@@ -224,7 +224,7 @@ impl World {
                 let days = i64::try_from(random.below(6)).expect("a number");
                 server.advance(days * DAY + 2 * HOUR);
                 // After a week without an entry somebody has to confirm the time, sooner or later.
-                if server.get("recorder", "/health")["ready"] == false && random.below(4) > 0 {
+                if !server.is_ready() && random.below(4) > 0 {
                     server.confirm_time();
                 }
                 return;
@@ -330,7 +330,7 @@ impl World {
     /// John agrees in one call, takes back everything in another one, and wants to be forgotten.
     /// Single random steps hardly ever come in this order.
     fn stop_and_forget(&mut self, server: &Server, random: &mut Random) -> Outcome {
-        let is_ready = server.get("recorder", "/health")["ready"] == true;
+        let is_ready = server.is_ready();
         if is_ready {
             // A release can have taken him off file.
             self.file_as(server, JOHN, JOHNS_NUMBER);
@@ -414,7 +414,7 @@ impl World {
         self.ask_closed(server, random, call);
         assert!(std::fs::read(&path).expect("the stop log") == older, "{:#?}", self.log);
         server.restart(|_| ());
-        let is_ready = server.get("recorder", "/health")["ready"] == true;
+        let is_ready = server.is_ready();
         assert!(!is_ready, "nobody has looked at it: {:#?}", self.log);
         server.release("current");
     }
@@ -637,7 +637,7 @@ impl World {
         let alone = std::env::var("CONSENT_SCENE").ok().and_then(|text| text.parse::<usize>().ok());
         let scene = *random.one_of(&SCENES)?;
         let scene = alone.and_then(|at| SCENES.get(at)).copied().unwrap_or(scene);
-        let is_ready = server.get("recorder", "/health")["ready"] == true;
+        let is_ready = server.is_ready();
         let is_left_out = random.below(2) == 0 && alone.is_none();
         if is_left_out || !is_ready || !self.on_file.contains(JOHN) {
             return None;
@@ -1473,7 +1473,7 @@ fn put_back(server: &mut Server, random: &mut Random, world: &mut World, copy: &
     }
     // Nobody knows yet that the end is missing. So the good one is there before anything is said.
     let mut is_back = false;
-    if what == 3 && server.get("recorder", "/health")["ready"] == true {
+    if what == 3 && server.is_ready() {
         server.restart(|_| std::fs::write(&acts, &good).expect("written"));
         is_back = true;
     }
@@ -1516,7 +1516,7 @@ fn put_back(server: &mut Server, random: &mut Random, world: &mut World, copy: &
 /// Somebody puts an older stop log in the place of the one that a running server writes. What was
 /// said in between is in the database alone, so there is no yes until somebody has released it.
 fn replace_under(server: &mut Server, random: &mut Random, world: &mut World, older: &[u8]) {
-    let is_ready = |server: &Server| server.get("recorder", "/health")["ready"] == true;
+    let is_ready = |server: &Server| server.is_ready();
     let path = server.files.place.join("stop-log").join("stops.log");
     if !is_ready(server) {
         return open_again(server, random, world, false);
@@ -1547,10 +1547,10 @@ fn make_checkpoint(server: &mut Server) {
     server.restart(|_| ());
     let (before, start) = (count(), std::time::Instant::now());
     // After a week without an entry somebody has to confirm the time first.
-    if server.get("recorder", "/health")["ready"] == false {
+    if !server.is_ready() {
         server.confirm_time();
     }
-    assert!(server.get("recorder", "/health")["ready"] == true, "it can make none");
+    assert!(server.is_ready(), "it can make none");
     while count() == before {
         assert!(start.elapsed() < std::time::Duration::from_secs(30), "no checkpoint");
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1655,7 +1655,7 @@ fn shorten(place: &Path, random: &mut Random) {
 /// A closed server does stops itself, and can have as many in the end as the file had. Nobody may
 /// take them for those.
 fn release_shortened(server: &mut Server, random: &mut Random, world: &mut World, all: usize) {
-    if server.get("recorder", "/health")["ready"] == true {
+    if server.is_ready() {
         // Only if no checkpoint knows of what is gone.
         *world.lost.entry("a shortened stop log: not known".to_owned()).or_default() += 1;
         return;
@@ -1699,7 +1699,7 @@ fn mark_beyond(place: &Path) -> Option<u64> {
 /// Somebody says of a backup that it was in use. A closed server files what it is told, and so its
 /// journal can come as far as the lost one was.
 fn say_current(server: &mut Server, random: &mut Random, world: &mut World, mark: u64) {
-    if server.get("recorder", "/health")["ready"] == true {
+    if server.is_ready() {
         return;
     }
     if random.below(2) == 0
@@ -1726,7 +1726,7 @@ fn say_current(server: &mut Server, random: &mut Random, world: &mut World, mark
 /// If the server is closed, somebody opens it. With good files nobody has to say which database this
 /// is. Without them, and with those of a server that did a stop while it was closed, it is a backup.
 fn open_again(server: &mut Server, random: &mut Random, world: &mut World, is_whole: bool) {
-    if server.get("recorder", "/health")["ready"] == true {
+    if server.is_ready() {
         let in_copy = world.people_in_copy();
         world.look_after(server);
         return world.look_who_is_there(server, &in_copy);
@@ -1888,7 +1888,7 @@ const ABOUT_PERSON: &str = "SELECT (SELECT count(*) FROM person WHERE id = ?1)
 /// Looks at a server after its start, which removes what is too old or was to be deleted.
 fn look(server: &mut Server, calls: &[String]) -> (Vec<Seen>, u64, BTreeSet<String>) {
     // If the last entry is more than a week ago, somebody has to confirm the time.
-    if server.get("recorder", "/health")["ready"] == false {
+    if !server.is_ready() {
         server.confirm_time();
     }
     let mut seen = Vec::new();

@@ -1,0 +1,13 @@
+Package: consent-client
+Version: @VERSION@
+Architecture: @ARCH@
+Section: net
+Priority: optional
+Recommends: ca-certificates
+Suggests: jq
+Maintainer: The consent-server contributors
+Homepage: https://consent-server.com/docs/install/
+Description: asks consent-server before a call is recorded
+ consent-client asks a consent-server "may I?" before a conversation is
+ recorded, used, shared or kept. It runs a recorder only while the answer is
+ yes, lets rtpengine record in the same way, and sends any other request.

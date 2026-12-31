@@ -17,6 +17,7 @@ use crate::crypto::{
     mac, random, random_name, seal, unseal,
 };
 use crate::error::Refusal;
+use crate::metrics::Waiting;
 use crate::model::{
     About, Act, AnswerWord, Body, DAY_MS, DetailWord, Found, Heard, Hearings, KindWord, Mark,
     Proof, Refused, from_word, word,
@@ -54,6 +55,13 @@ const FORMAT: i32 = 4;
 const MAX_SILENCE_MS: u64 = 7 * DAY_MS;
 
 /// The kinds of things that are signed.
+/// Each dispute that is open and each conversation on hold. If nobody knows since when one is on
+/// hold, it is since it began.
+pub(crate) const HOLDS: &str = "(SELECT 1 AS is_dispute, id AS name, time AS since, session
+        FROM dispute WHERE closed IS NULL
+    UNION ALL SELECT 0, hold, coalesce(held_since, began), id FROM session
+        WHERE hold IS NOT NULL
+    UNION ALL SELECT 0, 'two-stories', stories, id FROM session WHERE stories IS NOT NULL)";
 const RECORD: &str = "consent-record+json";
 const CHECKPOINT: &str = "consent-checkpoint+json";
 
@@ -652,6 +660,45 @@ pub(crate) enum DatabaseWord {
     Current,
     /// It is a backup.
     Restored,
+}
+
+/// Why every answer is no, in a word for programs. It names no file and no day, so everybody may
+/// know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotReady {
+    StorageFailed,
+    Closed,
+    ClockBehind,
+    ClockAhead,
+}
+
+impl NotReady {
+    pub(crate) const ALL: [Self; 4] =
+        [Self::StorageFailed, Self::Closed, Self::ClockBehind, Self::ClockAhead];
+
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::StorageFailed => "storage-failed",
+            Self::Closed => "closed",
+            Self::ClockBehind => "clock-behind",
+            Self::ClockAhead => "clock-ahead",
+        }
+    }
+
+    pub(crate) const fn text(self) -> &'static str {
+        match self {
+            Self::StorageFailed => "every answer is no: the storage failed. The log says how",
+            Self::Closed => {
+                "every answer is no until somebody of the staff has looked and sent a release. \
+                 The log says why"
+            }
+            Self::ClockBehind => "every answer is no: the clock is earlier than the last entry",
+            Self::ClockAhead => {
+                "every answer is no: the clock is far later than the last entry. If it is right, \
+                 somebody of the staff has to send a release"
+            }
+        }
+    }
 }
 
 /// What no file can say after a release with a backup.
@@ -1340,26 +1387,33 @@ impl Store {
         self.has_end && self.head.seq > 0 && now > self.head.time.saturating_add(MAX_SILENCE_MS)
     }
 
-    /// Whether answers can be yes at `now`, or why not.
-    pub(crate) fn ready(&self, now: u64) -> Result<(), String> {
+    /// Why no answer can be yes at `now`, if that is so.
+    pub(crate) fn not_ready(&self, now: u64) -> Option<NotReady> {
         if self.failed {
-            return Err("the storage failed".to_owned());
+            Some(NotReady::StorageFailed)
+        } else if self.closed.is_some() {
+            Some(NotReady::Closed)
+        } else if now < self.head.time {
+            Some(NotReady::ClockBehind)
+        } else {
+            self.is_far_later(now).then_some(NotReady::ClockAhead)
         }
-        if let Some(why) = &self.closed {
-            return Err(why.clone());
-        }
-        if now < self.head.time {
-            return Err("the clock is earlier than the last entry".to_owned());
-        }
-        if self.is_far_later(now) {
+    }
+
+    /// Whether answers can be yes at `now`, or why not, for whoever has a token.
+    pub(crate) fn ready(&self, now: u64) -> Result<(), String> {
+        Err(match self.not_ready(now) {
+            None => return Ok(()),
+            Some(NotReady::StorageFailed) => "the storage failed".to_owned(),
+            Some(NotReady::Closed) => self.closed.clone().unwrap_or_default(),
+            Some(NotReady::ClockBehind) => "the clock is earlier than the last entry".to_owned(),
             // The usual reason is a server that was off, and then a release is all it needs.
-            return Err(format!(
+            Some(NotReady::ClockAhead) => format!(
                 "the clock is far later than the last entry, which is of {}. Somebody has to \
                  confirm that it is right",
                 keep::day_text(self.head.time)
-            ));
-        }
-        Ok(())
+            ),
+        })
     }
 
     /// Makes a change that can be a yes, so only if the server is sure of itself.
@@ -1976,6 +2030,58 @@ impl Store {
         &self.db
     }
 
+    /// What waits for the staff or for another disk.
+    pub(crate) fn waiting_for_staff(&self) -> Result<Waiting, Error> {
+        let sql = format!(
+            "SELECT count(*) FILTER (WHERE is_dispute), count(*) FILTER (WHERE NOT is_dispute),
+                min(since), (SELECT count(*) FROM session WHERE deleted AND NOT removed),
+                (SELECT count(*) FROM stop WHERE NOT copied)
+                    + (SELECT count(*) FROM record WHERE NOT said_copied)
+            FROM {HOLDS}"
+        );
+        Ok(self.db.prepare_cached(&sql)?.query_row([], |row| {
+            Ok(Waiting {
+                disputes: row.get(0)?,
+                holds: row.get(1)?,
+                oldest: row.get(2)?,
+                deletions: row.get(3)?,
+                uncopied: row.get(4)?,
+            })
+        })?)
+    }
+
+    /// Who put this conversation on hold for this reason at this time, and what they wrote: `by` and
+    /// `note`. Nothing if nobody knows it: only the database has it, so a restore can have lost it.
+    pub(crate) fn who_held(&self, session: &str, word: &str, since: u64) -> Result<Value, Error> {
+        let sql = "SELECT a.act FROM staff_act a JOIN event e USING (seq)
+            WHERE a.session = ?1 AND e.time = ?3 AND e.body ->> '$.event' = 'hold'
+                AND e.body ->> '$.reason' = ?2 ORDER BY seq DESC LIMIT 1";
+        let found =
+            self.db.prepare_cached(sql)?.query_row(params![session, word, since], |row| row.get(0));
+        self.staff_text(found.optional()?)
+    }
+
+    /// What staff found about a dispute, and who did and why: `by` and `reason`. `None` if it is
+    /// open, or if its entry is gone.
+    pub(crate) fn who_closed(&self, dispute: &str) -> Result<Option<(Value, Value)>, Error> {
+        let sql =
+            "SELECT e.body ->> '$.outcome', a.act FROM event e LEFT JOIN staff_act a USING (seq)
+            WHERE coalesce(e.body ->> '$.decision', e.body ->> '$.dispute') = ?1
+                AND e.body ->> '$.event' = 'dispute-closed' ORDER BY seq DESC LIMIT 1";
+        let found = self.db.prepare_cached(sql)?.query_row([dispute], |row| {
+            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+        });
+        let Some((outcome, act)) = found.optional()? else { return Ok(None) };
+        Ok(Some((json!(outcome), self.staff_text(act)?)))
+    }
+
+    /// What [`Change::staff_act`] has written.
+    fn staff_text(&self, act: Option<Vec<u8>>) -> Result<Value, Error> {
+        let Some(act) = act else { return Ok(Value::Null) };
+        let text = unseal(&self.keys.fields, "staff", &act)?;
+        serde_json::from_slice(&text).map_err(|error| Error::new(json_error::problem(&error)))
+    }
+
     pub(crate) fn session(&self, id: &str) -> Result<Session, Refusal> {
         session(&self.db, id, self.is_test)
     }
@@ -2239,7 +2345,8 @@ const IS_ABOUT: &str = "(
 )";
 
 /// The yeses for all calls in the dispute `?1` that were given in a call that is deleted. If it
-/// was somebody else, nobody can say of these who gave them.
+/// was somebody else, nobody can say of these who gave them. So they are no yes any more, and still
+/// limit the other ones.
 pub(crate) const LOST_CALL: &str = "SELECT r.seq FROM record r
     JOIN disputed d ON d.record = r.seq JOIN event e ON e.seq = r.seq
     WHERE d.dispute = ?1 AND r.session IS NULL AND r.origin IS NULL
@@ -3198,7 +3305,7 @@ impl Change<'_> {
         }
         self.db.execute("UPDATE dispute SET closed = ?2 WHERE id = ?1", params![id, time])?;
         if outcome == Found::OtherPerson {
-            let sql = format!("UPDATE record SET void = 1 WHERE seq IN ({LOST_CALL})");
+            let sql = format!("UPDATE record SET ends_for = 0 WHERE seq IN ({LOST_CALL})");
             self.db.execute(&sql, [id])?;
         }
         for call in calls {
