@@ -367,7 +367,7 @@ impl Store {
     }
 
     /// The lines of a person in each call that is here, and who recorded it.
-    pub(super) fn calls_of(&self, person: &str) -> Result<Vec<TheirCall>, Error> {
+    pub(crate) fn calls_of(&self, person: &str) -> Result<Vec<TheirCall>, Error> {
         let sql = "SELECT p.session, json_group_array(p.place), s.recorder
             FROM party p JOIN session s ON s.id = p.session WHERE p.person = ?1
             GROUP BY p.session ORDER BY p.session";

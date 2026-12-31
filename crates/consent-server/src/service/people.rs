@@ -4,10 +4,11 @@
 
 use rusqlite::{OptionalExtension as _, params};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::confirm::{messages_left, search};
 use super::objections::open_objection;
+use super::stops::MAX_ENTRIES;
 use super::{Outcome, Service, add_unread, name, number};
 use crate::clock::from_text;
 use crate::crypto::{random, random_name, seal, unseal};
@@ -290,13 +291,30 @@ impl Service {
             acts.extend(noes_of_line(&store.view(), &store.session(call)?, *place, id, None)?);
         }
         acts.extend(objections_of_lines(&store, id, lines, self.clock.now())?);
+        let calls = calls_left(&store, id)?;
         acts.push(store.erasure(id, person_code(&store.keys, id), keep)?);
         let ((), copied) = store.stop(self.clock.now(), &acts, |_| Ok(()))?;
         let copied = store.clear()? && copied;
         let mut answer = json!({"second_copy": copied});
+        answer["count"] = calls.len().into();
+        answer["calls"] = calls.into_iter().take(MAX_ENTRIES).collect();
         add_unread(&store, &mut answer);
         Ok(answer)
     }
+}
+
+/// The calls of a person, for whoever has to look for files elsewhere: who records each one by its
+/// report, and who was told yes. After the erasure nothing here can say which they were.
+fn calls_left(store: &Store, person: &str) -> Result<Vec<Value>, Refusal> {
+    let sql = "SELECT DISTINCT used_by FROM decision WHERE session = ?1 ORDER BY used_by";
+    let mut statement = store.db().prepare_cached(sql)?;
+    let mut calls = Vec::new();
+    for call in store.calls_of(person)? {
+        let used_by = statement.query_map([&call.session], |row| row.get::<_, String>(0))?;
+        let used_by = used_by.collect::<Result<Vec<_>, _>>()?;
+        calls.push(json!({"session": call.session, "recorder": call.recorder, "used_by": used_by}));
+    }
+    Ok(calls)
 }
 
 /// An open objection for all calls of a person goes with them. Each line that was taken for them
@@ -369,7 +387,7 @@ mod tests {
             [purpose.record]\nabout = 'participant'\n[purpose.transcribe]\nabout = 'participant'\n\
             [purpose.train]\nabout = 'person'\nlevel = 0\nallow_weak = true\n";
         std::fs::write(&places.rules, rules).expect("the rules");
-        crate::tokens::create_token(&places.tokens, "x", &[crate::tokens::Right::Ask], false)
+        crate::tokens::create_token(&places.tokens, "x", &[crate::tokens::Right::Ask], false, None)
             .expect("a token");
         let service = open(&place);
         (place, service)
@@ -380,7 +398,7 @@ mod tests {
     fn a_repeated_no_says_that_its_second_copy_is_missing() {
         let (place, service) = service("no-copy");
         service.put_person("per_john", &read(json!({"contacts": []}))).expect("known");
-        let new = service.new_session(&read(json!({"parties": [{"kind": "human"}]})));
+        let new = service.new_session("x", &read(json!({"parties": [{"kind": "human"}]})));
         let new = new.expect("a call");
         let call = new["session"].as_str().expect("a name");
         let no = || {
@@ -408,7 +426,7 @@ mod tests {
         }
         let line = |person: &str, number: &str| json!({"kind": "human", "taken_for": person, "number": number});
         let lines = [line("per_john", "+15550100"), line("per_jane", "+15550111")];
-        let new = service.new_session(&read(json!({"parties": lines}))).expect("a call");
+        let new = service.new_session("x", &read(json!({"parties": lines}))).expect("a call");
         let call = new["session"].as_str().expect("a name").to_owned();
         drop(service);
         let copy = |from: &str, to: &str| {
@@ -480,7 +498,7 @@ mod tests {
         service.put_person("per_john", &read(json!({"contacts": []}))).expect("known");
         let new = || {
             let john = json!({"kind": "human", "taken_for": "per_john"});
-            let new = service.new_session(&read(json!({"parties": [john]}))).expect("a call");
+            let new = service.new_session("x", &read(json!({"parties": [john]}))).expect("a call");
             new["session"].as_str().expect("a name").to_owned()
         };
         let (call, erased) = (new(), new());

@@ -16,6 +16,7 @@
 //! `before/consent.sqlite` is a copy from then, with one of them on hold. After it John and Jane sent
 //! STOP and Jane got another number, two calls were deleted, of which one names a recorder, Mary was
 //! erased, and the first call was disputed. Then 0.4.1 was asked about each call.
+//! `made-by-0.4.1-text` has two calls: one with a yes to a transcript alone, and one with a yes to both.
 //! The last checkpoint is not in these files, as in the older ones: a search for secrets takes a signed
 //! text for one.
 
@@ -25,7 +26,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::Stdio;
 
-use common::{DAY, Files, Server, ms, now, receipts};
+use common::{DAY, Files, MINUTE, Server, ms, now, receipts};
 use consent_server::verify;
 use serde_json::{Value, json};
 
@@ -275,6 +276,47 @@ fn of_0_4_1(name: &str, database: &str) -> (Files, i64, Value) {
     let made: Value = serde_json::from_str(&made).expect("JSON");
     let ahead = ahead(made["time"].as_u64().expect("a time"));
     (files(name, "0.4.1", database), ahead, made)
+}
+
+/// A yes to a transcript alone, given to 0.4.1, counts in its call, also when a copy of before or after
+/// the update is restored. In a new call it needs one to the recording.
+#[test]
+fn a_transcript_agreed_to_before_the_update_counts_in_its_call() {
+    let made = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/made-by-0.4.1-text/calls.json");
+    let made: Value =
+        serde_json::from_str(&std::fs::read_to_string(made).expect("the calls")).expect("JSON");
+    let ahead = ahead(made["time"].as_u64().expect("a time"));
+    let call = |name: &str| made["calls"][name].as_str().expect("a name");
+    for restored in ["nothing", "0.5", "0.4"] {
+        let files = files(&format!("update-text-{restored}"), "0.4.1-text", "data");
+        let old = files.back_up();
+        let mut server = Server::on(files, ahead);
+        server.advance(MINUTE);
+        let check = |server: &Server| {
+            let answer = server.ask(call("text"), "transcribe");
+            assert_eq!((&answer["allow"], &answer["old_rule"]), (&json!(true), &json!(true)));
+            assert!(!server.is_yes(call("text"), "record"), "{restored}");
+            assert!(server.is_yes(call("both"), "transcribe"), "{restored}");
+            let new = server.call(None, "+12025550100");
+            server.press(&new, 0, &json!({"transcribe": true})).expect("filed");
+            assert_eq!(server.why(&new, "transcribe"), ["source-missing"], "{restored}");
+        };
+        check(&server);
+        if restored == "nothing" {
+            continue;
+        }
+        server.stop();
+        let new = server.files.back_up();
+        server.restart(|_| ());
+        // The copy lacks this no, and the stop log has it.
+        let other = server.call(None, "+12025550101");
+        server.press(&other, 0, &json!({"record": false})).expect("a no");
+        server.advance(MINUTE);
+        server.restart(|files| files.restore(if restored == "0.5" { &new } else { &old }));
+        assert!(server.is_ready(), "{restored}: {:?}", server.not_ready());
+        server.advance(MINUTE);
+        check(&server);
+    }
 }
 
 /// What this format has more, and what is known of it from before, also in an older copy.

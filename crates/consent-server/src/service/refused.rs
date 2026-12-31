@@ -8,7 +8,7 @@ use super::party;
 use crate::crypto::{base64url, random_name};
 use crate::error::Refusal;
 use crate::model::{
-    About, Act, AnswerWord, DAY_MS, DetailWord, Hearings, LessWord, MAX_DAYS, PromptWord,
+    About, Act, AnswerWord, DAY_MS, DetailWord, Hearings, KindWord, LessWord, MAX_DAYS, PromptWord,
 };
 use crate::store::{Session, Store};
 
@@ -56,6 +56,9 @@ impl RefusedYes<'_> {
         if store.has_record(&first)? {
             return Ok((Vec::new(), vec![first]));
         }
+        if self.is_overtaken(store)? {
+            return nothing();
+        }
         let less = |about: About, since| Act::CutDown {
             about,
             purpose: self.purpose.to_owned(),
@@ -85,9 +88,15 @@ impl RefusedYes<'_> {
             for about in of_person.iter().chain(&of_line) {
                 is_needed |= store.takes_away(&less(about.clone(), began))?;
             }
-            // Whoever gets the name of this line later can have agreed to more.
             if let (Some(about), None) = (&of_line, person) {
-                is_needed |= !store.says_less(&less(about.clone(), began))?;
+                let kind = party(self.session, self.line)?.kind;
+                is_needed |= if matches!(kind, KindWord::Human | KindWord::Unknown) {
+                    // Whoever gets the name of this line later can have agreed to more.
+                    !store.says_less(&less(about.clone(), began))?
+                } else {
+                    // A program can never agree again. The report can mean another line of the call.
+                    self.somebody_said_more(store, |about| less(about, began))?
+                };
             }
             // The line comes last, as for each other no.
             for about in of_person.into_iter().chain(of_line) {
@@ -112,18 +121,53 @@ impl RefusedYes<'_> {
         Ok((acts, handles))
     }
 
+    /// Whether it would take something away on any line of this call.
+    fn somebody_said_more(
+        &self,
+        store: &Store,
+        less: impl Fn(About) -> Act,
+    ) -> Result<bool, Refusal> {
+        for party in 0..self.session.parties.len() {
+            let about = About::Participant { session: self.session.id.clone(), party };
+            if store.takes_away(&less(about))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whom it is about in this call, and in all calls.
+    fn abouts(&self) -> Result<Vec<About>, Refusal> {
+        let session = &self.session.id;
+        let person = party(self.session, self.line)?.person.as_ref();
+        let of_person = |session| person.map(|id| About::Person { person: id.clone(), session });
+        let of_line = About::Participant { session: session.clone(), party: self.line };
+        let of_person = [of_person(Some(session.clone())), of_person(None)];
+        Ok(std::iter::once(of_line).chain(of_person.into_iter().flatten()).collect())
+    }
+
+    /// Whether they said something else after it. A time from before the call says nothing.
+    fn is_overtaken(&self, store: &Store) -> Result<bool, Refusal> {
+        let Some(at) = self.at.filter(|at| *at >= self.session.began) else { return Ok(false) };
+        let records = store.records(self.session, Some(&[self.purpose]))?;
+        let (line, purpose, recipient) = (self.line, self.purpose, self.recipient);
+        Ok(self.abouts()?.iter().any(|about| {
+            NewYes { about, line, purpose, recipient, at }.is_too_early(
+                &records,
+                self.session,
+                &[purpose],
+                self.code,
+            )
+        }))
+    }
+
     /// Whether it is on file already, and only the report came again.
     fn is_filed(&self, store: &Store, detail: DetailWord) -> Result<bool, Refusal> {
         let Some(at) = self.at else { return Ok(false) };
         let records = store.records(self.session, Some(&[self.purpose]))?;
-        let person = party(self.session, self.line)?.person.as_deref();
-        let of_line = About::Participant { session: self.session.id.clone(), party: self.line };
-        let of_person = [Some(self.session.id.clone()), None].into_iter().filter_map(|session| {
-            person.map(|person| About::Person { person: person.to_owned(), session })
-        });
-        Ok(std::iter::once(of_line).chain(of_person).any(|about| {
-            let (line, purpose, recipient) = (self.line, self.purpose, self.recipient);
-            let new = NewYes { about: &about, line, purpose, recipient, at };
+        let (line, purpose, recipient) = (self.line, self.purpose, self.recipient);
+        Ok(self.abouts()?.iter().any(|about| {
+            let new = NewYes { about, line, purpose, recipient, at };
             new.known(&records, self.code, |body| body.detail == Some(detail)).is_some()
         }))
     }

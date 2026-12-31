@@ -160,6 +160,10 @@ struct ServeOptions {
     /// and no yes of it counts for a server without this option.
     #[arg(long, value_name = "DIR", conflicts_with = "stir_trust")]
     stir_test_trust: Option<PathBuf>,
+    /// The name of this server, for whoever deletes files at its word. It has to be another one for each
+    /// copy of the data, so give it here and nowhere in the data. Without it there is no list of changes.
+    #[arg(long, value_name = "NAME")]
+    name: Option<String>,
     /// Start although the stop log is on the volume of the database. A restored backup
     /// of that volume can then bring back what was withdrawn.
     #[arg(long)]
@@ -188,6 +192,10 @@ enum TokenCommand {
         /// It is for a program with AI: it can ask and stop, and nothing else.
         #[arg(long)]
         agent: bool,
+        /// It is for this recorder alone, by the name that the reports of its calls give. Only with
+        /// this it can say that a file is gone.
+        #[arg(long, value_name = "NAME")]
+        recorder: Option<String>,
     },
 }
 
@@ -365,9 +373,9 @@ fn main() -> ExitCode {
             describe_trust(&dir, false).map(|text| println!("{text}")).map_err(Into::into)
         }
         Command::StirTest(command) => stir_test(command),
-        Command::Token(TokenCommand::Create { tokens, name, right, agent }) => {
+        Command::Token(TokenCommand::Create { tokens, name, right, agent, recorder }) => {
             let rights: Vec<_> = right.into_iter().map(Right::from).collect();
-            create_token(&tokens, &name, &rights, agent)
+            create_token(&tokens, &name, &rights, agent, recorder.as_deref())
                 .map(|token| println!("{token}"))
                 .map_err(Into::into)
         }
@@ -509,6 +517,10 @@ fn run(options: ServeOptions) -> Outcome {
     };
     let places = Places { data, stop_log, rules: options.rules, tokens: options.tokens };
     let service = Service::open(&places, messages, Clock::default(), stir)?;
+    let service = match options.name {
+        Some(name) => service.with_name(name)?,
+        None => service,
+    };
     #[cfg(feature = "witness")]
     let service = match std::env::var_os("CONSENT_SERVER_TEST_WITNESS") {
         Some(list) => service.with_witness(list.into()),

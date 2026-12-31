@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::noes::NewYes;
+use super::refused::RefusedYes;
 use super::sessions::{Given, ScopeWord, replaced};
 use super::{Outcome, Service, ago_s, has_left, number, party, purpose, recipient, too_old};
 use crate::crypto::{StoreKeys, base64url, is_equal, random, random_below, random_name, unseal};
@@ -540,7 +541,10 @@ impl Service {
             })?;
             return Ok(json!({"result": "not-confirmed"}));
         };
-        store.ready(now).map_err(|why| Refusal::new(503, "not-ready", why))?;
+        if let Err(why) = store.ready(now) {
+            hear_less(store, &asked, now)?;
+            return Err(Refusal::new(503, "not-ready", why));
+        }
         if self.is_overtaken(store, &asked)? {
             store.change(now, |change| {
                 let sql = "UPDATE asked SET state = 'failed' WHERE id = ?1";
@@ -691,6 +695,42 @@ fn about_all(
         });
     }
     Ok((acts, disputes))
+}
+
+/// The server is closed, and somebody sent the right code for a summary: their yes to all of it is
+/// over, as with an answer in the call.
+fn hear_less(store: &mut Store, asked: &Asked, now: u64) -> Result<(), Refusal> {
+    let Some(session) = asked.session.as_ref().map(|id| store.session(id)).transpose()? else {
+        return Ok(());
+    };
+    if party(&session, asked.party)?.person.as_ref() != Some(&asked.person) {
+        return Ok(());
+    }
+    // As the yes would have been: what was said since the question stands.
+    let heard = store.hearing(now, Some((asked.time, NO_CALL.to_owned())));
+    let mut acts = Vec::new();
+    for item in &asked.shown.items {
+        let less = RefusedYes {
+            session: &session,
+            line: asked.party,
+            code: NO_CALL,
+            purpose: &item.purpose,
+            recipient: item.recipient.as_deref(),
+            detail: item.detail,
+            days: None,
+            all: item.scope == Some(ScopeWord::All),
+            at: Some(asked.time),
+            said_at: asked.time,
+            heard: &heard,
+            prompt: None,
+            answer_id: &asked.id,
+        };
+        acts.append(&mut less.acts(store, now)?.0);
+    }
+    if !acts.is_empty() {
+        store.stop(now, &acts, |_| Ok(()))?;
+    }
+    Ok(())
 }
 
 /// What the yeses of this question take away of earlier ones.

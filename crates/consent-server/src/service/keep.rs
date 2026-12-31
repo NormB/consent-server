@@ -5,13 +5,14 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Outcome, Service, name, number};
+use super::stops::FOR_ALL_CALLS;
+use super::{Outcome, Service, add_unread, name, number};
 use crate::Error;
 use crate::clock::day_from_text;
 use crate::crypto::{base64url, is_equal};
 use crate::error::Refusal;
 use crate::model::{Act, DAY_MS, HoldWord, word};
-use crate::store::{Store, receipt_code};
+use crate::store::{HOLD, Store, TWO_STORIES, receipt_code};
 
 /// The most receipts that one answer has.
 const MAX_RECEIPTS: usize = 100;
@@ -36,6 +37,15 @@ pub(crate) struct EndHold {
     note: Option<String>,
 }
 
+/// Staff who delete a call without the reference.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Deletion {
+    by: String,
+    /// For the staff.
+    reason: String,
+}
+
 /// Somebody who says that they never agreed.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +62,53 @@ enum Kind {
 }
 
 impl Service {
+    /// Staff delete a call by its name: nobody has the reference any more, or a restore lost it. It
+    /// waits for the same as a deletion with a reference.
+    pub(crate) fn delete_call(&self, id: &str, new: &Deletion) -> Outcome {
+        name("by", &new.by, 128)?;
+        name("reason", &new.reason, 1000)?;
+        let mut store = self.store();
+        let session = store.session(id)?;
+        if session.removed {
+            let copied = store.copy_stops();
+            return Ok(json!({"second_copy": copied, "own_data": {"state": "removed"}}));
+        }
+        let now = store.act_time(self.clock.now());
+        let kept = store.what_keeps(id, now)?;
+        // If nobody can read it, it can be one.
+        let has_other = session
+            .parties
+            .iter()
+            .any(|line| store.has_yes_for_all(&session, line.place, now).unwrap_or(true));
+        let acts = if kept.is_none() {
+            store.deletions(std::slice::from_ref(&session.id))?
+        } else if session.deleted && store.closed.is_none() {
+            Vec::new()
+        } else {
+            let (session, recorder) = (session.id.clone(), store.recorder_of(id)?);
+            vec![Act::Delete { session, blanks: Vec::new(), gone: false, recorder }]
+        };
+        let copied = if acts.is_empty() {
+            store.copy_stops()
+        } else {
+            let act = json!({"by": new.by, "reason": new.reason});
+            // What is gone is no call to which the text could belong.
+            let about = kept.as_ref().map(|_| id);
+            let ((), copied) =
+                store.stop(now, &acts, |change| change.staff_act(&act, about, None))?;
+            copied
+        };
+        let copied = if kept.is_none() { store.clear()? && copied } else { copied };
+        let mut own_data = kept.map_or_else(|| json!({"state": "removed"}), |kept| kept.to_json());
+        if has_other {
+            own_data["all_calls"] = "still-agreed".into();
+            own_data["withdraw"] = FOR_ALL_CALLS.into();
+        }
+        let mut answer = json!({"second_copy": copied, "own_data": own_data});
+        add_unread(&store, &mut answer);
+        Ok(answer)
+    }
+
     /// Nothing of this conversation is removed until the hold ends. It changes no answer.
     pub(crate) fn hold(&self, id: &str, new: &Hold) -> Outcome {
         self.set_hold(id, &new.by, new.note.as_deref(), Some(new.reason))
@@ -74,9 +131,13 @@ impl Service {
         new.note.as_ref().map_or(Ok(()), |note| name("note", note, 1000))?;
         let mut store = self.store();
         store.can_remove()?;
-        store.session(id)?;
-        let sql = "SELECT stories IS NOT NULL FROM session WHERE id = ?1";
-        if !store.db().query_row(sql, [id], |row| row.get(0))? {
+        let mut is_on = store.holds_recording(id, TWO_STORIES)?;
+        if !is_on {
+            store.session(id)?;
+            let sql = "SELECT stories IS NOT NULL FROM session WHERE id = ?1";
+            is_on = store.db().query_row(sql, [id], |row| row.get(0))?;
+        }
+        if !is_on {
             let text = "this conversation has no hold with the reason two-stories";
             return Err(Refusal::new(409, "not-held", text));
         }
@@ -104,7 +165,7 @@ impl Service {
         let ((), copied) = store.stop(self.clock.now(), &[act], |change| {
             change.staff_act(&json!({"by": new.by, "note": new.note}), Some(id), None)
         })?;
-        Ok(json!({"held": false, "second_copy": copied}))
+        Ok(json!({"held": store.is_held(id)?, "second_copy": copied}))
     }
 
     fn set_hold(
@@ -125,12 +186,16 @@ impl Service {
         if !is_on {
             store.can_remove()?;
         }
-        if store.session(id)?.removed {
-            let text = "the data of this conversation was removed already";
-            return Err(Refusal::new(409, "removed", text));
+        // Of a call that a restore has lost, the recording can still be on hold.
+        let mut is_held = store.holds_recording(id, HOLD)?;
+        if !is_held {
+            if store.session(id)?.removed {
+                let text = "the data of this conversation was removed already";
+                return Err(Refusal::new(409, "removed", text));
+            }
+            let sql = "SELECT hold IS NOT NULL FROM session WHERE id = ?1";
+            is_held = store.db().query_row(sql, [id], |row| row.get(0))?;
         }
-        let sql = "SELECT hold IS NOT NULL FROM session WHERE id = ?1";
-        let is_held: bool = store.db().query_row(sql, [id], |row| row.get(0))?;
         // The stop log can have the end of the one that is there.
         if is_held == is_on && !(is_on && store.closed.is_some()) {
             return Err(if is_on {

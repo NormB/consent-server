@@ -1,7 +1,7 @@
 +++
 title = "A person asks to be erased"
 description = "Remove what names a person from the server, see what is left, and what you have to delete elsewhere."
-weight = 16
+weight = 17
 
 [extra]
 group = "guides"
@@ -88,8 +88,12 @@ server does not do it by itself. An open [dispute](@/docs/disputes.md) stops an 
 ```
 
 ```text
-{"second_copy":true}
+{"calls":[{"recorder":null,"session":"ses_<letters>","used_by":[]}],"count":1,"second_copy":true}
 ```
+
+**Keep this answer until you have looked for the files.** `calls` are the first 1000 calls of this person: `recorder` is the program that records the
+call by its report, and `used_by` are all that were told yes. The server does not know whether they have a file. Later it cannot say any more
+whose calls these were.
 
 Their contacts and the link to their calls are gone. The name is not known any more:
 
@@ -137,8 +141,8 @@ consent-client withdraw --url https://localhost:8445 --ca tls/ca.pem \
 {"allow":false,"reasons":["deleted"]}
 ```
 
-**If nobody has the ten digits any more,** you cannot delete the call in the server with a request. So keep the reference
-beside the recording in your own system. What is too old goes by itself if you set `record_days` in the rules:
+**If nobody has the ten digits any more,** your staff can [delete the call by its session](@/docs/requests.md#delete-call). `calls` in the answer to the
+erasure has the sessions, and your own system can keep them beside the recordings. What is too old goes by itself if you set `record_days` in the rules:
 [how long it is kept](@/docs/rules.md#how-long-it-is-kept).
 
 ## What is left
@@ -146,8 +150,8 @@ beside the recording in your own system. What is too old goes by itself if you s
 - **Each no of the person** stays with the line on which it was said. An erasure must not turn a no into a yes.
 - **A no in the place of a yes for less.** If the person agreed to everything and later only to a summary, or for fewer days,
   the line has a no from that later time on.
-- **What your staff wrote** when they closed a [dispute](@/docs/disputes.md): `by`, `reason` and the outcome. It has no link to the
-  person any more. So never write the name of a person into `reason` or `note`.
+- **Who of your staff did what,** as when they closed a [dispute](@/docs/disputes.md): `by` and the outcome. The free text, `reason` and `note`, goes with the
+  person, also that about a call with somebody else in it. In the `reason` of a release or of a deletion it stays, so name nobody there.
 - **The entries of the [journal](@/docs/glossary.md#journal).** They name nobody.
 - **Codes for the calls,** made with a secret key, for one day after each call ends.
 - **Copies that you made.** An old backup, or an old copy of the stop log, still has the person. Delete those when you

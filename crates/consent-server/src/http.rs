@@ -26,7 +26,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio_rustls::TlsAcceptor;
 
 use crate::error::Refusal;
-use crate::service::{Outcome, Service};
+use crate::service::{Outcome, Service, named_in};
 use crate::tls::{Loaded, Tls, has_ml_kem, notes_of_ends};
 use crate::tokens::{Caller, Right};
 use crate::{Error, json_error};
@@ -534,14 +534,19 @@ impl Asked<'_> {
         let service = self.service;
         let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
         let (get, post) = (self.method == Method::GET, self.method == Method::POST);
+        if self.caller.is_some() {
+            for id in &named_in(&parts, self.body) {
+                service.name_session(id);
+            }
+        }
         match parts[..] {
             ["health"] if get => Ok(service.health()),
             ["ready"] if get => service.ready(),
             ["v1", "keys"] if get => Ok(service.keys()),
 
             ["v1", "sessions"] if post => {
-                self.by(Right::Evidence)?;
-                service.new_session(&self.read()?)
+                let caller = self.by(Right::Evidence)?;
+                service.new_session(&caller.name, &self.read()?)
             }
             ["v1", "sessions", id, "parties"] if post => {
                 self.by(Right::Evidence)?;
@@ -603,10 +608,27 @@ impl Asked<'_> {
                 self.by(Right::Record)?;
                 service.recordings(self.parameter("recorder").unwrap_or_default())
             }
+            ["v1", "recordings", "changes"] if get => {
+                let caller = self.by(Right::Record)?;
+                let recorder = self.parameter("recorder").unwrap_or_default();
+                service.changes(caller, recorder, self.parameter("after"))
+            }
+            ["v1", "recordings", id, "done"] if post => {
+                let caller = self.by(Right::Record)?;
+                service.recording_done(Some(caller), id, &self.read()?)
+            }
+            ["v1", "recordings", id, "looked-at"] if post => {
+                self.by(Right::Resolve)?;
+                service.recording_done(None, id, &self.read()?)
+            }
 
             ["v1", "sessions", id, "hold"] if post => {
                 self.by(Right::Resolve)?;
                 service.hold(id, &self.read()?)
+            }
+            ["v1", "sessions", id, "delete"] if post => {
+                self.by(Right::Resolve)?;
+                service.delete_call(id, &self.read()?)
             }
             ["v1", "sessions", id, "hold", "end"] if post => {
                 self.by(Right::Resolve)?;
@@ -696,7 +718,7 @@ mod tests {
         init(&data, &stop_log, SigningAlgorithm::MlDsa65).expect("the directories");
         let text = "version = 1\n[purpose.record]\nabout = 'participant'\n";
         std::fs::write(&rules, text).expect("the rules");
-        create_token(&tokens, "x", &[Right::Ask], false).expect("a token");
+        create_token(&tokens, "x", &[Right::Ask], false, None).expect("a token");
         let places = Places { data, stop_log, rules, tokens };
         let service = Service::open(&places, None, Clock::default(), None).expect("a service");
         let address = Uri::from_static("/alive");

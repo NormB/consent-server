@@ -376,6 +376,38 @@ decision that got a no before.
 | SRV-373 | In a call that began before the update to format 5, a yes from before it to `transcribe` MUST need no yes to `record`, and the answer MUST say so. A later yes, and one in a later call, MUST need it. | `a_call_of_before_the_update_keeps_the_rule_of_then` |
 | SRV-374 | Each start MUST name a text that asks for `transcribe` and not for `record`. | `a_text_for_a_transcript_alone_is_named_at_each_start` |
 | SRV-375 | `verify` of an older database, and the first start with it, MUST say how many people agreed to a transcript of all their calls and not to the recording. | `whoever_agreed_to_a_transcript_alone_is_counted_before_the_update` |
+| SRV-376 | A line for which a name was refused because its person waits after a release (SRV-309) MUST get this name when they are on file again, unless it has another one by then, also after a restore. An erasure MUST end that. If the line had another name in between and lost it, the first one comes to it all the same, and only noes come with it. | `a_line_gets_the_name_that_was_refused_when_they_are_on_file_again` |
+| SRV-377 | A no that waited for a person after a release (SRV-290) MUST count from the first time at which it was said, also for a line that gets their name later. If a time is not known, it counts from when they are on file again. | `a_no_that_waited_for_somebody_counts_from_when_it_was_said` |
+| SRV-378 | The same report of a new call with the same `key` from the same token within 60 seconds MUST get the same session, as long as no request but the reads of a recorder and the question of a gate has named that session. | `the_same_report_with_its_key_is_the_same_call` |
+| SRV-379 | In every other case a key that is known MUST get 409, without the name of the session, also if the request that named the session was refused, after a restore, and after an erasure of somebody in it. | `a_key_that_was_used_begins_no_call_and_joins_none` |
+| SRV-380 | A key MUST have at least 22 characters and a Call-ID beside it, and MUST NOT be made from that. | `a_key_is_long_and_not_made_from_the_call_id` |
+| SRV-381 | Only a code over the token and the key, and one over the report, may be stored, for a day. | `the_codes_of_a_key_go_after_a_day` |
+| SRV-382 | The key of one token MUST say nothing to another one. | `a_key_is_that_of_its_token` |
+| SRV-383 | An erasure MUST answer with the calls of the person, each with the recorder of its report and everybody who was told yes. | `an_erasure_names_the_calls_of_the_person_and_who_was_told_yes` |
+| SRV-384 | The free text of staff about a person and their calls MUST go with the erasure. Who wrote it and what they found stays. | `what_staff_wrote_goes_with_the_person` |
+| SRV-385 | Staff MUST be able to delete a call by its session, under the same conditions as with a reference, and that MUST hold after a restore. | `staff_delete_a_call_without_its_reference` |
+| SRV-386 | A yes for less of somebody who cannot agree, because nobody has shown that it is a person or this one, MUST end the yes for more too. | `who_cannot_agree_can_want_less` |
+| SRV-387 | A refused yes for less MUST end nothing that was said after it, also if something else is wrong with the report. | `a_refused_yes_for_less_ends_nothing_that_was_said_after_it` |
+| SRV-388 | A yes for less that was said before a restore and reported after it MUST end the yes for more. | `a_yes_for_less_from_before_a_restore_ends_the_one_for_more` |
+| SRV-389 | To a closed server the right code for a summary MUST end the yes for more. A wrong, used or old code MUST end nothing. | `a_closed_server_hears_a_code_for_less` |
+| SRV-390 | A yes to a transcript alone from before the update MUST count in its call, also after a restore of a copy of either format, and MUST NOT in a call that began later. | `a_transcript_agreed_to_before_the_update_counts_in_its_call` |
+| SRV-391 | Whoever has read the list for a recorder MUST see each later change of its calls, whatever made it: a no, a hold, a dispute, an objection, a deletion, and the end of each. | `each_change_after_the_last_look_is_in_the_list` |
+| SRV-392 | A deletion MUST stay in the list until its recorder has confirmed it, also when the call is gone and after a restore. Only a token for that recorder, or staff, can confirm it. | `a_deletion_stays_in_the_list_until_its_recorder_has_confirmed_it` |
+| SRV-393 | A hold or a dispute MUST go before a deletion and an erasure in the list and in `/agreed`, and a confirmation MUST count only for the last entry of the call. | `a_hold_goes_before_a_deletion_in_the_list` |
+| SRV-394 | An erasure MUST have a word of its own, with the lines in `/agreed`, and MUST NOT be confirmed by an entry from before a later change. | `an_erasure_has_its_own_word_and_a_second_one_is_not_covered` |
+| SRV-395 | A server without a name MUST NOT give the list, and a token for one recorder MUST NOT get that of another one. | `a_server_without_a_name_has_no_list` |
+| SRV-396 | A place from before a restore MUST get the list from its beginning, with the deletion of a call that the copy lacks. | `after_a_restore_the_list_begins_again` |
+| SRV-397 | A page of the list MUST be able to end between two calls with one number, and no call may be left out. | `a_page_can_end_between_two_calls_with_one_number` |
+| SRV-398 | A confirmed deletion MUST stay for `record_days`, and for 90 days at least. One that nobody has confirmed MUST stay. | `a_confirmed_deletion_goes_by_age_and_no_other_one` |
+| SRV-399 | A token for a recorder MUST have the right `record`, and a name of letters, digits, `_`, `.` and `-`. | `a_token_for_a_recorder_has_its_name_and_the_right_to_record` |
+| SRV-400 | A client MUST have a file deleted only if the same server says so right before, in the same time between two restores, and without `held`. | `a_file_goes_only_if_the_same_server_says_so_now` |
+| SRV-401 | A client MUST be told the name of the server, and do nothing at the word of one with another name. | `a_list_of_another_server_is_not_taken` |
+| SRV-402 | After a restore of the server a client MUST do nothing until somebody has looked, and then forget what waited and read the list from its beginning. | `after_a_restore_nothing_is_done_until_somebody_has_looked` |
+| SRV-403 | A client MUST give a command only a name that has the form of a session. | `only_a_name_of_a_call_becomes_an_argument` |
+| SRV-404 | A client MUST do nothing at the word of a server whose journal is shorter than it was. | `a_list_of_an_older_copy_is_not_taken` |
+| SRV-405 | A hold, a dispute or two stories MUST keep the recording also on a server that lacks the call. | `what_keeps_a_file_keeps_it_when_the_copy_lacks_the_call` |
+| SRV-406 | A `detail` or `days` that is there twice MUST count as the one for less. | `a_term_that_is_there_twice_is_the_one_for_less` |
+| SRV-407 | A dispute of a person whom a release takes off file MUST stay open without the name, and keep the recording until staff close it. | `a_dispute_of_somebody_who_goes_off_file_still_keeps_the_recording` |
 | SRV-371 | A closed server MUST take it too, for the time after the release and for each other copy. | `a_closed_server_hears_a_yes_for_less_too` |
 | SRV-338 | A call whose data was removed MUST get nobody and no answer by a release. | `nobody_joins_a_call_that_was_removed` |
 | SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |

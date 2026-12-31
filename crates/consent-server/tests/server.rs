@@ -360,7 +360,7 @@ fn an_error_names_the_member_and_never_repeats_what_was_sent() {
     let evidence = format!("/v1/sessions/{call}/evidence");
     let said = say("/v1/sessions", json!({"partys": []}));
     assert!(
-        said.contains(": `partys`, expected one of `call_ids`, `recorder`, `parties`"),
+        said.contains(": `partys`, expected one of `call_ids`, `recorder`, `key`, `parties`"),
         "{said}"
     );
     let said = say("/v1/sessions", json!({"parties": [{"kind": "human", "name": "John"}]}));
@@ -1527,7 +1527,7 @@ fn a_recorder_hears_that_a_call_is_on_hold_and_not_why() {
 #[test]
 fn an_open_dispute_and_a_hold_are_listed_and_keep_the_call_until_they_end_and_no_longer() {
     let mut server = Server::start("holds-listed");
-    let none = json!({"count": 0, "holds": []});
+    let none = json!({"count": 0, "holds": [], "unconfirmed": {"count": 0, "recordings": []}});
     assert_eq!(server.get("staff", "/v1/holds"), none);
     let human = json!({"kind": "human"});
     let call = server.call_of(&json!([human, human]));
@@ -1559,7 +1559,7 @@ fn an_open_dispute_and_a_hold_are_listed_and_keep_the_call_until_they_end_and_no
     let mut expected = json!({"count": 2, "holds": [
         {"kind": "dispute", "dispute": opened.rsplit('/').next(), "session": call},
         {"kind": "hold", "reason": "billing", "session": later, "by": "A. Clerk", "note": "case 17"},
-    ]});
+    ], "unconfirmed": {"count": 0, "recordings": []}});
     for place in 0..2 {
         expected["holds"][place]["since"] = list["holds"][place]["since"].clone();
     }
@@ -1579,7 +1579,10 @@ fn an_open_dispute_and_a_hold_are_listed_and_keep_the_call_until_they_end_and_no
     let deleted = delete(&server, filed["reference"].as_str().expect("a reference"));
     assert_eq!(deleted["own_data"]["state"], "later", "only the call that goes on keeps it");
     server.post("staff", &format!("{hold}/end"), &json!({"by": "A. Clerk"})).expect("over");
-    assert_eq!(server.get("staff", "/v1/holds"), none);
+    let list = server.get("staff", "/v1/holds");
+    assert_eq!((&list["count"], &list["holds"]), (&json!(0), &json!([])));
+    // Nobody has said yet that the files of the deleted one are gone.
+    assert_eq!(list["unconfirmed"]["count"], 1);
 }
 
 #[test]
@@ -3317,10 +3320,11 @@ fn a_no_counts_with_a_time_or_a_prompt_that_cannot_be_read() {
             let (answer, why) = send(answers, fault);
             assert_eq!((&answer, &why[..]), (&refused, &["refused".to_owned()][..]), "{fault}");
         }
-        // Nothing is filed for a yes.
+        // Nothing is filed for a yes, but for one that is for less a no to the rest.
         let before = signed_records(&server);
         assert_eq!(send(yes(), fault).0, refused, "{fault}");
-        assert_eq!(signed_records(&server), before + 1, "only the first yes: {fault}");
+        let is_less = fault.get("detail").or(fault.get("days")).is_some();
+        assert_eq!(signed_records(&server), before + 1 + usize::from(is_less), "{fault}");
     }
     // Without them a no is whole, and a yes is not.
     let none = json!({"at": null, "prompt": null});

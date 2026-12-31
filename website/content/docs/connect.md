@@ -1,7 +1,7 @@
 +++
 title = "Connect a telephone system"
 description = "Which reports your system has to send, a small script that sends them, and the ready program for the recordings of rtpengine."
-weight = 13
+weight = 14
 
 [extra]
 group = "guides"
@@ -62,9 +62,13 @@ at=${at:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
 file=calls/$(printf %s "$id" | sha256sum | cut -c1-32)
 
 if [ "$event" = begin ]; then
-  body=$(jq -nc --arg id "$id" '{call_ids: [$id], recorder: "relay-1",
-    parties: [{kind: "human"}, {kind: "human"}]}')
-  ./phone POST /v1/sessions "$body" > "$file.new"
+  # With a random key the same report can be sent again if no answer comes.
+  key=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  body=$(jq -nc --arg id "$id" --arg key "$key" '{call_ids: [$id], key: $key,
+    recorder: "relay-1", parties: [{kind: "human"}, {kind: "human"}]}')
+  for try in 1 2 3; do
+    ./phone POST /v1/sessions "$body" > "$file.new" && break
+  done
   jq -er .session "$file.new" > "$file"
   rm "$file.new"
   exit

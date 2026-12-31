@@ -134,8 +134,9 @@ Those that end with `_total` count from the start of the server.
 | `consent_holds` | Calls on hold | It grows |
 | `consent_oldest_hold_timestamp_seconds` | Since when the oldest of both is there, in seconds since 1970, or 0 | It is more than some days ago |
 | `consent_deletions_waiting` | Calls that somebody wants deleted, and that a hold or a dispute keeps | It is not 0 for long: you owe somebody a deletion |
+| `consent_recordings_unconfirmed` | Deletions and erasures that no hold keeps, and of which [nobody has said](@/docs/files.md) that the files were looked at. `named` is `no` if the report of the call named no recorder | It is not 0 for long. With `no` your staff has to look |
 | `consent_stops_not_copied` | Stops that are not in the stop log yet | It is over 0 |
-| `consent_metrics_read_errors_total` | How often these numbers could not be read. The five before this one are missing then | It is over 0 |
+| `consent_metrics_read_errors_total` | How often these numbers could not be read. The six before this one are missing then | It is over 0 |
 | `consent_tls_certificate_end_timestamp_seconds` | When each `certificate`, `ml-dsa` or `classical`, or one that vouches for it ends | It is less than 14 days away |
 | `consent_build_info` | The version of the program | After an update |
 

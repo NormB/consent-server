@@ -340,7 +340,7 @@ server has no call with this name: perhaps the file `call` is empty, or it is fr
 ```
 
 ```text
-consent-client: 400 bad-request: a member has a name that is not known here: `partys`, expected one of `call_ids`, `recorder`, `parties` at line 1 column 9
+consent-client: 400 bad-request: a member has a name that is not known here: `partys`, expected one of `call_ids`, `recorder`, `key`, `parties` at line 1 column 9
 ```
 
 The JSON has a wrong or a missing word. The message names it, and the words that can stand there. If a value has a wrong

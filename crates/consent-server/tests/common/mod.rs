@@ -101,11 +101,12 @@ pub struct Files {
 }
 
 /// Who has which rights.
-pub const ROLES: [(&str, &[Right]); 7] = [
+pub const ROLES: [(&str, &[Right]); 8] = [
     ("switchboard", &[Right::Evidence, Right::Stop]),
     ("messages", &[Right::Reply]),
     ("recorder", &[Right::Ask, Right::Record]),
     ("asker", &[Right::Ask]),
+    ("files", &[Right::Record]),
     ("website", &[Right::Stop]),
     ("customers", &[Right::Contacts]),
     ("staff", &[Right::Resolve, Right::Audit]),
@@ -119,7 +120,8 @@ impl Files {
         std::fs::write(place.join("rules.toml"), rules).expect("the rules");
         let path = place.join("tokens.toml");
         let token = |(name, rights): &(&'static str, &[Right])| {
-            (*name, create_token(&path, name, rights, false).expect("a token"))
+            let recorder = (*name == "files").then_some("relay-1");
+            (*name, create_token(&path, name, rights, false, recorder).expect("a token"))
         };
         let tokens = ROLES.iter().map(token).collect();
         Self { place, tokens }
@@ -383,6 +385,11 @@ impl Server {
         let service = service.expect("a service");
         // Whether it takes noes only, and why: from then on they are in no stop log.
         self.files.tell_witness(&json!({"start": service.closed().unwrap_or_default()}));
+        // For whoever deletes files. A test gives it in a file.
+        let service = match std::fs::read_to_string(self.files.place.join("server-name")) {
+            Ok(name) => service.with_name(name).expect("a good name"),
+            Err(_) => service,
+        };
         // Before each yes it reads all that was said again.
         let service = service.with_witness(self.files.place.join("witness"));
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");

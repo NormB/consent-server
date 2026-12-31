@@ -1,7 +1,7 @@
 +++
 title = "OpenSIPS with rtpengine"
 description = "OpenSIPS asks both people of a call, reports the keys that they press, and the gate records only after a yes."
-weight = 19
+weight = 20
 
 [extra]
 group = "guides"

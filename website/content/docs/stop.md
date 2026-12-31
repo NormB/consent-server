@@ -1,7 +1,7 @@
 +++
 title = "Stop, delete, hold"
 description = "Somebody takes back their yes, or wants the call deleted. And a call that you must not delete yet."
-weight = 14
+weight = 15
 
 [extra]
 group = "guides"
@@ -261,11 +261,24 @@ The use stops at once. The data stay until the hold ends:
       "session": "ses_<letters>",
       "since": "<time>"
     }
-  ]
+  ],
+  "unconfirmed": {
+    "count": 1,
+    "recordings": [
+      {
+        "day": "<day>",
+        "place": "<letters>:<number>:ses_<letters>",
+        "recorder": null,
+        "session": "ses_<letters>",
+        "state": "deleted"
+      }
+    ]
+  }
 }
 ```
 
-It has the open [disputes](@/docs/disputes.md) too. The oldest is first.
+It has the open [disputes](@/docs/disputes.md) too. The oldest is first. `unconfirmed` are calls whose files have to go, and
+[nobody has said yet](@/docs/files.md#what-nobody-has-confirmed) that they are gone.
 
 ### End it
 

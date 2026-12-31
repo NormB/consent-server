@@ -17,9 +17,14 @@ use crate::model::{Act, DAY_MS, DoneWord, HoldWord, MAX_DAYS, from_word, word};
 use crate::place::Place;
 use crate::rules_file::Keep;
 
-/// Why a recording is held whose call is not here, as bits: a hold, or two stories.
-const HOLD: u8 = 1;
-pub(super) const TWO_STORIES: u8 = 2;
+/// Why a recording is held whose call is not here, as bits: a hold, two stories, or an open dispute.
+pub(crate) const HOLD: u8 = 1;
+pub(crate) const TWO_STORIES: u8 = 2;
+const DISPUTE: u8 = 4;
+/// Whether an open dispute can be about a call `r.session` that is not here: about this call, or about all
+/// calls of somebody, and nobody knows whether they were in it.
+const CAN_BE_DISPUTED: &str = "EXISTS (SELECT 1 FROM dispute x WHERE x.closed IS NULL
+    AND (x.session IS NULL OR x.session = r.session))";
 /// A recording of which its recorder has not done all.
 pub(super) const WAITS: &str = "(confirmed IS NULL OR erased)";
 /// The most conversations that one change removes, so that nobody waits long for an answer.
@@ -63,6 +68,9 @@ const HELD: &str = "(SELECT id FROM session WHERE hold IS NOT NULL
 const HELD_PERSONS: &str = "(SELECT p.person FROM session h JOIN party p ON p.session = h.id
     WHERE coalesce(h.hold, h.stories) IS NOT NULL AND p.person IS NOT NULL)";
 
+/// How long a confirmed deletion of a recording stays in any case.
+const LEAST_DAYS: u64 = 90;
+
 /// Why the data of a conversation is still there after somebody asked for its deletion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Kept {
@@ -94,6 +102,23 @@ pub(super) fn day_text(ms: u64) -> String {
     to_text(ms).chars().take(10).collect()
 }
 
+/// Whether anything keeps the conversation with this id, or its recording. All that says `held` asks
+/// this.
+fn held(id: &str) -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM session s WHERE s.id = {id}
+                AND (coalesce(s.hold, s.stories) IS NOT NULL OR {IS_DISPUTED}))
+            OR EXISTS (SELECT 1 FROM recording h WHERE h.session = {id}
+                AND (h.held != 0 OR h.can_be_lost IS NOT NULL)))"
+    )
+}
+
+/// What its recorder has to do, or staff if nobody knows who recorded it. Of a call on hold nothing goes.
+pub(crate) fn unconfirmed() -> String {
+    let held = held("recording.session");
+    format!("((deleted AND confirmed IS NULL) OR erased) AND NOT {held}")
+}
+
 /// What keeps the data of a conversation at `now`, if anything does.
 fn what_keeps(db: &Connection, id: &str, now: u64) -> Result<Option<Kept>, Error> {
     let sql = format!(
@@ -121,8 +146,15 @@ impl Store {
 
     /// Whether a hold or an open dispute keeps the data of a conversation. That does not depend on
     /// the time.
-    pub(crate) fn is_held(&self, id: &str) -> Result<bool, Refusal> {
-        Ok(matches!(what_keeps(&self.db, id, 0)?, Some(Kept::Held(_))))
+    pub(crate) fn is_held(&self, id: &str) -> Result<bool, Error> {
+        let sql = format!("SELECT {}", held("?1"));
+        Ok(self.db.prepare_cached(&sql)?.query_row([id], |row| row.get(0))?)
+    }
+
+    /// Whether the recording of this call is held for this reason, a bit, and the call is not here.
+    pub(crate) fn holds_recording(&self, id: &str, bit: u8) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM recording WHERE session = ?1 AND held & ?2)";
+        Ok(self.db.prepare_cached(sql)?.query_row(params![id, bit], |row| row.get(0))?)
     }
 
     /// Why nothing about a person can go: one of their conversations is on hold, or there is an
@@ -161,14 +193,18 @@ impl Store {
         ids.iter().map(deletion).collect()
     }
 
-    /// A hold for each call whose recording can still be there and that was deleted after the first act
-    /// which is lost: that can have been a hold of it. Nobody can put a deleted call on hold. Staff end
-    /// it like any other one.
+    /// A hold for each call whose recording can still be there and whose data went after the first act
+    /// which is lost, or is still here: that act can have been a hold of it. Only a call whose data is
+    /// gone gets no hold any more. Staff end it like any other one.
     pub(super) fn can_be_held(&self, lost: &LostPart) -> Result<Vec<Act>, Error> {
-        let mut deleted: HashMap<String, u64> = HashMap::new();
+        let mut gone: HashMap<String, Option<u64>> = HashMap::new();
         self.see_acts(|number, act| {
-            if let Act::Delete { session, .. } = act {
-                deleted.entry(session).or_insert(number);
+            if let Act::Delete { session, blanks, gone: is_gone, .. } = act {
+                let first = gone.entry(session).or_default();
+                // The other ones wait for something, such as the end of the call.
+                if is_gone || !blanks.is_empty() {
+                    first.get_or_insert(number);
+                }
             }
             true
         })?;
@@ -178,8 +214,10 @@ impl Store {
         let calls: Vec<String> =
             statement.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
         // The deletion that the stop log no longer has can only be one that was here.
-        let is_after =
-            |call: &String| deleted.get(call).map_or(lost.is_here, |number| *number >= lost.first);
+        let is_after = |call: &String| match gone.get(call) {
+            Some(number) => number.is_none_or(|number| number >= lost.first),
+            None => lost.is_here,
+        };
         let hold = |session| {
             let (reason, since) = (HoldWord::CanBeLost, Some(lost.since));
             Act::Hold { session, reason, since }
@@ -238,7 +276,8 @@ impl Store {
         };
         let sql = "SELECT EXISTS (SELECT 1 FROM session
             WHERE codes_only AND coalesce(ended, began) < ?1)
-            OR EXISTS (SELECT 1 FROM asked WHERE session IS NULL AND time < ?1)";
+            OR EXISTS (SELECT 1 FROM asked WHERE session IS NULL AND time < ?1)
+            OR EXISTS (SELECT 1 FROM session WHERE key IS NOT NULL AND began < ?1)";
         if self.db.query_row(sql, [now.saturating_sub(DAY_MS)], |row| row.get(0))? {
             self.change(now, |change| change.end_day())?;
             is_changed = true;
@@ -415,7 +454,38 @@ impl Change<'_> {
         self.recording(id, recorder)?;
         let sql = "UPDATE recording SET deleted = 1 WHERE session = ?1";
         self.db.execute(sql, [id])?;
-        Ok(())
+        self.keep_disputed(id)
+    }
+
+    /// Keeps the recording of a call that is not here as long as somebody can say "that was not me" about
+    /// it. Only acts that are done again after a restore are about such a call.
+    pub(super) fn keep_disputed(&self, id: &str) -> Result<(), Refusal> {
+        let sql = format!(
+            "SELECT 1 FROM (SELECT ?1 AS session) r WHERE {CAN_BE_DISPUTED}
+                AND NOT EXISTS (SELECT 1 FROM session WHERE id = ?1)"
+        );
+        if self.exists(&sql, id)? { self.hold_recording(id, DISPUTE, true) } else { Ok(()) }
+    }
+
+    /// A dispute has ended, and with the last one that can be about a call goes what it kept.
+    pub(super) fn end_disputed(&self) -> Result<(), Refusal> {
+        let sql = format!(
+            "SELECT session FROM recording r WHERE held & {DISPUTE} AND NOT {CAN_BE_DISPUTED}"
+        );
+        let mut statement = self.db.prepare_cached(&sql)?;
+        let found =
+            statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        found.iter().try_for_each(|id| self.hold_recording(id, DISPUTE, false))
+    }
+
+    /// The same for each call that is not here and has to go: a dispute is about all calls of somebody.
+    pub(super) fn keep_all_disputed(&self) -> Result<(), Refusal> {
+        let sql = "SELECT session FROM recording WHERE deleted AND confirmed IS NULL
+            AND NOT EXISTS (SELECT 1 FROM session WHERE id = recording.session)";
+        let mut statement = self.db.prepare_cached(sql)?;
+        let found =
+            statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        found.iter().try_for_each(|id| self.keep_disputed(id))
     }
 
     /// Keeps that the person on these lines was erased. What was done for an earlier one is done.
@@ -456,6 +526,10 @@ impl Change<'_> {
         let sql = "UPDATE recording SET held = iif(?3, held | ?2, held & ~?2), number = ?4
             WHERE session = ?1";
         self.db.execute(sql, params![id, bit, is_held, self.head.seq])?;
+        if bit == HOLD && !is_held {
+            // It can have hidden that there is a dispute too.
+            self.keep_disputed(id)?;
+        }
         let sql = "DELETE FROM recording
             WHERE session = ?1 AND NOT (deleted OR erased OR held) AND lines = '[]'
                 AND can_be_lost IS NULL";
@@ -711,6 +785,12 @@ impl Change<'_> {
         let (mut is_all, mut ended) = (true, 0);
         if let Some(cut) = records {
             (is_all, ended) = self.age_records(cut, self.now - cut)?;
+            // What nobody has confirmed stays. A backup of the recordings can bring a file back.
+            let sql = "DELETE FROM recording WHERE NOT erased AND held = 0 AND can_be_lost IS NULL
+                AND (confirmed IS NOT NULL OR NOT deleted)
+                AND max(coalesce(confirmed, 0), coalesce(erased_confirmed, 0)) < ?1";
+            let days = keep.record_days.unwrap_or_default().max(LEAST_DAYS);
+            ended += self.db.execute(sql, [self.now.saturating_sub(days * DAY_MS)])?;
         }
         if numbers + ended > 0 {
             self.event("aged", &json!({}))?;

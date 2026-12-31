@@ -15,6 +15,19 @@ where to read more.
   - Do: Tell people that START allows messages again. Staff cannot end a STOP.
   - Limit: It also ends when the last person who had the number is erased.
   - Docs: [Put a person on file](https://consent-server.com/docs/requests/)
+- **`consent-server`: a report of a new call can be sent twice, with a `key`.**
+  - Effect: The same report within a minute gets the same session, with `already`. Else the answer is `key-used` or `bad-key`.
+  - Do: Make a random key for each call, and never from the Call-ID. Update the server first: 0.4 refuses the member.
+  - Limit: After an answer or any other request about the call, the key is used.
+  - Docs: [A call begins](https://consent-server.com/docs/requests/#new-session)
+- **`consent-server`: an erasure says which calls the person had.**
+  - Effect: `calls` has each session, its recorder and who was told yes. The `reason` and `note` of your staff go with the person.
+  - Do: Look for files of these calls in your other systems. Afterwards the server cannot name them.
+  - Docs: [Erase a person](https://consent-server.com/docs/erase/)
+- **`consent-server`: staff can delete a call without the ten digits.**
+  - Effect: `POST /v1/sessions/ID/delete` with `by` and `reason`. It needs the right `resolve`.
+  - Limit: It waits for a hold, a dispute and the end of the call, as with the digits.
+  - Docs: [Delete a call](https://consent-server.com/docs/requests/#delete-call)
 - **`consent-server`: a transcript needs a yes to the recording too.**
   - Effect: Without it the reason is `source-missing`, also for captions that nobody stores and for what is made from a transcript.
   - Do: Let each text that names `transcribe` name `record` too, before the update. Each start names those that do not.
@@ -31,6 +44,10 @@ where to read more.
 - **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**
   - Effect: Also if somebody else has the number on file. It is done for each of them who is put on file again.
   - Docs: [Two stories](crates/consent-server/README.md#two-stories)
+- **`consent-server`: after two stories, a line gets the name that was refused with `ask-again`.**
+  - Effect: It comes with `PUT /v1/people/ID`. Their no counts from when it was said, for `/agreed` too.
+  - Limit: A line that has another name by then keeps that. A no of 0.4 without a time counts from the request.
+  - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
 - **`consent-server`: after a release that loses acts, calls deleted since then are on hold.**
   - Effect: `GET /v1/holds` has them with the reason `can-be-lost`. That also happens when a backup opens the server.
   - Do: Look at each. Leave the hold on if the recording has to be kept, and end it with this reason if not.
@@ -46,6 +63,44 @@ where to read more.
 
 ### Added
 
+- **`consent-server`, `consent-client`: a recorder hears which files have to go after the call.**
+  - Effect: `consent-client watch` starts your command with `deleted`, `held` or `check`, and tells the server when a file is gone.
+  - Do: Start the server with `--name`, make a token with `--recorder`, and name the recorder in each report. After a restore, `--after-restore`.
+  - Limit: What an erasure means for a file you decide. `/v1/holds` has in `unconfirmed` what nobody has confirmed.
+  - Docs: [Delete the files afterwards](https://consent-server.com/docs/files/)
+- **`consent-server`, `consent-client`: `GET /ready` and `consent-client ready` say whether an answer can be yes.**
+  - Effect: The status is 503 with the reason while every answer is no, and the command ends with 1. It needs no token.
+  - Do: Let your monitoring ask it. A load balancer asks `/health`, which stays 200, because a stop counts on a closed server too.
+  - Docs: [Monitoring](crates/consent-server/README.md#monitoring)
+- **`consent-server`: `serve --metrics` gives numbers for Prometheus.**
+  - Effect: Whether every answer is no, answers and errors, open disputes and holds, stops without a second copy, and the end of certificates.
+  - Limit: On a loopback address only, over plain HTTP. No person and no call is in them.
+  - Docs: [Monitoring](crates/consent-server/README.md#monitoring)
+- **`consent-server`: the log warns from 30 days before a certificate ends.**
+  - Effect: The line begins with `CERTIFICATE ENDS:`, at each start, after a reload and once a day, also for one that vouches for it.
+  - Docs: [Monitoring](crates/consent-server/README.md#monitoring)
+- **`consent-server`: staff see who set a hold and who closed a dispute.**
+  - Effect: `GET /v1/holds` has `by` and `note`, and `GET /v1/disputes/ID` has `by`, `reason` and `outcome`, for the right `audit`.
+  - Do: Write no name of a person into `reason` and `note`: an erasure leaves what was written about a closed dispute.
+  - Limit: They are `null` if a restore lost them.
+  - Docs: [The interface](crates/consent-server/README.md#the-interface)
+- **`consent-server`: an OpenAPI description of the interface, and a recorder in Python.**
+  - Effect: `contract/openapi.json` is compared with the answers of the server in the tests. `examples/ask.py` needs no package.
+  - Limit: The example needs a Python with OpenSSL 3.5 or later.
+  - Docs: [The interface](crates/consent-server/README.md#the-interface)
+- **`consent-server`, `consent-client`: programs to download, which need no compiler.**
+  - Effect: Static ones for Linux on x86_64 and aarch64, as archives and Debian packages, with checksums, an attestation and an SBOM.
+  - Limit: On other systems, such as macOS, `cargo install` stays the way.
+  - Docs: [Without a compiler](crates/consent-server/README.md#without-a-compiler)
+- **`consent-server`: the Debian package makes the user, two directories and a unit.**
+  - Effect: It starts nothing, and an update does not restart a server that runs. Your data stay when the package is removed.
+  - Do: Make a backup before each update, and restart the server yourself. Remove a program and a unit that you installed by hand.
+  - Docs: [Without a compiler](crates/consent-server/README.md#without-a-compiler)
+- **`consent-server`: a container image, `ghcr.io/normb/consent-server`.**
+  - Effect: For amd64 and arm64, without a shell, not as root. It works with a read-only file system and no capabilities.
+  - Do: Give the stop log a volume on another disk, and `serve` the option `--metrics 127.0.0.1:9095`, where the health check asks.
+  - Limit: There is no tag `latest`.
+  - Docs: [Without a compiler](crates/consent-server/README.md#without-a-compiler)
 - **Website: a page lists the standards and drafts, each with its status.**
   - Effect: It says who wrote a document, whether it has expired, and what is used here. A weekly check reports what changed.
   - Docs: [Standards and drafts](https://consent-server.com/docs/standards/)

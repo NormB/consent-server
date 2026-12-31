@@ -1,7 +1,7 @@
 +++
 title = "Rules"
 description = "Decide what may be asked, who has to agree, and how long it is kept. One step at a time."
-weight = 24
+weight = 25
 
 [extra]
 group = "run"

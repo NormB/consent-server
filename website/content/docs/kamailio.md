@@ -1,7 +1,7 @@
 +++
 title = "Kamailio with rtpengine"
 description = "Kamailio asks both people of a call, reports the keys that they press, and the gate records only after a yes."
-weight = 18
+weight = 19
 
 [extra]
 group = "guides"

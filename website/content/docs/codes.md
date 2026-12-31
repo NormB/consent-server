@@ -43,6 +43,7 @@ no error: its [reasons](@/docs/errors.md#reasons) are there too.
 | <code id="bad-days">bad-days</code> 400 | A yes lasts 1 to 365 days | Change `days` |
 | <code id="bad-person">bad-person</code> 400 | The id of a person has 1 to 64 letters, digits, `_`, `.` and `-` | Take another id |
 | <code id="twice">twice</code> 400 | A contact is there twice | Send it once |
+| <code id="bad-key">bad-key</code> 400 | The `key` of the report is too short, is made from the Call-ID, or has no Call-ID beside it | [Take a random one](@/docs/requests.md#new-session) |
 | <code id="too-many">too-many</code> 400, 409 | More than 64 lines, 16 Call-IDs, 16 contacts or 8 `Identity` headers. 409: line 65 stands for all who came later | Send fewer. For a call with more than 64 lines each answer is no |
 
 ## It is not there
@@ -71,6 +72,7 @@ no error: its [reasons](@/docs/errors.md#reasons) are there too.
 | <code id="session-ended">session-ended</code> 409 | The call is over | Ask in the next call |
 | <code id="not-linked">not-linked</code> 409 | A yes for all calls needs a line that is surely this person's | [Let them confirm it](@/docs/confirm.md) |
 | <code id="not-staff">not-staff</code> 409 | This person is not marked as staff, or not logged in on this line | Put them on file with `"staff": true` |
+| <code id="key-used">key-used</code> 409 | The `key` of this report has begun a call already, and this is not the same report within a minute, or somebody named the call since | [A new key](@/docs/requests.md#new-session) for each call |
 | <code id="known">known</code> 409 | It was said already who is on this line | Nothing. It cannot be changed |
 
 ## Ask a person by a message
@@ -101,6 +103,9 @@ no error: its [reasons](@/docs/errors.md#reasons) are there too.
 | <code id="no-calls">no-calls</code> 400 | It was somebody else: in which calls? | Send `calls` |
 | <code id="which-lines">which-lines</code> 409 | Two lines of a call have the same name | [Send `lines`](@/docs/disputes.md#more-than-one-line-has-the-name) |
 | <code id="bad-lines">bad-lines</code> 400 | One of the `lines` does not have this name, or its call is not in `calls` | Look into the dispute |
+| <code id="changed">changed</code> 409 | Something else came for this recording since the entry of the list | [Read the list again](@/docs/requests.md#changes) |
+| <code id="bad-place">bad-place</code> 400 | This place is none that the list gave | Send it back as it came |
+| <code id="not-yours">not-yours</code> 403 | The token is for another recorder, or for none | [Make one with `--recorder`](@/docs/files.md#set-it-up) |
 | <code id="closed">closed</code> 409 | This dispute was closed before | Nothing |
 | <code id="overruled">overruled</code> 409 | This objection was overruled before | Nothing |
 
@@ -109,11 +114,12 @@ no error: its [reasons](@/docs/errors.md#reasons) are there too.
 | Code and status | What it means | What to do |
 |---|---|---|
 | <code id="not-ready">not-ready</code> 503 | The server is [closed](@/docs/glossary.md#closed). A no and a stop count all the same | [One of your staff has to look](@/docs/restore.md). Then send it again |
+| <code id="no-name">no-name</code> 409 | The server has no name, and a recorder could not tell it from a copy | [Start it with `--name`](@/docs/files.md#set-it-up) |
 | <code id="not-closed">not-closed</code> 409 | The server is open, and needs no release | Nothing |
 | <code id="which-database">which-database</code> 409 | A release without a good stop log has to say which database this is | [Read this first](@/docs/restore.md) |
 | <code id="older-database">older-database</code> 409 | You said `current`, but the database is older than what is known | [Read this first](@/docs/restore.md) |
 | <code id="two-stories">two-stories</code> 409 | The database and the stop log contradict each other. Nothing was done | [Copy the database, and send the numbers back](@/docs/two-stories.md) |
-| <code id="ask-again">ask-again</code> 409 | A release took this person off file. The call is no for good | [Put them on file again](@/docs/two-stories.md#3-put-your-people-on-file-again), and then name the line again |
+| <code id="ask-again">ask-again</code> 409 | A release took this person off file. The call is no for good | [Put them on file again](@/docs/two-stories.md#3-put-your-people-on-file-again). The line gets the name then |
 | <code id="unread-acts">unread-acts</code> 409 | Some stops can be read in no copy | Look for a better copy. If there is none, name the numbers in `give_up` |
 | <code id="storage-failed">storage-failed</code> 500 | The disk or the database failed | Look into the log. Is the disk full? |
 | <code id="failed">failed</code> 500 | The server could not finish this request | Look into the log |

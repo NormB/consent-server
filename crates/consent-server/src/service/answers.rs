@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension as _, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::changes::Marks;
 use super::{Outcome, Service, conversation, name, purpose, recipient};
 use crate::Error;
 use crate::basis::{CALL_DATA, covered, with_places};
@@ -80,7 +81,7 @@ fn judge<'a>(
     Ok(may_i(&rules.rules, &question, &records, unit.from(now)))
 }
 
-fn position(store: &Store) -> Value {
+pub(super) fn position(store: &Store) -> Value {
     json!({"epoch": store.head.epoch, "seq": store.head.seq})
 }
 
@@ -408,23 +409,32 @@ impl Service {
         let settings = self.settings();
         let now = self.clock.now();
         let answer = |store: &Store, state: &str, intervals: &[Value]| {
-            json!({
+            let mut answer = json!({
                 "session": id, "purpose": asked.purpose, "now": to_text(now), "state": state,
                 "intervals": intervals, "position": position(store),
-            })
+            });
+            if let Some(name) = &self.name {
+                answer["server"] = name.as_str().into();
+            }
+            answer
         };
         if store.ready(now).is_err() {
             return Ok(answer(&store, "not-ready", &[]));
         }
-        let session = store.current(id, now, settings.rules.keep)?;
+        let mut marks = Marks::read(&store, id)?.unwrap_or_default();
         // A recorder removes what nobody agreed to, but nothing of a conversation on hold.
-        let is_held = store.is_held(id)?;
+        marks.is_held = store.is_held(id)?;
         let answer = |store: &Store, state: &str, intervals: &[Value]| {
             let mut answer = answer(store, state, intervals);
-            if is_held {
-                answer["held"] = true.into();
-            }
+            marks.tell(&mut answer);
             answer
+        };
+        let session = match store.current(id, now, settings.rules.keep) {
+            // All that is left of it is that its recording has to go.
+            Err(error) if error.code == "unknown-session" && marks.is_deleted => {
+                return Ok(answer(&store, "deleted", &[]));
+            }
+            session => session?,
         };
         if session.deleted {
             return Ok(answer(&store, "deleted", &[]));

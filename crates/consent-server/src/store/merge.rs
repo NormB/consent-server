@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use rusqlite::OptionalExtension as _;
+use rusqlite::{OptionalExtension as _, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -273,8 +273,6 @@ impl Sides<'_> {
 }
 
 impl Mark {
-    /// Without a time. That is safe only because each call of somebody with two stories is in doubt,
-    /// so nothing in it was ever agreed.
     /// If one of these noes has no time, nobody knows when the last one was said.
     fn says_no_to(&mut self, purpose: &str, heard: Option<&Hearings>) {
         let is_known = self.purposes.iter().any(|one| one == purpose);
@@ -332,7 +330,9 @@ impl Store {
         }
         let stopped = self.stops_of_numbers(&sides, &merge.torn)?;
         merge.left_out = left_out(here, &there);
-        merge.acts = self.to_do(here, there, numbers, &merge.torn);
+        let mut there = there;
+        let nameless = self.without_name(here, &mut there, &merge.torn);
+        merge.acts = self.to_do(here, there, numbers, (&merge.torn, &nameless));
         merge.acts.extend(stopped.into_iter().map(ToFile::from));
         Ok(merge)
     }
@@ -426,7 +426,7 @@ impl Store {
                     }
                     Act::Erase { noes, objects, .. } => {
                         for no in noes {
-                            mark.says_no_to(&no.what.purpose, None);
+                            mark.says_no_to(&no.what.purpose, no.heard.as_ref());
                         }
                         mark.objection |= *objects;
                     }
@@ -458,13 +458,13 @@ impl Store {
         torn: &BTreeSet<String>,
         marks: &mut BTreeMap<String, Mark>,
     ) -> Result<(), Error> {
-        let mut see = |sql: &str, add: &dyn Fn(&mut Mark, &str, &str)| -> Result<(), Error> {
+        type Add<'a> = &'a dyn Fn(&mut Mark, &str, &Row<'_>) -> Result<(), Error>;
+        let mut see = |sql: &str, add: Add<'_>| -> Result<(), Error> {
             let mut statement = self.db.prepare(sql)?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
                 let person: Option<String> = row.get(0)?;
                 let line: (Option<String>, Option<usize>) = (row.get(1)?, row.get(2)?);
-                let text: String = row.get(3)?;
                 let mut codes: BTreeSet<String> = person.iter().map(|id| sides.code(id)).collect();
                 if let (Some(call), Some(place)) = line {
                     let line = (call, place);
@@ -474,26 +474,37 @@ impl Store {
                 }
                 for code in codes {
                     if let Some(mark) = marks.get_mut(&code) {
-                        add(mark, &code, &text);
+                        add(mark, &code, row)?;
                     }
                 }
             }
             Ok(())
         };
-        see("SELECT DISTINCT person, session, party, purpose FROM record", &|mark, _, purpose| {
-            mark.says_no_to(purpose, None);
+        // The noes first: a yes only says what was asked, and takes the time of no no away.
+        let sql = "SELECT r.person, r.session, r.party, r.purpose, r.heard,
+                coalesce(e.body ->> '$.record.answer' = 'given', 0) AS yes
+            FROM record r JOIN event e USING (seq) ORDER BY yes";
+        see(sql, &|mark, _, row| {
+            let (purpose, heard): (String, Option<String>) = (row.get(3)?, row.get(4)?);
+            if !row.get::<_, bool>(5)? {
+                let heard = heard.and_then(|heard| serde_json::from_str(&heard).ok());
+                mark.says_no_to(&purpose, heard.as_ref());
+            } else if !mark.purposes.contains(&purpose) {
+                mark.purposes.push(purpose);
+            }
+            Ok(())
         })?;
-        see(
-            "SELECT person, session, party, '' FROM dispute WHERE closed IS NULL",
-            &|mark, _, _| {
-                mark.dispute = true;
-            },
-        )?;
-        see("SELECT person, session, party, '' FROM objection", &|mark, _, _| {
+        see("SELECT person, session, party FROM dispute WHERE closed IS NULL", &|mark, _, _| {
+            mark.dispute = true;
+            Ok(())
+        })?;
+        see("SELECT person, session, party FROM objection", &|mark, _, _| {
             mark.objection = true;
+            Ok(())
         })?;
-        see("SELECT person, NULL, NULL, '' FROM contact WHERE stopped", &|mark, code, _| {
+        see("SELECT person, NULL, NULL FROM contact WHERE stopped", &|mark, code, _| {
             mark.stopped |= torn.contains(code);
+            Ok(())
         })
     }
 
@@ -583,14 +594,44 @@ impl Store {
         Ok(acts)
     }
 
+    /// Takes the name off each open dispute of somebody who goes off file, as an erasure does. It still
+    /// keeps the recordings that it can be about until staff close it. Returns what these are called.
+    fn without_name(
+        &self,
+        here: &[(u64, Act)],
+        there: &mut [Named],
+        torn: &BTreeSet<String>,
+    ) -> HashSet<String> {
+        let acts = here.iter().map(|(_, act)| act).chain(there.iter().map(|one| &one.act));
+        let closed: HashSet<String> = acts
+            .filter_map(|act| {
+                if let Act::DisputeClosed { id, .. } = act { Some(id.clone()) } else { None }
+            })
+            .collect();
+        let mut nameless = HashSet::new();
+        for one in there {
+            if let Act::Dispute { id, person, refused, .. } = &mut one.act
+                && person.as_ref().is_some_and(|id| torn.contains(&person_code(&self.keys, id)))
+                && !closed.contains(id)
+            {
+                *person = None;
+                refused.clear();
+                nameless.insert(id.clone());
+            }
+        }
+        nameless
+    }
+
     /// What is done of the acts that only the stop log has.
     fn to_do(
         &self,
         here: &[(u64, Act)],
         there: Vec<Named>,
         numbers: &HashMap<u64, u64>,
-        torn: &BTreeSet<String>,
+        (torn, nameless): (&BTreeSet<String>, &HashSet<String>),
     ) -> Vec<ToFile> {
+        let is_nameless =
+            |act: &Act| matches!(act, Act::Dispute { id, .. } if nameless.contains(id));
         let deleted = deleted(here);
         let is = |found: fn(&Act) -> Option<&String>| -> HashSet<&String> {
             here.iter().filter_map(|(_, act)| found(act)).collect()
@@ -627,9 +668,10 @@ impl Store {
             .iter()
             .map(|Named { act, .. }| {
                 !is_torn(act)
-                    && !act
-                        .session()
-                        .is_some_and(|call| deleted.contains(call) && act.goes_with(call))
+                    && (is_nameless(act)
+                        || !act
+                            .session()
+                            .is_some_and(|call| deleted.contains(call) && act.goes_with(call)))
                     && match act {
                         // A STOP of here can be the later one. Whoever sent START can send it again.
                         Act::ContactStarted { .. } => false,
@@ -646,7 +688,14 @@ impl Store {
         let mut done = is_done.into_iter();
         let mut acts = there;
         acts.retain(|_| done.next().unwrap_or_default());
-        acts.into_iter().map(|one| rewritten(one, here, numbers)).collect()
+        let filed = acts.into_iter().map(|one| {
+            if is_nameless(&one.act) {
+                let first = Some(First { name: one.name, filed: one.filed });
+                return ToFile { act: one.act, sealed: None, first };
+            }
+            rewritten(one, here, numbers)
+        });
+        filed.collect()
     }
 
     /// The acts with which the noes of a mark are said for whoever is put on file with its code.
@@ -658,11 +707,23 @@ impl Store {
         now: u64,
     ) -> Result<Vec<Act>, Error> {
         let about = || About::Person { person: person.to_owned(), session: None };
+        let mut acts = Vec::new();
+        // With the name come the noes, so it is first. A line that has one by now keeps it.
+        let sql = "SELECT EXISTS (SELECT 1 FROM party p JOIN session s ON s.id = p.session
+            WHERE p.session = ?1 AND p.place = ?2 AND p.person IS NULL AND NOT s.removed)";
+        for (session, party) in &mark.lines {
+            if self.db.query_row(sql, params![session, party], |row| row.get(0))? {
+                let (session, person) = (session.clone(), person.to_owned());
+                acts.push(Act::TakenFor { session, party: *party, person, again: false });
+            }
+        }
         let purposes: BTreeSet<&String> = rules.iter().chain(&mark.purposes).collect();
         let time = self.act_time(now);
         let heard = self.hearing(now, None);
-        let mut acts = Vec::new();
         for purpose in purposes {
+            // Whatever was recorded since they said it is no more agreed than what came after this.
+            let known = mark.heard.get(purpose);
+            let said = known.and_then(|known| known.told().earliest()).filter(|at| *at < time);
             acts.push(Act::No {
                 handle: random_name("rec_")?,
                 time,
@@ -675,8 +736,8 @@ impl Store {
                 answer_id: None,
                 place: None,
                 all: Some(false),
-                heard: Some(heard.clone()),
-                said: None,
+                heard: Some(known.unwrap_or(&heard).clone()),
+                said,
             });
         }
         if mark.dispute {
@@ -696,6 +757,24 @@ impl Store {
             acts.push(Act::Objection { id: random_name("obj_")?, time, about: about() });
         }
         Ok(acts)
+    }
+
+    /// The act that keeps a line for somebody who has a mark and is not on file, if it is not kept yet.
+    pub(crate) fn line_that_waits(
+        &self,
+        person: &str,
+        session: &str,
+        party: usize,
+    ) -> Result<Option<Act>, Error> {
+        if self.knows(person)? {
+            return Ok(None);
+        }
+        let line = (session.to_owned(), party);
+        let is_new = |mark: &Mark| !mark.lines.contains(&line);
+        Ok(self.mark_of(person)?.filter(is_new).map(|_| Act::Mark {
+            person: person_code(&self.keys, person),
+            mark: Mark { lines: vec![line], ..Mark::default() },
+        }))
     }
 
     /// The mark of whoever has this id, if there is one.

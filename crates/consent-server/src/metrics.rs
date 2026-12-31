@@ -58,6 +58,10 @@ pub(crate) struct Waiting {
     pub(crate) deletions: u64,
     /// Stops that are in the database alone.
     pub(crate) uncopied: u64,
+    /// Deletions and erasures that the recorder of the call has not confirmed, and those of which
+    /// nobody knows who recorded them.
+    pub(crate) unconfirmed: u64,
+    pub(crate) unrecorded: u64,
 }
 
 impl Numbers {
@@ -128,6 +132,11 @@ impl Numbers {
             text.one("deletions_waiting", "gauge", help, waiting.deletions);
             let help = "Stops that are in the database and not in the stop log.";
             text.one("stops_not_copied", "gauge", help, waiting.uncopied);
+            let help = "Deletions and erasures of calls that nobody has confirmed for the files, by \
+                        whether it is known who has these.";
+            let counts = [("yes", waiting.unconfirmed), ("no", waiting.unrecorded)];
+            let counts = counts.map(|(word, n)| (format!("{{named=\"{word}\"}}"), n.to_string()));
+            text.metric("recordings_unconfirmed", "gauge", help, &counts);
         }
         let help = "Attempts to read these numbers from the database that failed.";
         text.one("metrics_read_errors_total", "counter", help, self.read_errors.load(Relaxed));

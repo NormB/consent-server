@@ -153,7 +153,7 @@ time at which the server answered.
 | `state` | What to do |
 |---|---|
 | `ok` | Keep what lies in the intervals. If there are none, keep nothing |
-| `deleted` | Somebody asked for the deletion of the call. Delete all that you have of it |
+| `deleted` | Somebody asked for the deletion of the call. Delete all that you have of it. [A program can do it](@/docs/files.md) |
 | `disputed` | Somebody said "that was not me". Hand on nothing, delete nothing, and ask again when your staff has decided |
 | `not-ready` | The server is not sure. Hand on nothing, delete nothing, and ask again later |
 
@@ -222,7 +222,8 @@ Four things that are easy to get wrong:
   the time since the machine was started.
 - **`position.epoch` in the answer changes when the database was [restored](@/docs/restore.md).** Then drop every yes that you
   have, and ask new questions.
-- **Do not wait for a message.** The server sends none. If your recorder does not ask, it hears nothing of a no.
+- **Do not wait for a message.** The server sends none. If your recorder does not ask, it hears nothing of a no. For what comes after the call there is
+  [a list](@/docs/files.md).
 
 In Python, [`examples/ask.py`](https://github.com/NormB/consent-server/blob/main/examples/ask.py) does all of the table
 [above](#in-short) but the last row, in some hundred lines to copy from. It needs no package, but a Python with OpenSSL
@@ -253,6 +254,7 @@ is good for one act that begins within 10 seconds. Ask again before the next one
 
 ## Next
 
+- [Delete the files afterwards](@/docs/files.md): what comes after the call.
 - [Connect a telephone system](@/docs/connect.md): who starts the recorder, and the ready program for rtpengine.
 - [Ask people, and report the answer](@/docs/asking.md): where the yes comes from.
 - [All requests](@/docs/requests.md): every member of each request.

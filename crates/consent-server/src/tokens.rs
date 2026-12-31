@@ -70,6 +70,7 @@ struct Entry {
     rights: Vec<Right>,
     #[serde(default)]
     agent: bool,
+    recorder: Option<String>,
 }
 
 /// Somebody with a token.
@@ -77,6 +78,8 @@ struct Entry {
 pub(crate) struct Caller {
     pub(crate) name: String,
     rights: Vec<Right>,
+    /// The one recorder that it speaks for.
+    pub(crate) recorder: Option<String>,
 }
 
 impl Caller {
@@ -88,6 +91,24 @@ impl Caller {
 /// The tokens that the server takes, by their hash.
 #[derive(Debug, Default)]
 pub(crate) struct Tokens(BTreeMap<String, Caller>);
+
+/// A name that is part of an answer or of an address.
+pub(crate) fn check_word(what: &str, word: &str) -> Result<(), Error> {
+    let is_good = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
+    if (1..=64).contains(&word.len()) && word.chars().all(is_good) {
+        return Ok(());
+    }
+    Err(Error::new(format!("{what} has 1 to 64 letters, digits, _, . and -")))
+}
+
+fn check_recorder(name: &str, rights: &[Right], recorder: Option<&str>) -> Result<(), Error> {
+    let Some(recorder) = recorder else { return Ok(()) };
+    check_word("the name of the recorder", recorder)?;
+    if rights.contains(&Right::Record) {
+        return Ok(());
+    }
+    Err(Error::new(format!("token {name:?}: a recorder needs the right record")))
+}
 
 /// Whoever can report a call and also change contacts or deliver replies can make
 /// up a person who agrees.
@@ -130,13 +151,15 @@ impl Tokens {
         let file: File = toml::from_str(text).map_err(|error| files::toml_error(text, &error))?;
         let mut tokens = BTreeMap::new();
         let mut names = Vec::new();
-        for Entry { name, sha384, rights, agent } in file.token {
-            check(&name, &rights, agent).map_err(|error| error.to_string())?;
+        for Entry { name, sha384, rights, agent, recorder } in file.token {
+            check(&name, &rights, agent)
+                .and_then(|()| check_recorder(&name, &rights, recorder.as_deref()))
+                .map_err(|error| error.to_string())?;
             if names.contains(&name) {
                 return Err(format!("token {name:?} is there twice"));
             }
             names.push(name.clone());
-            tokens.insert(sha384, Caller { name, rights });
+            tokens.insert(sha384, Caller { name, rights, recorder });
         }
         Ok(Self(tokens))
     }
@@ -148,7 +171,8 @@ impl Tokens {
 }
 
 /// Makes a token, adds its hash to the file at `path`, and returns the token. It is
-/// in no file. An `agent` is a program with AI: it may ask and stop.
+/// in no file. An `agent` is a program with AI: it may ask and stop. With `recorder` it speaks for the
+/// calls of this one alone, and can say that a file of them is gone.
 ///
 /// # Errors
 ///
@@ -159,8 +183,10 @@ pub fn create_token(
     name: &str,
     rights: &[Right],
     agent: bool,
+    recorder: Option<&str>,
 ) -> Result<String, Error> {
     check(name, rights, agent)?;
+    check_recorder(name, rights, recorder)?;
     if path.exists() {
         let known = Tokens::read(path)?;
         if known.0.values().any(|caller| caller.name == name) {
@@ -174,6 +200,9 @@ pub fn create_token(
     let _ = writeln!(entry, "rights = [{}]", rights.join(", "));
     if agent {
         entry.push_str("agent = true\n");
+    }
+    if let Some(recorder) = recorder {
+        let _ = writeln!(entry, "recorder = {}", toml::Value::from(recorder));
     }
     entry.push('\n');
     let mut options = OpenOptions::new();
@@ -209,6 +238,23 @@ mod tests {
                 rights.iter().map(|right| format!("{:?}", right.as_str())).collect();
             let text =
                 format!("[[token]]\nname = 'x'\nsha384 = 'y'\nrights = [{}]", names.join(","));
+            assert_eq!(Tokens::parse(&text).is_ok(), good, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_token_for_a_recorder_has_its_name_and_the_right_to_record() {
+        for (rights, recorder, good) in [
+            ("'record'", "gate-1", true),
+            ("'record', 'ask'", "gate_1.b", true),
+            ("'ask'", "gate-1", false),
+            ("'record'", "", false),
+            ("'record'", "gate 1", false),
+            ("'record'", "a:b", false),
+        ] {
+            let text = format!(
+                "[[token]]\nname = 'x'\nsha384 = 'y'\nrights = [{rights}]\nrecorder = '{recorder}'"
+            );
             assert_eq!(Tokens::parse(&text).is_ok(), good, "{text}");
         }
     }

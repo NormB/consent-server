@@ -1,7 +1,7 @@
 +++
 title = "Two stories after a restore"
 description = "The server has a restored database, and the stop log knows something else. What 409 two-stories asks, and what to do."
-weight = 27
+weight = 28
 
 [extra]
 group = "run"
@@ -59,7 +59,7 @@ cp -a data old-data
 ```
 
 ```text
-{"second_copy":true}
+{"calls":[{"recorder":null,"session":"ses_<letters>","used_by":[]}],"count":1,"second_copy":true}
 ```
 
 Now the machine breaks. You put the backup back, but the disk with the stop log is not there yet. So the server is closed:
@@ -188,17 +188,17 @@ Here we do it with the customer, although they were erased, to show the answer:
 `"ask_again":true` says that the server still knew a no under this id. It counts again until they agree anew. Do not wait with this step: until
 then, a call in which you name one of these people is no for good too.
 
-Then name again each line whose name got [`ask-again`](@/docs/codes.md#ask-again): the server did not keep that name. Until then a no that is
-said on that line for all calls reaches only that call, and its answer says so.
+Each line whose name got [`ask-again`](@/docs/codes.md#ask-again) gets it with this request, unless you named somebody else for it since. Until
+then a no that is said on that line for all calls reaches only that call, and its answer says so.
 
-The no of before counts from this request. If a call was still going on then, and its line gets the name only afterwards, `/agreed` names the time
-until this request: remove by hand what was recorded after the person said no. If you do not know when that was, remove the recording from its beginning.
+The no of before counts from when it was said, for `/agreed` too. If the server does not know when, as for a no that 0.4 filed, it counts from
+this request: remove by hand what was recorded after the person said no. If you do not know when that was, remove the recording from its beginning.
 
 ### 4. Look at the calls
 
 <!-- docs-test: exit 1 -->
 ```sh
-./as staff GET /v1/holds | jq -c '.holds[] | {kind, reason, session}'
+./as staff GET /v1/holds | jq -c '.holds[] | select(.reason == "two-stories") | {kind, reason, session}'
 ./may-i | jq -c '{allow, held}'
 ```
 
@@ -239,7 +239,8 @@ backup can be open again. Close it again.
   unknown number the answer is `kept`.
 - **A hold with the reason `can-be-lost` is about a call that was deleted.** The release gave up a part of the stop log,
   or opened the server with a backup, and a hold of this call can have been in the lost part. If its recording has to be
-  kept, leave this hold on: a deleted call gets no other one. If not, end it with `"reason": "can-be-lost"`.
+  kept, leave this hold on: a call whose data is gone gets no other one. If not, end it with `"reason": "can-be-lost"`. If `record_days` is set, and no
+  recorder has said that a recording is gone, this can also be a call that was deleted long ago.
 - **A hold with the reason `two-stories` can also come from the clock.** [The clock](@/docs/service.md#clock) says when.
 
 ## Afterwards: a new backup
