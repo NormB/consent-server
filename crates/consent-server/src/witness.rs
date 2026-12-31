@@ -208,6 +208,7 @@ struct No {
 }
 
 /// A yes that is not filed, and what it is for at the most.
+#[derive(Clone)]
 struct Less {
     number: usize,
     line: Spot,
@@ -524,8 +525,10 @@ struct Asked {
     time: u64,
     /// The number that got the message, if the test saw it.
     number: Option<String>,
-    /// How often another code came from there. A code that was good once is good for no more.
+    /// How often another code came from there, at the most, and at the least: a copy has fewer. A code
+    /// that was good once is good for no more.
     tries: u8,
+    sure_tries: u8,
     line: (String, usize),
     person: Person,
     items: Vec<Item>,
@@ -641,6 +644,17 @@ impl Asked {
     fn is_good(&self, from: &str, now: u64) -> bool {
         self.number.as_deref() == Some(from) && self.tries < TRIES && now < self.time + CODE_MS
     }
+
+    /// Why no server may take the code from this number now.
+    fn is_bad(&self, from: &str, now: u64) -> Option<&'static str> {
+        if self.number.as_deref().is_some_and(|number| number != from) {
+            Some("another number got it")
+        } else if self.sure_tries >= TRIES {
+            Some("it was good once, or five tries are over")
+        } else {
+            (now >= self.time + CODE_MS + APART_MS).then_some("it is too old")
+        }
+    }
 }
 
 /// All that the list says, in its order.
@@ -680,6 +694,8 @@ struct Told {
     references: BTreeMap<String, (String, usize)>,
     /// Each yes that was reported with its time: the line, the purpose and the terms.
     reports: BTreeSet<String>,
+    /// What can be the word of whoever gets the name of a line later.
+    unnamed: Vec<Less>,
     asked: Vec<Asked>,
     deleted: BTreeSet<String>,
     /// The calls that staff keep.
@@ -823,6 +839,7 @@ impl Told {
             closed: BTreeMap::new(),
             references: BTreeMap::new(),
             reports: BTreeSet::new(),
+            unnamed: Vec::new(),
             asked: Vec::new(),
             deleted: BTreeSet::new(),
             held: BTreeSet::new(),
@@ -984,9 +1001,13 @@ impl Told {
     /// recorder, for all of them, and nothing of what has to stay.
     fn waits_for_staff(&mut self, number: usize, said: &Value) {
         let all = said["unconfirmed"]["recordings"].as_array().map_or(&[][..], Vec::as_slice);
-        // A dispute of somebody who went off file can be about each deleted call.
-        let mut holds = said["holds"].as_array().into_iter().flatten();
-        let has_nameless = holds.any(|one| one["kind"] == "dispute" && one["session"].is_null());
+        // An open dispute of somebody who went off file can be about each deleted call.
+        let has_nameless = self.disputes.values().any(|one| {
+            let id = one.person.as_ref().map(|(id, _)| id);
+            // Where nobody can tell whom a release took off, the answer to their next file says it.
+            let was_off = |id: &String| self.waits.contains_key(id) || self.back.contains_key(id);
+            one.is_open && one.call.is_none() && id.is_some_and(was_off)
+        });
         let word = |call: &str| {
             let one = all.iter().find(|one| one["session"] == *call)?;
             one["state"].as_str()
@@ -1464,10 +1485,25 @@ impl Told {
             ("POST", ["v1", "replies"]) if good.is_some_and(|a| a["result"] == "confirmed") => {
                 self.confirm(number, body);
             }
-            ("POST", ["v1", "replies"]) if good.is_some_and(|a| a["result"] == "not-confirmed") => {
-                let from = text(body, "from");
-                let theirs = self.asked.iter_mut().filter(|asked| asked.number == from);
-                theirs.for_each(|asked| asked.tries = asked.tries.saturating_add(1));
+            // With a `detail` the code was right, and something was said since. It is good for no more.
+            ("POST", ["v1", "replies"])
+                if good
+                    .is_some_and(|a| a["result"] == "not-confirmed" && a["detail"].is_string()) =>
+            {
+                let said = text(body, "text").unwrap_or_default();
+                if let Some(asked) = self.asked.iter_mut().rfind(|asked| asked.is_answer(&said)) {
+                    (asked.tries, asked.sure_tries) = (TRIES, TRIES);
+                }
+            }
+            ("POST", ["v1", "replies"])
+                if good
+                    .is_some_and(|a| a["result"] == "not-confirmed" && a["detail"].is_null()) =>
+            {
+                let (from, is_sure) = (text(body, "from"), !self.is_closed);
+                for asked in self.asked.iter_mut().filter(|asked| asked.number == from) {
+                    asked.tries = asked.tries.saturating_add(1);
+                    asked.sure_tries = asked.sure_tries.saturating_add(is_sure.into());
+                }
             }
             ("POST", ["v1", "replies"]) if good.is_some_and(|a| a["result"] == "disputed") => {
                 // It is about each question of the last day to whoever has this number, and if that
@@ -1579,8 +1615,8 @@ impl Told {
     fn says_no_to_all(&mut self, number: usize, person: &Person) {
         self.noes.push(No {
             number,
-            // They may have said no no at all, and then their next yes needs no time between.
-            time: 0,
+            // They may have said no no at all, so a yes that is said after this counts at once.
+            time: self.now.saturating_sub(LATE_MS),
             said: self.now,
             here: None,
             line: (String::new(), 0),
@@ -1631,6 +1667,8 @@ impl Told {
         self.call_ids.clear();
         // Whoever was put on file since is so by the stop log too, but nobody can see that here.
         self.waits.values_mut().for_each(|waits| waits.is_away = false);
+        self.asked.iter_mut().for_each(|asked| asked.sure_tries = 0);
+        self.unnamed.retain(|less| less.is_kept);
         let Some((yeses, links)) = self.copies.get(name).cloned() else { return };
         for (at, yes) in self.yeses.iter_mut().enumerate() {
             yes.is_there = yeses.contains(&at);
@@ -1739,6 +1777,7 @@ impl Told {
             yes.filed = yes.filed.min(now);
         }
         self.asked.retain(|asked| asked.time <= now);
+        self.unnamed.retain(|less| less.time <= now);
         self.now = now;
     }
 
@@ -1800,13 +1839,14 @@ impl Told {
         if let Some(name) = last.filter(|name| !(name.is_away && is_good && !is_away)) {
             name.has_login |= has_login && name.person == person;
             name.is_linked |= name.has_login;
-            return;
+            return self.names_less(call, place);
         }
         if let Some(name) = line.names.last_mut().filter(|name| name.end.is_none()) {
             name.end = Some((number, End::NotStored));
         }
         let end = (!is_stored).then_some((number, End::NotStored));
         line.names.push(Name { person, has_login, is_linked: has_login, is_away, number, end });
+        self.names_less(call, place);
     }
 
     fn answers(
@@ -1829,7 +1869,8 @@ impl Told {
         let days = one(body, "days").ok().flatten().and_then(Value::as_u64);
         let until = at.zip(days).map(|(at, days)| at + days * DAY_MS);
         let detail = text(body, "detail");
-        let is_limit = days.is_some() || detail.as_deref() == Some("summary");
+        let has_terms = days.is_some() || detail.as_deref() == Some("summary");
+        let longest = self.now + PERSON_DAYS * DAY_MS;
         let began = self.began.get(call).copied().unwrap_or_default();
         let said = at.map_or(self.now, |at| at.min(self.now)).max(began);
         let at = at.filter(|at| at.abs_diff(self.raw) <= LATE_MS);
@@ -1903,6 +1944,8 @@ impl Told {
                     if !self.yeses.iter().any(|earlier| new.is_again(earlier)) {
                         // Whoever gets the name of the line later can have a yes for more.
                         new.has_ended = self.ends_something(&new);
+                        let is_less = new.is_summary() || new.ends + SAME_END_MS < longest;
+                        let is_limit = has_terms && is_less;
                         new.is_guess = !new.has_ended && name.is_none() && is_limit;
                         new.has_ended |= new.is_guess;
                         self.yeses.push(new);
@@ -1968,7 +2011,7 @@ impl Told {
             if !is_yes || !is_named || known.contains(purpose) {
                 continue;
             }
-            self.wants_less(&Less {
+            let less = Less {
                 number,
                 line: (call.to_owned(), place),
                 purpose: purpose.clone(),
@@ -1979,7 +2022,38 @@ impl Told {
                 time: at.map_or(self.now, |at| at.min(self.now)),
                 here: at.map(|_| call.to_owned()),
                 is_kept: said["second_copy"] != false,
-            });
+            };
+            self.wants_less(&less);
+            self.nobody_said_more(&less);
+        }
+    }
+
+    /// A program can say nothing, so the report for its line is about each line that has no name. If
+    /// somebody in the call can have agreed to more it is about the line alone, and that is not looked at.
+    fn nobody_said_more(&mut self, less: &Less) {
+        let (call, place) = (&less.line.0, less.line.1);
+        let Some(lines) = self.calls.get(call) else { return };
+        let is_same =
+            |yes: &&Yes| (&yes.purpose, &yes.recipient) == (&less.purpose, &less.recipient);
+        let said_more = self.yeses.iter().filter(is_same).any(|yes| {
+            let is_theirs = |name: &Name| yes.person.as_ref() == Some(&name.person);
+            yes.line.0 == *call || lines.iter().flat_map(|line| &line.names).any(is_theirs)
+        });
+        if said_more || lines.get(place).is_none_or(|line| line.is_human) {
+            return;
+        }
+        let nameless = lines.iter().enumerate();
+        let nameless = nameless.filter(|(_, line)| line.is_human && line.names.is_empty());
+        let of = |place: usize| Less { line: (call.clone(), place), person: None, ..less.clone() };
+        self.unnamed.extend(nameless.map(|(place, _)| of(place)));
+    }
+
+    /// Whoever has the name of this line now can have wanted less before.
+    fn names_less(&mut self, call: &str, place: usize) {
+        let is_here = |less: &&Less| (less.line.0.as_str(), less.line.1) == (call, place);
+        let theirs: Vec<_> = self.unnamed.iter().filter(is_here).cloned().collect();
+        for less in &theirs {
+            self.wants_less(less);
         }
     }
 
@@ -2079,6 +2153,7 @@ impl Told {
         let name = line.and_then(|line| line.names.last_mut()).filter(|name| name.end.is_none());
         if let Some(name) = name.filter(|name| person.is_none_or(|one| *one == name.person)) {
             name.is_linked = true;
+            self.names_less(call, place);
         }
     }
 
@@ -2099,6 +2174,7 @@ impl Told {
             time: self.now,
             number: None,
             tries: 0,
+            sure_tries: 0,
             line: (call.to_owned(), place),
             person: name.person.clone(),
             items: body.all("items").flat_map(Tree::items).filter_map(item).collect(),
@@ -2112,6 +2188,10 @@ impl Told {
         let Some(asked) = self.asked.iter().rfind(|asked| asked.is_answer(&said)) else {
             return;
         };
+        let from = text(body, "from").unwrap_or_default();
+        if let Some(why) = asked.is_bad(&from, self.now) {
+            self.wrong.push(format!("request {number}: a code from {from} counts, and {why}"));
+        }
         if asked.is_for_link {
             let (line, person) = (asked.line.clone(), asked.person.clone());
             self.link((&line.0, line.1), Some(&person));
@@ -2119,7 +2199,7 @@ impl Told {
         let Some(asked) = self.asked.iter_mut().rfind(|asked| asked.is_answer(&said)) else {
             return;
         };
-        asked.tries = TRIES;
+        (asked.tries, asked.sure_tries) = (TRIES, TRIES);
         for Item { purpose, recipient, detail, is_for_all } in &asked.items {
             self.yeses.push(Yes {
                 number,
@@ -3063,11 +3143,10 @@ impl Told {
                 true,
             );
         }
-        let is_awaited = self.waits.values().any(|waits| waits.is_away);
+        // If nobody has it, it holds for whoever is put on file with it next.
         let has_contact =
             |number: &String| self.files.contacts.keys().any(|(_, one)| one == number);
-        self.stopped
-            .retain(|number, (_, is_kept)| (is_awaited || *is_kept) && !has_contact(number));
+        self.stopped.retain(|number, _| !has_contact(number));
     }
 
     /// Whether a STOP from this number is here that came after this deed.
@@ -4692,6 +4771,7 @@ mod tests {
                     Some("late") => "late",
                     Some("not-ready") => "not-ready",
                     Some("not-in-text") => "not-in-text",
+                    Some("not-a-person") => "not-a-person",
                     _ => word,
                 };
                 let refusal = || Refusal::new(409, word, "ask again").beside("", answer.clone());
@@ -5671,6 +5751,127 @@ mod tests {
         }
     }
 
+    /// A code is good from the number that got it, for ten minutes and five tries, and once. A copy knows
+    /// of no tries that came after it.
+    #[test]
+    fn a_code_that_is_not_good_and_counts_is_found() {
+        let reply = |from: &str, text: &str, answer: &Value| {
+            let body = json!({"channel": "text-message", "from": from, "text": text});
+            asks("POST", "/v1/replies", &body, answer)
+        };
+        let wrong = || reply(NUMBER, "ABCD 654321", &json!({"result": "not-confirmed"}));
+        let right = |from: &str| reply(from, "ABCD 123456", &json!({"result": "confirmed"}));
+        let late = json!({"result": "not-confirmed", "detail": "something was said since"});
+        let overtaken = || reply(NUMBER, "ABCD 123456", &late);
+        let of_another = || reply(NUMBER, "ABCD 111111", &late);
+        let back = || json!({"restore": "first"});
+        for (name, between, from, second, expected) in [
+            ("right", vec![], NUMBER, 699, false),
+            ("old", vec![], NUMBER, 703, true),
+            ("other-number", vec![], "+12025550124", 200, true),
+            ("four-tries", vec![wrong(); 4], NUMBER, 200, false),
+            ("five-tries", vec![wrong(); 5], NUMBER, 200, true),
+            ("overtaken", vec![overtaken()], NUMBER, 200, true),
+            ("other-overtaken", vec![of_another(); 5], NUMBER, 200, false),
+            ("twice", vec![right(NUMBER)], NUMBER, 200, true),
+            ("after-a-restore", [&vec![wrong(); 5][..], &[back()]].concat(), NUMBER, 200, false),
+        ] {
+            let mut steps = vec![(0, json!({"all": "since the first request"})), (0, has())];
+            steps.push((1, begins("ses_a", &[Some("per_john")])));
+            steps.extend([(100, asked("ses_a", "123456")), (100, json!({"message": NUMBER}))]);
+            steps.push((101, json!({"copy": "first"})));
+            steps.extend(between.into_iter().map(|step| (110, step)));
+            // What is wrong is said at the next answer that is judged.
+            steps.extend([(second, right(from)), (710, has())]);
+            let found = judged_by(&format!("code-{name}"), rules, &steps);
+            assert_eq!(found, expected.then_some("no-was-lost"), "{name}");
+        }
+    }
+
+    /// Nobody in the call has agreed to more, so the report for the program can be the word of whoever
+    /// gets the name of the other line.
+    #[test]
+    fn less_on_the_line_of_a_program_holds_for_whoever_is_named_later() {
+        let whole = json!({"days": 100});
+        let summary = json!({"detail": "summary"});
+        for (name, first, place, less, detail, expected) in [
+            ("summary", vec![], 1, &summary, "full", true),
+            // It is refused, so it is no yes to a summary either.
+            ("nothing-instead", vec![], 1, &summary, "summary", true),
+            ("as-much", vec![], 1, &whole, "full", false),
+            (
+                "somebody-said-more",
+                vec![says(195, "ses_n", "record", "rec_here", &whole)],
+                1,
+                &summary,
+                "full",
+                false,
+            ),
+        ] {
+            let mut begin = begins("ses_n", &[None, None]);
+            begin["body"]["parties"][1]["kind"] = "machine".into();
+            let mut report = agrees("ses_n", place, "record", less);
+            (report["is_refused"], report["word"]) = (true.into(), "not-a-person".into());
+            report["answer"] = json!({"second_copy": true});
+            let mut more = vec![(190, begin)];
+            more.extend(first);
+            let line = json!({"taken_for": "per_john"});
+            let named = asks("POST", "/v1/sessions/ses_n/parties/0", &line, &json!({"party": 0}));
+            let path = "/v1/sessions/ses_n/signed-number";
+            let shown = asks("POST", path, &json!({"party": 0}), &json!({}));
+            more.extend([(200, report), (210, named), (211, shown)]);
+            let steps = after_a_yes_for_all(more, true);
+            let question = rests("ses_n", "record", "rec_all", detail);
+            assert_eq!(is_found(name, &steps, 500, question), expected, "{name}");
+        }
+    }
+
+    /// Nobody has the number when STOP comes, and the server is closed.
+    #[test]
+    fn a_stop_to_a_closed_server_is_for_whoever_has_the_number_next() {
+        let stop = asks(
+            "POST",
+            "/v1/replies",
+            &json!({"channel": "text-message", "from": NUMBER, "text": "STOP"}),
+            &json!({"result": "stopped"}),
+        );
+        for has_stopped in [true, false] {
+            let mut steps = vec![damaged()];
+            steps.extend(has_stopped.then(|| stop.clone()));
+            steps.extend([release(0), has(), begins("ses_a", &[Some("per_john")])]);
+            steps.extend([asked("ses_a", "123456"), json!({"message": NUMBER})]);
+            let found = judged("stop-next", &steps.iter().collect::<Vec<_>>());
+            // The mark is judged with the next request.
+            let found = found.or_else(|| {
+                steps.push(has());
+                judged("stop-next", &steps.iter().collect::<Vec<_>>())
+            });
+            assert_eq!(found, has_stopped.then_some("no-was-lost"), "{has_stopped}");
+        }
+    }
+
+    /// A yes for the longest time takes nothing from an earlier one, also if a restore takes it away.
+    #[test]
+    fn a_lost_yes_for_as_much_ends_no_earlier_one() {
+        for (name, more, expected) in [
+            ("longest", json!({"days": 365}), false),
+            ("shorter", json!({"days": 300}), true),
+            ("summary", json!({"days": 365, "detail": "summary"}), true),
+        ] {
+            let steps = vec![
+                (0, json!({"all": "since the first request"})),
+                (1, begins("ses_a", &[None])),
+                says(10, "ses_a", "record", "rec_first", &json!({"days": 365})),
+                (20, json!({"copy": "first"})),
+                says(100, "ses_a", "record", "rec_second", &more),
+                (200, json!({"restore": "first"})),
+                (200, json!({"start": ""})),
+            ];
+            let question = rests("ses_a", "record", "rec_first", "full");
+            assert_eq!(is_found(name, &steps, 300, question), expected, "{name}");
+        }
+    }
+
     /// If the rule wants it. A yes from before that needs none.
     #[test]
     fn a_transcript_without_a_yes_to_the_recording_is_found() {
@@ -5761,11 +5962,14 @@ mod tests {
             let waits = json!({"recordings": all.iter().map(one).collect::<Vec<_>>()});
             asks("GET", "/v1/holds", &json!({}), &json!({"unconfirmed": waits}))
         };
-        // Somebody went off file whose dispute is open.
-        let nameless = || {
-            let dispute = json!({"kind": "dispute", "session": null});
-            let answer = json!({"holds": [dispute], "unconfirmed": {"recordings": []}});
-            asks("GET", "/v1/holds", &json!({}), &answer)
+        // Whoever that is, it is about all of their calls.
+        let all_calls = || {
+            let answer = json!({"dispute": "dis_all", "second_copy": true});
+            asks("POST", "/v1/disputes", &json!({"session": "ses_b", "party": 0}), &answer)
+        };
+        let has_again = || {
+            let body = json!({"contacts": []});
+            asks("PUT", "/v1/people/per_john", &body, &json!({"ask_again": true}))
         };
         let objects = || {
             let body = json!({"session": "ses_a", "party": 1});
@@ -5803,7 +6007,22 @@ mod tests {
                 true,
             ),
             ("staff-hold", vec![held(), deleted(), all("held"), staff(&[])], false),
-            ("staff-nameless", vec![deleted(), all("deleted"), nameless()], false),
+            ("staff-disputed", vec![deleted(), all("deleted"), all_calls(), staff(&[])], true),
+            (
+                "staff-nameless",
+                vec![
+                    deleted(),
+                    all_calls(),
+                    json!({"restore": "first"}),
+                    damaged(),
+                    erased(&json!([])),
+                    release(1),
+                    has_again(),
+                    told_twice(),
+                    staff(&[]),
+                ],
+                false,
+            ),
             ("staff-nobody", vec![first(), staff(&[("ses_a", "erased")])], true),
             (
                 "objected-when-gone",

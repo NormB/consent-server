@@ -241,6 +241,9 @@ impl World {
     /// Somebody agreed to all of it, and says then "only a summary" or "only for a day" in a way that is
     /// refused. They can say more again later.
     fn refused_less(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        if random.below(4) == 0 {
+            return self.less_of_a_program(server, random);
+        }
         (self.is_hasty, self.is_untimed, self.days) = (false, false, 60);
         let call = self.call_of(server, random, None)?;
         let yes = json!({"record": true, "transcribe": true});
@@ -285,11 +288,48 @@ impl World {
         if random.below(2) == 0 {
             self.say(server, &call, party, &yes, "key-press", false);
             ask_about(server, &call);
+            // The same report once more is not said once more.
+            if random.below(2) == 0 {
+                let _ = server.post("switchboard", &path, &body);
+                self.made("a refused yes for less came twice");
+                ask_about(server, &call);
+            }
         }
         if random.below(3) == 0 {
             server.restart(|_| ());
             ask_about(server, &call);
         }
+        Ok(Value::Null)
+    }
+
+    /// John agreed to all of it for all calls. In a later one nobody has a name yet, and "only a summary"
+    /// is reported for the line of the program. Then the other line turns out to be his.
+    fn less_of_a_program(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        (self.is_hasty, self.days) = (false, 60);
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        let first = self.call_of(server, random, Some(JOHN))?;
+        self.john_confirms(server, &first);
+        self.says_for(server, &first, (60, "full"), true, None, 0)?;
+        server.advance(MINUTE);
+        let call = self.call_of(server, random, None)?;
+        let body = json!({
+            "party": 1, "answers": {"record": true, "transcribe": true}, "by": "key-press",
+            "at": self.time(server, &call), "days": 60, "scope": "this", "detail": "summary",
+            "prompt": {"id": "p", "version": 1, "language": "en"},
+        });
+        let path = format!("/v1/sessions/{call}/evidence");
+        for _ in 0..=random.below(2) {
+            let _ = server.post("switchboard", &path, &body);
+        }
+        if random.below(3) == 0 {
+            server.restart(|_| ());
+        }
+        server.advance(MINUTE);
+        self.name_as(server, &call, 0, JOHN, false)?;
+        self.john_confirms(server, &call);
+        self.others_agree(server, &call, None);
+        ask_about(server, &call);
+        self.made("a yes for less on the line of a program");
         Ok(Value::Null)
     }
 
