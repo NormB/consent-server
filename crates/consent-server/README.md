@@ -1003,8 +1003,8 @@ these steps before the first start of 0.4.1:
 
 ### Before an update to 0.5
 
-Stop the server, and copy the directory of `--data` and that of `--stop-log` in one go, as [before 0.4](#before-an-update-to-04).
-`consent-server verify --stop-log` of 0.5 can check both before the update. If the server is closed, open it with the version
+[The page about it](https://consent-server.com/docs/update-0-5/) has each step with its command. Stop the server, and copy the directory of `--data`, that of
+`--stop-log` and the file of `--tokens` in one go, as [before 0.4](#before-an-update-to-04). `consent-server verify --stop-log` of 0.5 can check both before the update. If the server is closed, open it with the version
 that you have first. The first start changes the format of the database, whole or not at all, and says in the stop log that 0.5
 was here.
 
@@ -1015,8 +1015,11 @@ first start, say how many people agreed to a transcript of all their calls and n
 next call.
 
 **No earlier version goes on with the two.** It does not open the database. With a backup of the database from before the
-update and the stop log of now, 0.4 starts and answers no to everything. So the way back is the backup of both, together, and what was taken
-back since then has to be sent again from your own records.
+update and the stop log of now, 0.4 starts and answers no to everything. Nor does it start with a token that 0.5 made with
+`--recorder`. So the way back is the backup of all three, together, and what was taken back since then has to be sent again from your own records.
+
+**A call that an earlier version deleted waits for staff after the update,** in `unconfirmed` of `GET /v1/holds`. Nothing says who recorded it, so no recorder hears of it. Look
+once for the files, and confirm each call with `POST /v1/recordings/ID/looked-at`. The first start says how many there are.
 
 ## Certificates
 

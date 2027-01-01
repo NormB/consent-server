@@ -107,11 +107,18 @@ ExecStart=/usr/bin/consent-server serve \
   --tokens /etc/consent-server/tokens.toml \
   --tls-cert /etc/consent-server/tls/cert.pem \
   --tls-key /etc/consent-server/tls/key.pem \
-  --listen 127.0.0.1:8445 --metrics 127.0.0.1:9095
+  --listen 127.0.0.1:8445 --metrics 127.0.0.1:9095 $CONSENT_OPTIONS
 ```
 
-To change it, do not edit the file, because the next version brings a new one. `sudo systemctl edit consent-server` makes a file of your own.
-Write `[Service]`, then a line with only `ExecStart=`, which takes the old one away, and then your own:
+**To change it, do not edit the file,** because the next version brings a new one. `sudo systemctl edit consent-server` makes a file of your own.
+To add an option, two lines are enough. This one gives the server a name, which [a program that deletes files](@/docs/files.md) needs:
+
+```ini
+[Service]
+Environment="CONSENT_OPTIONS=--name main"
+```
+
+To change what is there already, write `[Service]`, then a line with only `ExecStart=`, which takes the old one away, and then your own. What you can need:
 
 - **`--listen`** is where it listens. `127.0.0.1` is this machine alone. If your recorder is on another machine, write the
   address of this machine in your private network, such as `192.0.2.5:8445`. Do not open it to the internet.

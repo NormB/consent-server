@@ -277,6 +277,9 @@ there. After a no the recording stops within about a second. What was written in
 | Two calls that have not ended have the same Call-ID | It records neither. So report each call once |
 | Somebody says "that was not me", or your staff puts the call on hold | The file stays in a closed folder below `--recording-dir` until that is over |
 
+**What comes after the call,** such as a deletion a week later, the gate does not do. [`consent-client watch`](@/docs/files.md#rtpengine) has these files
+deleted.
+
 `rtpengine did not answer: Connection refused (os error 111). Nothing is recorded until it does` means that rtpengine
 does not run, or that its control port is another one. The gate tries again by itself.
 

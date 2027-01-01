@@ -1,7 +1,7 @@
 +++
 title = "Monitoring"
 description = "Who hears of it when every answer is no: one command, numbers for Prometheus, and alarms to begin with."
-weight = 30
+weight = 28
 
 [extra]
 group = "run"
@@ -108,6 +108,9 @@ groups:
         for: 5m
       - alert: ConsentSomebodyWaits
         expr: consent_oldest_hold_timestamp_seconds > 0 and time() - consent_oldest_hold_timestamp_seconds > 7 * 86400
+      - alert: ConsentFilesNotConfirmed
+        expr: max by (instance, named) (consent_recordings_unconfirmed) > 0
+        for: 1d
       - alert: ConsentCertificateEnds
         expr: consent_tls_certificate_end_timestamp_seconds - time() < 14 * 86400
 ```
@@ -118,6 +121,7 @@ groups:
 | `ConsentEveryAnswerIsNo` | Do what the table [above](#ready) says for its `reason` |
 | `ConsentStopLogBehind` | Look at the disk of the stop log. The stops count, but a restore now would not know them |
 | `ConsentSomebodyWaits` | One of your staff has to decide: [the list](@/docs/stop.md#hold) |
+| `ConsentFilesNotConfirmed` | For a day nobody has said that a file is gone. With `yes` look at [`watch`](@/docs/files.md) of this recorder, and with `no` [your staff has to look](@/docs/files.md#what-nobody-has-confirmed) |
 | `ConsentCertificateEnds` | [Renew it](@/docs/tls.md#renew). After its end nobody can connect, and nobody can stop anything |
 
 ## All numbers

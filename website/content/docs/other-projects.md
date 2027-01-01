@@ -1,7 +1,7 @@
 +++
 title = "With the other projects"
 description = "How sipnab, vcon-server and scitt-server would work with consent-server, and what is true today."
-weight = 32
+weight = 33
 
 [extra]
 group = "concepts"

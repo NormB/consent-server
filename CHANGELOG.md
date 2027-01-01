@@ -62,15 +62,23 @@ where to read more.
   - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
 - **`consent-server`: the first start changes the format of the database, and 0.4 cannot open it.**
   - Effect: The start prints how many more contacts get no messages, because a STOP holds for the number.
-  - Do: Stop the server and copy the data and the stop log together before the update.
-  - Limit: The way back is both copies. What was taken back since then has to be sent again.
-  - Docs: [Before an update](crates/consent-server/README.md#before-an-update-to-05)
+  - Do: Stop the server and copy the data, the stop log and the tokens together before the update.
+  - Limit: The way back is all three copies. What was taken back since then has to be sent again.
+  - Docs: [Update to 0.5](https://consent-server.com/docs/update-0-5/)
+- **`consent-server`: calls that 0.4 deleted wait for your staff after the update.**
+  - Effect: `GET /v1/holds` has them in `unconfirmed`, because 0.4 did not keep who recorded them. The first start says how many.
+  - Do: Look once for their files, and confirm each call.
+  - Docs: [Files of old deletions](https://consent-server.com/docs/update-0-5/#6-look-for-the-files-of-old-deletions)
+
 ### Added
 
+- **`consent-server`: the unit takes more options from `CONSENT_OPTIONS`.**
+  - Effect: `--name` needs two lines in a file of your own, and no copy of the whole command.
+  - Docs: [The unit](https://consent-server.com/docs/service/#4-the-unit)
 - **`consent-server`, `consent-client`: a recorder hears which files have to go after the call.**
   - Effect: `consent-client watch` starts your command with `deleted`, `held` or `check`, and tells the server when a file is gone.
   - Do: Start the server with `--name`, make a token with `--recorder`, and name the recorder in each report. After a restore, `--after-restore`.
-  - Limit: What an erasure means for a file you decide. `/v1/holds` has in `unconfirmed` what nobody has confirmed.
+  - Limit: What an erasure means for a file you decide. Without `watch` each deletion waits for your staff in `unconfirmed` of `/v1/holds`.
   - Docs: [Delete the files afterwards](https://consent-server.com/docs/files/)
 - **Website: a page lists the standards and drafts, each with its status.**
   - Effect: It says who wrote a document, whether it has expired, and what is used here. A weekly check reports what changed.

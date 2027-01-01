@@ -99,10 +99,10 @@ deleted
 
 ## Set it up
 
-- **Give each server a name with `--name`,** in its unit and never in the data, and tell `watch` this name with `--server`. It does nothing
-  at the word of another one. So a copy of the data that you start for a test needs another name: then no file goes because of it.
+- **Give each server a name with `--name`,** [in its unit](@/docs/service.md#4-the-unit) and never in the data, and tell `watch` this name with
+  `--server`. It does nothing at the word of another one. So a copy of the data that you start for a test needs another name: then no file goes because of it.
 - **Give each recorder a token of its own,** with `--right record --recorder NAME`. Only with that it can say that a file is gone.
-- **Let `watch` run as a service,** without `--once`. It ends with an error if somebody has to look: the server has another name, was
+- **Let `watch` run [as a service](#service),** without `--once`. It ends with an error if somebody has to look: the server has another name, was
   [restored](#restored) or is an older copy, or the token is not good. So let your monitoring tell you when it has ended.
 - **Keep the file of `--state`.** It has how far the list was read, and what is not done yet. A command that fails is started again
   after a minute.
@@ -112,6 +112,56 @@ deleted
   to delete it, and none to keep it: leave the file where it is, and let your staff look.
 
 A command can be started twice for the same call, so a file that is gone already is no error.
+
+### As a service {#service}
+
+`watch` runs where the recordings are. Save this as `/etc/systemd/system/consent-watch.service` there, with your own names, and start it with
+`sudo systemctl enable --now consent-watch`:
+
+```ini
+[Unit]
+Description=Deletes recordings when consent-server says so
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/srv/recordings
+
+[Service]
+# Who may delete the files, and nobody else.
+User=recordings
+StateDirectory=consent-watch
+ExecStart=/usr/bin/consent-client watch --url https://consent.example.internal:8445 \
+  --ca /etc/consent-client/ca.pem --token-file /etc/consent-client/files.token \
+  --server main --recorder relay-1 --state /var/lib/consent-watch/state.json \
+  -- /usr/local/bin/recording-files
+Restart=on-abnormal
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**Not `Restart=on-failure`.** While the server is away, `watch` waits by itself. It ends only if somebody has to look, and a new start would hide
+that. Let your monitoring watch the unit, for example with `OnFailure=`.
+
+### With rtpengine {#rtpengine}
+
+The [gate](@/docs/connect.md#rtpengine) puts its recordings into `--out`, and each name begins with the name of the call and a `-`. One call can have
+several files. So this is the command of the unit above, `recording-files`:
+
+```sh
+cat > recording-files <<'END'
+#!/bin/sh
+# recording-files WORD SESSION: for the files that the gate has put into /srv/recordings
+cd /srv/recordings || exit 1
+case "$1" in
+  deleted) rm -f "$2"-*.pcap && echo "$2: deleted" ;;
+  held | check) ls "$2"-*.pcap 2> /dev/null && echo "$2: $1, somebody has to look" || true ;;
+  *) exit 1 ;;
+esac
+END
+chmod +x recording-files
+```
+
+What is still in the closed folder of the gate is no work for you: the gate asks the server itself before it hands a file on.
 
 ## After a restore of the server {#restored}
 
@@ -149,7 +199,9 @@ In the second case one of your staff looks at the file, and then [tells the serv
 not say who records, and no program hears of it. One of your staff has to look for the file. The number
 [`consent_recordings_unconfirmed`](@/docs/monitoring.md#metrics) says how many there are.
 
-An entry that nobody has confirmed stays. One that was confirmed goes after `record_days`, and after 90 days at the earliest.
+An entry that nobody has confirmed stays. One that was confirmed goes after `record_days`, and after 90 days at the earliest. **So if you do not use
+`watch`, each deletion waits here for your staff,** and the number only grows. After an [update from 0.4](@/docs/update-0-5.md#6-look-for-the-files-of-old-deletions)
+the deletions from before it are here too.
 
 ## If it does not work
 

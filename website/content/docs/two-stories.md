@@ -1,7 +1,7 @@
 +++
 title = "Two stories after a restore"
 description = "The server has a restored database, and the stop log knows something else. What 409 two-stories asks, and what to do."
-weight = 28
+weight = 27
 
 [extra]
 group = "run"
