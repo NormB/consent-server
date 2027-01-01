@@ -207,7 +207,7 @@ impl World {
 
     /// One of the steps that the old generator does not have.
     pub(super) fn new_step(&mut self, server: &mut Server, random: &mut Random) {
-        let what = random.below(38);
+        let what = random.below(40);
         self.log.push(format!("new step {what}"));
         let done = match what {
             0..=5 => self.intervals(server, random),
@@ -233,6 +233,7 @@ impl World {
             29 => self.starts_again(server, random),
             30..=34 => self.recorder_works(server, random),
             36 | 37 => self.name_to_closed(server, random),
+            38 | 39 => self.less_of_a_source(server, random),
             _ => self.clerk_agrees(server, random),
         };
         if let Err((status, code)) = done {
@@ -780,6 +781,115 @@ impl World {
             ask_about(server, &call);
         }
         self.made("a yes to a recording for a summary, and to its text for the whole");
+        Ok(Value::Null)
+    }
+
+    /// Somebody agreed to what is made from the recording. A copy is made, and then they agree to less of
+    /// the recording itself: the server takes it or refuses it, or it comes by a message. The copy is put
+    /// back, and nothing may be allowed again that was not allowed before.
+    fn less_of_a_source(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        if !server.is_ready() {
+            return Ok(Value::Null);
+        }
+        (self.is_hasty, self.days) = (false, 60);
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        let name = *random.one_of(&[JOHN, JOHN, CLERK]).expect("a name");
+        let first = self.call_of(server, random, Some(name))?;
+        let is_linked = name == JOHN && random.below(4) > 0;
+        if is_linked {
+            self.john_confirms(server, &first);
+        }
+        let to = random.one_of(&[None, None, Some("acme")]).copied().flatten();
+        self.others_agree(server, &first, to);
+        let made = [
+            json!({"transcribe": true}),
+            json!({"train": true}),
+            json!({"transcribe": true, "train": true}),
+        ];
+        let made = random.one_of(&made).expect("the purposes").clone();
+        let source = json!({"record": true});
+        let mut said = vec![(made, to)];
+        if random.below(3) > 0 {
+            said.push((source.clone(), None));
+        }
+        let yes = |world: &Self, server: &Server, call: &str, answers: &Value, scope: &str| {
+            json!({
+                "party": 0, "answers": answers, "by": "key-press", "at": world.time(server, call),
+                "days": 60, "scope": scope, "prompt": {"id": "p", "version": 1, "language": "en"},
+            })
+        };
+        let scopes = ["this", "all"];
+        let path = format!("/v1/sessions/{first}/evidence");
+        for (answers, recipient) in said {
+            server.wait_before(&answers);
+            let scope = random.one_of(&scopes).expect("a scope");
+            let mut body = yes(self, server, &first, &answers, scope);
+            if let Some(recipient) = recipient {
+                body["recipient"] = recipient.into();
+            }
+            // For all calls it is refused on a line that is not surely theirs.
+            let _ = server.post("switchboard", &path, &body);
+        }
+        ask_for(server, &first, to);
+        let copy = Copy::make(server, self, None);
+
+        server.advance(MINUTE);
+        let call = if random.below(2) == 0 {
+            first.clone()
+        } else {
+            let call = self.call_of(server, random, Some(name))?;
+            if is_linked {
+                self.john_confirms(server, &call);
+            }
+            call
+        };
+        let scope = *random.one_of(&scopes).expect("a scope");
+        let mut body = yes(self, server, &call, &source, scope);
+        if random.below(3) == 0 {
+            body["days"] = 1.into();
+        } else {
+            body["detail"] = "summary".into();
+        }
+        let path = format!("/v1/sessions/{call}/evidence");
+        let (way, done) = match random.below(4) {
+            0 if name == JOHN => {
+                let items = json!([{"purpose": "record", "scope": scope, "detail": "summary"}]);
+                let code = server.confirm(&call, &json!({"party": 0, "items": items}))?;
+                self.was_asked(server, TEXT_MESSAGE);
+                server.advance(MINUTE);
+                let text = format!("{} {code}", server.word());
+                ("by a message", reply(server, TEXT_MESSAGE, JOHNS_NUMBER, &text))
+            }
+            1 => {
+                body["prompt"] = Value::Null;
+                ("refused", server.post("switchboard", &path, &body))
+            }
+            _ => ("in a call", server.post("switchboard", &path, &body)),
+        };
+        let word = done.map_or_else(|error| error.1, |_| "taken".to_owned());
+        self.made(&format!("a yes for less to a source, {way}: {word}"));
+        server.advance(if random.below(3) == 0 { DAY + MINUTE } else { MINUTE });
+        ask_for(server, &first, to);
+
+        // The first ones can be of an earlier version, with its rules.
+        let calls = self.calls[..copy.calls].iter().take(12).chain([&first]);
+        let calls: BTreeSet<String> = calls.cloned().collect();
+        let allowed = |server: &Server| -> BTreeSet<(String, &str)> {
+            let all = calls.iter().flat_map(|call| {
+                super::PURPOSES[..3].iter().map(move |purpose| (call.clone(), *purpose))
+            });
+            all.filter(|(call, purpose)| super::is_allowed(server, call, purpose)).collect()
+        };
+        let is_open = server.is_ready();
+        let before = allowed(server);
+        self.lose(server, &copy, "");
+        self.look_before(server, &copy.place);
+        server.restart(|files| files.restore(&copy.place));
+        super::open_again(server, random, self, false);
+        let more: Vec<_> = allowed(server).difference(&before).cloned().collect();
+        assert!(!is_open || more.is_empty(), "after a yes for less: {more:?} {:#?}", self.log);
+        ask_for(server, &first, to);
+        self.ahead_copies.push(copy);
         Ok(Value::Null)
     }
 

@@ -287,6 +287,149 @@ fn a_yes_for_less_that_a_restore_lost_ends_each_one_for_more_that_it_reached() {
     }
 }
 
+/// Training is made from the recording, and a transcript too. John agreed to that alone, and then to a
+/// recording for a summary or for a day. The copy has only the first yes.
+#[test]
+fn a_yes_for_less_to_a_source_reaches_what_is_made_from_it_after_a_restore_too() {
+    let rules = RULES.replace("[purpose.train]", "[purpose.train]\nfrom = 'record'");
+    for (purpose, less) in [
+        ("train", json!({"scope": "all", "detail": "summary"})),
+        ("train", json!({"detail": "summary"})),
+        ("train", json!({"scope": "all", "days": 1})),
+        ("transcribe", json!({"scope": "all", "detail": "summary"})),
+    ] {
+        let mut server = Server::plain("less-source-lost", &rules);
+        server.john_is_known();
+        let before = johns(&server);
+        server.advance(MINUTE);
+        say(&server, &before, purpose, &json!({"scope": "all"}));
+        let call = johns(&server);
+        if purpose == "transcribe" {
+            as_before_the_update(&server);
+        }
+        assert!(is_yes(&server, &call, purpose, None, "full"), "{purpose} {less}");
+        server.advance(MINUTE);
+        let older = {
+            server.stop();
+            let older = server.files.back_up();
+            server.restart(|_| ());
+            older
+        };
+        say(&server, &call, "record", &less);
+        server.advance(MINUTE);
+        if less.get("days").is_none() {
+            assert!(!is_yes(&server, &call, purpose, None, "full"), "{purpose} {less}");
+        }
+        server.restart(|files| files.restore(&older));
+        server.advance(2 * DAY);
+        assert!(!is_yes(&server, &call, purpose, None, "full"), "{purpose} {less}: restored");
+        assert!(is_yes(&server, &before, purpose, None, "full"), "{purpose} {less}: before it");
+    }
+}
+
+/// The report of a yes to the recording for less comes late. It is no yes, and what he agreed to for
+/// more is over, also if that is only made from the recording.
+#[test]
+fn a_refused_yes_for_less_to_a_source_ends_what_is_made_from_it() {
+    let rules = RULES.replace("[purpose.train]", "[purpose.train]\nfrom = 'record'");
+    for scope in ["this", "all"] {
+        let server = Server::plain(&format!("less-source-refused-{scope}"), &rules);
+        server.john_is_known();
+        let before = johns(&server);
+        server.advance(MINUTE);
+        let call = johns(&server);
+        say(&server, &before, "train", &json!({"scope": "all"}));
+        server.advance(HOUR);
+        let at = common::text(server.now() - 60_000);
+        let less = json!({"detail": "summary", "at": at, "scope": scope});
+        assert_eq!(refused(&server, &call, "record", &less)["code"], "late");
+        assert!(!is_yes(&server, &call, "train", None, "full"), "{scope}");
+        assert!(is_yes(&server, &before, "train", None, "full"), "{scope}: before it");
+        server.advance(HOUR);
+        let later = johns(&server);
+        assert_eq!(is_yes(&server, &later, "train", None, "full"), scope == "this");
+    }
+}
+
+/// This database lacks his yes to the training, and another copy has it. So the refused yes goes into the
+/// stop log for that too.
+#[test]
+fn a_refused_yes_for_less_to_a_source_reaches_another_copy() {
+    let rules = RULES.replace("[purpose.train]", "[purpose.train]\nfrom = 'record'");
+    let mut server = Server::plain("less-source-refused-copy", &rules);
+    server.john_is_known();
+    let call = johns(&server);
+    server.stop();
+    let before = server.files.back_up();
+    server.restart(|_| ());
+    // Something that the copy lacks, so that it is found to be older.
+    let other = johns(&server);
+    server.press(&other, 0, &json!({"share": false})).expect("a no");
+    say(&server, &call, "train", &json!({}));
+    assert!(is_yes(&server, &call, "train", None, "full"));
+    server.stop();
+    let after = server.files.back_up();
+    server.restart(|files| files.restore(&before));
+    server.advance(HOUR);
+    let less = json!({"detail": "summary", "at": common::text(server.now() - 60_000)});
+    assert_eq!(refused(&server, &call, "record", &less)["code"], "late");
+    server.restart(|files| files.restore(&after));
+    assert!(!is_yes(&server, &call, "train", None, "full"));
+}
+
+/// The report names the line of a program, and can only mean the one who agreed to the training.
+#[test]
+fn a_refused_yes_for_less_of_a_program_reaches_what_is_made_from_its_purpose() {
+    let rules = RULES.replace("[purpose.train]", "[purpose.train]\nfrom = 'record'");
+    let server = Server::plain("less-source-program", &rules);
+    server.john_is_known();
+    let call = johns(&server);
+    say(&server, &call, "train", &json!({}));
+    server.advance(MINUTE);
+    assert!(is_yes(&server, &call, "train", None, "full"));
+    let less = json!({"party": 1, "detail": "summary"});
+    assert_eq!(refused(&server, &call, "record", &less)["code"], "not-a-person");
+    assert!(!is_yes(&server, &call, "train", None, "full"));
+}
+
+/// The clock was ahead when he agreed to a recording for a summary. Staff confirm the right one, and
+/// what that yes limited does not go on. Without such a yes it does.
+#[test]
+fn a_yes_for_less_to_a_source_by_a_clock_that_was_ahead_lets_nothing_go_on() {
+    let rules = RULES.replace("[purpose.train]", "[purpose.train]\nfrom = 'record'");
+    for (is_less, is_restored) in [(false, false), (true, false), (true, true)] {
+        let mut server =
+            Server::plain(&format!("less-source-ahead-{is_less}-{is_restored}"), &rules);
+        server.john_is_known();
+        say(&server, &johns(&server), "train", &json!({"scope": "all"}));
+        server.advance(3 * HOUR);
+        server.put(JOHN, &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
+        server.stop();
+        let older = server.files.back_up();
+        server.restart(|_| ());
+        let call = johns(&server);
+        if is_less {
+            say(&server, &call, "record", &json!({"scope": "all", "detail": "summary"}));
+        }
+        server.advance(MINUTE - 3 * HOUR);
+        assert!(!server.is_ready());
+        let body = json!({"by": "A. Clerk", "reason": "the clock is right"});
+        server.post("staff", "/v1/release", &body).expect("the server opens");
+        // This call began later than that yes was said, and by the clock of then it did not.
+        server.advance(MINUTE);
+        let soon = johns(&server);
+        let is_whole = is_yes(&server, &soon, "train", None, "full");
+        assert_eq!(is_whole, !is_less, "{is_less} {is_restored}: soon");
+        server.advance(5 * HOUR);
+        if is_restored {
+            server.restart(|files| files.restore(&older));
+        }
+        let next = johns(&server);
+        let is_whole = is_yes(&server, &next, "train", None, "full");
+        assert_eq!(is_whole, !is_less, "{is_less} {is_restored}");
+    }
+}
+
 /// The copy has not the name either, which comes again after the restore.
 #[test]
 fn a_yes_for_less_that_a_restore_lost_reaches_a_name_that_comes_later() {

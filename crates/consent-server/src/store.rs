@@ -869,6 +869,8 @@ pub(crate) struct Order<'a> {
     pub(crate) two_stories: Option<&'a Stories>,
     /// The purposes of the rules.
     pub(crate) rules: &'a [String],
+    /// Each of them, and what is made from it.
+    pub(crate) made: &'a [(String, Vec<String>)],
 }
 
 /// What a release did.
@@ -1333,7 +1335,12 @@ impl Store {
     /// left or said yes, is in doubt, and one with the same Call-ID with it. A yes for all calls ends,
     /// with each one that it reached. A dispute was opened after the last entry with a time that
     /// can be right. Adds the `acts`, which hold in each copy too, and returns the calls.
-    fn still_to_come(&self, now: u64, acts: &mut Vec<Act>) -> Result<BTreeSet<String>, Error> {
+    fn still_to_come(
+        &self,
+        now: u64,
+        made: &[(String, Vec<String>)],
+        acts: &mut Vec<Act>,
+    ) -> Result<BTreeSet<String>, Error> {
         let yes = "SELECT r.*, e.body ->> '$.record.recipient' AS recipient,
                 e.body ->> '$.record.detail' AS detail, e.body ->> '$.record.until' AS until
             FROM record r JOIN event e USING (seq)
@@ -1389,10 +1396,38 @@ impl Store {
                 through: None,
             })
         })?;
-        for act in ended.chain(opened) {
+        for act in ended {
+            let act = act?;
+            self.end_made_from(&act, made, acts)?;
+            acts.push(act);
+        }
+        for act in opened {
             acts.push(act?);
         }
         Ok(calls)
+    }
+
+    /// What is made from the purpose of this yes for less can have been limited by it alone. Nobody can
+    /// tell which call began later than it was said, so each yes for more to that ends for all calls.
+    fn end_made_from(
+        &self,
+        act: &Act,
+        made: &[(String, Vec<String>)],
+        acts: &mut Vec<Act>,
+    ) -> Result<(), Error> {
+        let Act::CutDown { purpose: source, until: 1.., .. } = act else { return Ok(()) };
+        let all = made.iter().filter(|(purpose, _)| purpose == source).flat_map(|(_, made)| made);
+        for other in all {
+            let mut less = act.clone();
+            if let Act::CutDown { purpose, since, .. } = &mut less {
+                purpose.clone_from(other);
+                *since = 0;
+            }
+            if self.has_yes_for_more(&less)? {
+                acts.push(less);
+            }
+        }
+        Ok(())
     }
 
     /// The `calls`, and each one with a Call-ID of theirs that was not over at the last entry with a
@@ -1977,7 +2012,7 @@ impl Store {
     /// It gives up the acts that no copy can read, and they have to be in `give_up`: whoever
     /// releases has to know which they are. Returns their numbers.
     pub(crate) fn release(&mut self, now: u64, order: &Order<'_>) -> Result<Released, Refusal> {
-        let Order { by, reason, give_up, database, two_stories, rules } = *order;
+        let Order { by, reason, give_up, database, two_stories, rules, made } = *order;
         // Somebody can have put a good file in the place of the damaged one.
         self.unread.take();
         self.see_acts(|_, _| true)?;
@@ -2029,7 +2064,7 @@ impl Store {
         let done_again = self.do_merge(now, lacking, is_backup.then_some(time))?;
         self.say_marks(now, rules)?;
         let mut done = self.done_for_numbers((was_closed && is_other_time).then_some(time))?;
-        in_doubt.extend(self.still_to_come(now, &mut done)?);
+        in_doubt.extend(self.still_to_come(now, made, &mut done)?);
         if let Some(part) = part {
             done.extend(self.can_be_held(&part)?);
         }

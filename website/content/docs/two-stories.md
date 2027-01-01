@@ -245,7 +245,8 @@ it with `same-person`: `other-person` needs a name. After that, one opens once m
   or opened the server with a backup, and a hold of this call can have been in the lost part. If its recording has to be
   kept, leave this hold on: a call whose data is gone gets no other one. If not, end it with `"reason": "can-be-lost"`. If `record_days` is set, and no
   recorder has said that a recording is gone, this can also be a call that was deleted long ago. It can also be a call from which somebody
-  was erased, as long as its recorder has not confirmed that.
+  was erased, as long as its recorder has not confirmed that. It keeps the recording only. If the data of the call is still here and has to
+  stay too, put the call on hold with a reason of your own.
 - **A hold with the reason `two-stories` can also come from the clock.** [The clock](@/docs/service.md#clock) says when.
 
 ## Afterwards: a new backup

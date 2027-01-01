@@ -309,6 +309,14 @@ impl RulesFile {
         self.rules.iter().map(|(purpose, _)| purpose.to_string()).collect()
     }
 
+    /// The purposes that are made from this one, also by way of another.
+    pub(crate) fn made_from(&self, source: &str) -> Vec<String> {
+        let is_made =
+            |purpose: &&Purpose| self.rules.sources(purpose).any(|(one, _)| one.as_str() == source);
+        let all = self.rules.iter().map(|(purpose, _)| purpose);
+        all.filter(is_made).map(ToString::to_string).collect()
+    }
+
     /// A purpose, and all that it is made from.
     pub(crate) fn with_sources<'a>(&'a self, purpose: &'a str) -> Vec<&'a str> {
         let mut all = vec![purpose];

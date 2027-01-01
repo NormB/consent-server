@@ -719,6 +719,10 @@ impl Service {
         if store.ready(now).is_ok() {
             return Err(Refusal::new(409, "not-closed", "the server is not closed"));
         }
+        let settings = self.settings();
+        let purposes = settings.rules.purposes();
+        let made: Vec<_> =
+            purposes.iter().map(|one| (one.clone(), settings.rules.made_from(one))).collect();
         let done = store.release(
             now,
             &Order {
@@ -727,7 +731,8 @@ impl Service {
                 give_up: &release.give_up,
                 database: release.database,
                 two_stories: release.two_stories.as_ref(),
-                rules: &self.settings().rules.purposes(),
+                rules: &purposes,
+                made: &made,
             },
         )?;
         // What waited for that.

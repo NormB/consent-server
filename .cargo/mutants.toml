@@ -27,4 +27,7 @@ exclude_re = [
     'names\.rs:280:.*replace < with <= in noes_of_line$',
     # A no and a yes have no number in common, and one in a gap is asked for by the gap itself.
     'names\.rs:309:.*replace > with >= in noes_of_line$',
+    # Only where two stories come together has a line its name here that it lacked when this was said.
+    # Without the question it gets a no too many then, and nothing is allowed by it.
+    'less\.rs:240:.*replace match guard \*why == LessWord::NameGoes with true in Change<.*>::cut_down$',
 ]

@@ -2143,6 +2143,9 @@ fn run(seed: u64, steps: u64, counts: &mut Counts) {
     // In each second one it is enough that one of them agrees.
     let one = RULES.replace("\nabout = ", "\nparties = 'one'\nabout = ");
     let rules = if seed % 2 == 1 { &one } else { RULES };
+    // In some of them more is made from the recording than its text.
+    let from = rules.replace("[purpose.train]", "[purpose.train]\nfrom = 'record'");
+    let rules = if extended::is_new() && seed % 3 == 1 { &from } else { rules };
     // Some begin with what 0.3.3 wrote.
     let is_old = extended::is_new() && seed % 10 == 4;
     let mut server = if is_old { extended::server_of_0_3_3() } else { new_server(seed, rules) };

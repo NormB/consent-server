@@ -834,13 +834,15 @@ impl Service {
                         let given = Given {
                             about: &about,
                             purpose: word,
+                            made: &settings.rules.made_from(word),
                             recipient: rest.recipient,
                             detail,
                             until,
                             is_without_name: line.person.is_none()
                                 && (rest.days.is_some() || detail == DetailWord::Summary),
                         };
-                        cuts.extend(given.cut_down(&store, now, session_now.began)?);
+                        let less = given.cut_down(&store, now, session_now.began)?;
+                        cuts.extend(less.into_iter().map(|act| (word, about.clone(), act)));
                         let replaces = earlier.map(|one| one.body.handle.clone());
                         yeses.push((word, about, handle, replaces, (until, detail)));
                     }
@@ -915,10 +917,7 @@ impl Service {
                 for one in handles.iter_mut().filter(|one| one["handle"] == handle.as_str()) {
                     one["handle"] = known.body.handle.as_str().into();
                 }
-                cuts.retain(|cut| {
-                    !matches!(cut, Act::CutDown { about: whom, purpose, .. }
-                        if whom == about && purpose == *word)
-                });
+                cuts.retain(|(said, whom, _)| said != word || whom != about);
                 false
             });
             if let Some(error) = damaged.take() {
@@ -938,7 +937,7 @@ impl Service {
                 })
             });
         } else {
-            acts.append(&mut cuts);
+            acts.extend(cuts.into_iter().map(|(.., act)| act));
         }
         // The same no again would change nothing. Beside a yes it does: in one answer the no wins.
         let (mut again, mut repeated) = (Vec::new(), Vec::new());
@@ -972,6 +971,7 @@ impl Service {
                     line: place,
                     code: &code,
                     purpose: word,
+                    made: &settings.rules.made_from(word),
                     recipient: rest.recipient,
                     detail: rest.detail,
                     days: rest.days,
@@ -1122,6 +1122,8 @@ pub(super) fn replaced<'a>(
 pub(super) struct Given<'a> {
     pub(super) about: &'a About,
     pub(super) purpose: &'a str,
+    /// What is made from it. A yes for less is one for that too.
+    pub(super) made: &'a [String],
     pub(super) recipient: Option<&'a str>,
     pub(super) detail: DetailWord,
     pub(super) until: u64,
@@ -1130,31 +1132,35 @@ pub(super) struct Given<'a> {
 }
 
 impl Given<'_> {
-    /// The act for a yes that takes away something of another one that it reaches. A database that did
+    /// The acts for a yes that takes away something of another one that it reaches. A database that did
     /// a restore can lack one for more, which another copy has, until each of those has ended. And
-    /// whoever gets the name of a line later can have one.
-    pub(super) fn cut_down(
-        &self,
-        store: &Store,
-        now: u64,
-        began: u64,
-    ) -> Result<Option<Act>, Error> {
+    /// whoever gets the name of a line later can have one. In a copy that has neither this yes nor its
+    /// limit, each purpose that is made from it has an act of its own.
+    pub(super) fn cut_down(&self, store: &Store, now: u64, began: u64) -> Result<Vec<Act>, Error> {
         let heard = Some(store.hearing(now, None));
         let (now, most) = (store.act_time(now), MAX_DAYS * DAY_MS);
-        let act = Act::CutDown {
+        let act = |purpose: &str| Act::CutDown {
             about: self.about.clone(),
-            purpose: self.purpose.to_owned(),
+            purpose: purpose.to_owned(),
             recipient: self.recipient.map(ToOwned::to_owned),
             detail: self.detail,
             until: self.until,
             since: began,
             why: LessWord::Filed,
-            heard,
+            heard: heard.clone(),
         };
         let is_for_less = self.detail == DetailWord::Summary || self.until < now + most;
-        let can_be_for_less = is_for_less
-            && (self.is_without_name || store.was_restored_since(now.saturating_sub(most))?);
-        Ok((can_be_for_less || store.has_yes_for_more(&act)?).then_some(act))
+        let can_lack = is_for_less && store.was_restored_since(now.saturating_sub(most))?;
+        let can_lack_name = is_for_less && self.is_without_name;
+        let mut acts = Vec::new();
+        for purpose in std::iter::once(self.purpose).chain(self.made.iter().map(String::as_str)) {
+            let act = act(purpose);
+            let can_be_for_less = can_lack || (can_lack_name && purpose == self.purpose);
+            if can_be_for_less || store.has_yes_for_more(&act)? {
+                acts.push(act);
+            }
+        }
+        Ok(acts)
     }
 }
 

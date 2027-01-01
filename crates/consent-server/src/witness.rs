@@ -774,6 +774,8 @@ struct Told {
     unsure: BTreeSet<String>,
     /// Those of them that the copy in use had as such.
     unsure_then: BTreeSet<String>,
+    /// The holds that the copy in use had.
+    held_then: BTreeSet<String>,
     /// Everybody who was erased since the database in use had their file, so the stop log says it.
     erased: BTreeSet<String>,
     /// The calls whose data was to go later, and the first start or release since.
@@ -902,6 +904,7 @@ impl Told {
             files_of: BTreeMap::new(),
             unsure: BTreeSet::new(),
             unsure_then: BTreeSet::new(),
+            held_then: BTreeSet::new(),
             erased: BTreeSet::new(),
             swept: BTreeMap::new(),
             erasures: Vec::new(),
@@ -1428,6 +1431,9 @@ impl Told {
             // What a stop log had that is lost marks nobody any more, if the database is another one.
             if self.is_from_copy {
                 self.unsure.clone_from(&self.unsure_then);
+                // A hold that only the stop log had is lost too. The word `held` can then be about the
+                // recording alone, and the call itself may go.
+                self.held.retain(|call| self.held_then.contains(call));
             }
         }
         if is_release && answer.as_ref().is_ok_and(|answer| answer["database"] == "restored") {
@@ -1938,6 +1944,7 @@ impl Told {
         if let Some(then) = self.then.get(name) {
             self.unsure.extend(then.unsure.iter().cloned());
             self.unsure_then.clone_from(&then.unsure);
+            self.held_then.clone_from(&then.held);
             let since = self.erasures.iter().skip(then.erasures.len()).map(|(_, id)| id.clone());
             self.erased = then.erased.iter().cloned().chain(since).collect();
             for (call, lines) in &then.calls {
@@ -2760,6 +2767,7 @@ impl Told {
             if is_blank {
                 // Nobody can tell what it did, but the contact can be another one since.
                 self.files.forget_stop(&self.deeds[at]);
+                self.forget_names(at);
             } else {
                 let deed = &self.deeds[at];
                 // A closed server has an older copy, in which a contact can be that is over. A STOP for
@@ -2787,26 +2795,23 @@ impl Told {
         }
     }
 
-    /// The stop log has acts that this copy does not have, and nobody can tell which of them are done.
-    /// So a name that one of them takes off a line can be gone.
-    fn forget_names(&mut self) {
-        let missing = self.log.keys().filter(|at| !self.files.deeds.contains_key(at));
-        for at in missing.copied().collect::<Vec<_>>() {
-            let deed = &self.deeds[at];
-            let names = self.files.lines.iter().flat_map(|(call, names)| {
-                names.iter().enumerate().map(move |(at, name)| ((call, at), name))
-            });
-            let gone: Vec<Spot> = match deed.does {
-                Does::Unnames => deed.lines.iter().map(|(spot, _)| spot.clone()).collect(),
-                Does::Erases => {
-                    let theirs = names.filter(|(_, name)| name.is_some() && **name == deed.person);
-                    theirs.map(|((call, at), _)| (call.clone(), at)).collect()
-                }
-                _ => continue,
-            };
-            self.unsure.extend(self.leaves_unsure(deed));
-            self.files.vague.extend(gone);
-        }
+    /// Nobody can tell whether the server does this act of the stop log, which this copy does not
+    /// have. So a name that it takes off a line can be gone.
+    fn forget_names(&mut self, at: usize) {
+        let deed = &self.deeds[at];
+        let names = self.files.lines.iter().flat_map(|(call, names)| {
+            names.iter().enumerate().map(move |(at, name)| ((call, at), name))
+        });
+        let gone: Vec<Spot> = match deed.does {
+            Does::Unnames => deed.lines.iter().map(|(spot, _)| spot.clone()).collect(),
+            Does::Erases => {
+                let theirs = names.filter(|(_, name)| name.is_some() && **name == deed.person);
+                theirs.map(|((call, at), _)| (call.clone(), at)).collect()
+            }
+            _ => return,
+        };
+        self.unsure.extend(self.leaves_unsure(deed));
+        self.files.vague.extend(gone);
     }
 
     /// The calls of somebody who is erased while an objection of theirs can be lost. It can still be
@@ -2894,8 +2899,14 @@ impl Told {
             ("PUT", ["v1", "people", id]) if is_good => {
                 let id = (*id).to_owned();
                 self.asks(&id);
-                let new = body.all("contacts").flat_map(Tree::items);
-                let new: BTreeSet<String> = new.filter_map(|one| text(one, "value")).collect();
+                let all = || body.all("contacts").flat_map(Tree::items);
+                let new: BTreeSet<String> = all().filter_map(|one| text(one, "value")).collect();
+                // The server says for which of them a STOP of before holds.
+                let has_stopped = |number: &String| {
+                    let at = said["stopped"].as_array().into_iter().flatten();
+                    at.filter_map(|at| all().nth(usize::try_from(at.as_u64()?).ok()?))
+                        .any(|one| text(one, "value").as_ref() == Some(number))
+                };
                 let old: BTreeSet<String> = self.files.numbers_of(&id).map(|(n, _)| n).collect();
                 for number in old.difference(&new) {
                     deeds.push(Deed {
@@ -2915,7 +2926,8 @@ impl Told {
                     let kept =
                         self.stopped.remove(number).filter(|(at, _)| at + AGED_MS > self.now);
                     let waits = self.waits.get(&id);
-                    if kept.is_some() || waits.is_some_and(|waits| waits.wants_none(number)) {
+                    let waits = waits.is_some_and(|waits| waits.wants_none(number));
+                    if kept.is_some() || waits || has_stopped(number) {
                         deeds.push(deed(Some(&id), Does::Stops(number.clone())));
                     }
                 }
@@ -3381,7 +3393,6 @@ impl Told {
         self.forget_stops();
         let stories = if std::mem::take(&mut self.is_part_done) {
             // Nobody knows what is on which side.
-            self.forget_names();
             self.log.values_mut().for_each(|is_blank| *is_blank = true);
             Stories::default()
         } else {
@@ -3568,10 +3579,8 @@ impl Told {
 
     /// What both sides say. It is the rule of the release, and nothing of it is asked of the server.
     fn stories(&self) -> Stories {
-        let is_aged = |at: &usize| {
-            let began = self.deeds[*at].call.as_ref().and_then(|call| self.began.get(call));
-            began.is_some_and(|began| began + AGED_MS < self.now)
-        };
+        let is_old = |call: &String| self.began.get(call).is_some_and(|at| at + AGED_MS < self.now);
+        let is_aged = |at: &usize| self.deeds[*at].call.as_ref().is_some_and(is_old);
         let only = |ours: &BTreeMap<usize, bool>, theirs: &BTreeMap<usize, bool>| -> Vec<usize> {
             let own = ours
                 .iter()
@@ -3664,7 +3673,8 @@ impl Told {
             if of_line.contains(&spot) {
                 named.insert(name.clone());
             }
-            if let Some(why) = torn.get(name) {
+            // A finding can be about calls of which the oldest are forgotten.
+            if let Some(why) = torn.get(name).filter(|_| !is_old(&spot.0)) {
                 calls.entry(spot.0).or_insert_with(|| format!("{name} was in it, and {why}"));
             }
         }
@@ -3709,12 +3719,13 @@ impl Told {
                 None | Some((_, End::NotStored | End::Erased)) => true,
                 // It stays if the same somebody else said it, on this line or on another one that
                 // had the name. What the person said is not about this line, if anybody can tell
-                // that it was the person: not on a line that lost the name too, or of a call that
-                // is gone.
+                // that it was the person: not on a line that lost the name too since this one got it,
+                // or of a call that is gone.
                 Some((end, End::Closed)) => {
                     let is_gone = || {
+                        let mut since = self.closed.range(name.number.min(end)..end);
                         self.removed.get(&no.line.0).is_some_and(|gone| *gone < end)
-                            || self.closed.range(..end).any(|(_, taken)| taken.contains(&no.line))
+                            || since.any(|(_, taken)| taken.contains(&no.line))
                     };
                     self.closed[&end].contains(&no.line)
                         || (matches!(no.reach, Reach::All(_)) && is_gone())
@@ -4166,15 +4177,13 @@ impl Told {
         until: usize,
         is_theirs: impl Fn(&Spot, &Person) -> bool,
     ) -> Option<String> {
-        // One about all that a person said keeps the calls in which they said something. A no for all
-        // calls is on its line for itself too. If staff found somebody else there before the dispute was
-        // opened, that is not theirs.
+        // One about all that a person said keeps the calls in which they said something. If staff found
+        // somebody else there before the dispute was opened, that is not theirs.
         let has_said = |person: &Person, opened: usize| {
             let is_taken = |no: &No| {
-                matches!(no.reach, Reach::All(_))
-                    && self.closed.iter().any(|(at, taken)| {
-                        (no.number..opened).contains(at) && taken.contains(&no.line)
-                    })
+                self.closed
+                    .iter()
+                    .any(|(at, taken)| (no.number..opened).contains(at) && taken.contains(&no.line))
             };
             let yes = |yes: &Yes| {
                 yes.is_there

@@ -542,7 +542,7 @@ impl Service {
             return Ok(json!({"result": "not-confirmed"}));
         };
         if let Err(why) = store.ready(now) {
-            hear_less(store, &asked, now)?;
+            hear_less(store, &asked, &self.settings().rules, now)?;
             return Err(Refusal::new(503, "not-ready", why));
         }
         if self.is_overtaken(store, &asked)? {
@@ -553,7 +553,7 @@ impl Service {
             })?;
             return Ok(json!({"result": "not-confirmed", "detail": OVERTAKEN}));
         }
-        let acts = cuts(store, &asked, now)?;
+        let acts = cuts(store, &asked, &self.settings().rules, now)?;
         let (is_done, _) = store.stop(now, &acts, |change| change.confirm(&asked))?;
         Ok(json!({"result": if is_done { "confirmed" } else { "not-confirmed" }}))
     }
@@ -699,7 +699,7 @@ fn about_all(
 
 /// The server is closed, and somebody sent the right code for a summary: their yes to all of it is
 /// over, as with an answer in the call.
-fn hear_less(store: &mut Store, asked: &Asked, now: u64) -> Result<(), Refusal> {
+fn hear_less(store: &mut Store, asked: &Asked, rules: &RulesFile, now: u64) -> Result<(), Refusal> {
     let Some(session) = asked.session.as_ref().map(|id| store.session(id)).transpose()? else {
         return Ok(());
     };
@@ -715,6 +715,7 @@ fn hear_less(store: &mut Store, asked: &Asked, now: u64) -> Result<(), Refusal> 
             line: asked.party,
             code: NO_CALL,
             purpose: &item.purpose,
+            made: &rules.made_from(&item.purpose),
             recipient: item.recipient.as_deref(),
             detail: item.detail,
             days: None,
@@ -734,7 +735,7 @@ fn hear_less(store: &mut Store, asked: &Asked, now: u64) -> Result<(), Refusal> 
 }
 
 /// What the yeses of this question take away of earlier ones.
-fn cuts(store: &Store, asked: &Asked, now: u64) -> Result<Vec<Act>, Refusal> {
+fn cuts(store: &Store, asked: &Asked, rules: &RulesFile, now: u64) -> Result<Vec<Act>, Refusal> {
     let Some(session) = asked.session.as_ref().map(|id| store.session(id)).transpose()? else {
         return Ok(Vec::new());
     };
@@ -747,6 +748,7 @@ fn cuts(store: &Store, asked: &Asked, now: u64) -> Result<Vec<Act>, Refusal> {
         let given = Given {
             about: &about,
             purpose: &item.purpose,
+            made: &rules.made_from(&item.purpose),
             recipient: item.recipient.as_deref(),
             detail: item.detail.unwrap_or(DetailWord::Full),
             until: store.act_time(now) + MAX_DAYS * DAY_MS,

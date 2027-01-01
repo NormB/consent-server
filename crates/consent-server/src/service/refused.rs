@@ -23,6 +23,8 @@ pub(super) struct RefusedYes<'a> {
     /// The code of this call, as a hearing has it.
     pub(super) code: &'a str,
     pub(super) purpose: &'a str,
+    /// What is made from that purpose.
+    pub(super) made: &'a [String],
     pub(super) recipient: Option<&'a str>,
     pub(super) detail: Option<DetailWord>,
     pub(super) days: Option<u64>,
@@ -62,9 +64,9 @@ impl RefusedYes<'_> {
         if !is_begun && self.is_overtaken(store)? {
             return nothing();
         }
-        let less = |about: About, since| Act::CutDown {
+        let less_of = |purpose: &str, about: About, since| Act::CutDown {
             about,
-            purpose: self.purpose.to_owned(),
+            purpose: purpose.to_owned(),
             recipient: self.recipient.map(ToOwned::to_owned),
             detail,
             until,
@@ -72,6 +74,7 @@ impl RefusedYes<'_> {
             why: LessWord::Refused,
             heard: Some(self.heard.clone()),
         };
+        let less = |about, since| less_of(self.purpose, about, since);
         let is_program = |line| -> Result<bool, Refusal> {
             let kind = party(self.session, line)?.kind;
             Ok(!matches!(kind, KindWord::Human | KindWord::Unknown))
@@ -82,7 +85,8 @@ impl RefusedYes<'_> {
         // A program can never agree again, so a no on its line stays. If nobody agreed to more, the report
         // can only mean somebody whose name is not known yet, or whose yes another copy has.
         if is_program(self.line)?
-            && !self.somebody_said_more(store, |about| less(about, self.session.began))?
+            && !self
+                .somebody_said_more(store, |one, about| less_of(one, about, self.session.began))?
         {
             let (mut acts, mut handles) = nothing()?;
             for (line, party) in self.session.parties.iter().enumerate() {
@@ -108,7 +112,10 @@ impl RefusedYes<'_> {
             let began = self.session.began;
             let mut is_needed = false;
             for about in of_person.iter().chain(&of_line) {
-                is_needed |= store.takes_away(&less(about.clone(), began))?;
+                // The no to this one is one to what is made from it.
+                for purpose in self.purposes() {
+                    is_needed |= store.takes_away(&less_of(purpose, about.clone(), began))?;
+                }
             }
             // One that was cut off after its first no goes on.
             if let Some(about) = &of_person {
@@ -133,15 +140,14 @@ impl RefusedYes<'_> {
                         acts.push(self.no(handle, about, filed));
                     }
                 } else if can_lack {
-                    acts.push(less(about, began));
+                    acts.extend(self.purposes().map(|one| less_of(one, about.clone(), began)));
                 }
             }
         }
         if let Some(person) = person.filter(|_| self.all) {
-            let act = less(About::Person { person: person.to_owned(), session: None }, filed);
-            if can_lack || store.takes_away(&act)? {
-                acts.push(act);
-            }
+            acts.extend(
+                self.for_all(store, person, can_lack, |one, about| less_of(one, about, filed))?,
+            );
         }
         // The no of this line says that all of it is filed.
         let (last, mut acts): (Vec<_>, Vec<_>) = acts
@@ -149,6 +155,30 @@ impl RefusedYes<'_> {
             .partition(|act| matches!(act, Act::No { handle, .. } if *handle == first));
         acts.extend(last);
         Ok((acts, handles))
+    }
+
+    /// The purpose, and each one that is made from it.
+    fn purposes(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.purpose).chain(self.made.iter().map(String::as_str))
+    }
+
+    /// What it ends for all calls of this person: each yes for more to this purpose, and to what is made
+    /// from it.
+    fn for_all(
+        &self,
+        store: &Store,
+        person: &str,
+        can_lack: bool,
+        less: impl Fn(&str, About) -> Act,
+    ) -> Result<Vec<Act>, Refusal> {
+        let mut acts = Vec::new();
+        for purpose in self.purposes() {
+            let act = less(purpose, About::Person { person: person.to_owned(), session: None });
+            if can_lack || store.takes_away(&act)? {
+                acts.push(act);
+            }
+        }
+        Ok(acts)
     }
 
     /// The same, said on another line of this call.
@@ -160,12 +190,16 @@ impl RefusedYes<'_> {
     fn somebody_said_more(
         &self,
         store: &Store,
-        less: impl Fn(About) -> Act,
+        less: impl Fn(&str, About) -> Act,
     ) -> Result<bool, Refusal> {
         for party in 0..self.session.parties.len() {
             let about = About::Participant { session: self.session.id.clone(), party };
-            if store.takes_away(&less(about))? && !self.on(party).is_overtaken(store)? {
-                return Ok(true);
+            for purpose in self.purposes() {
+                if store.takes_away(&less(purpose, about.clone()))?
+                    && !self.on(party).is_overtaken(store)?
+                {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)

@@ -41,6 +41,9 @@ where to read more.
   - Do: Ask again after each refused yes. After `late`, wait more than 10 seconds.
   - Limit: For all calls it reaches this one and later ones, and no older one.
   - Docs: [Which came first](crates/consent-server/README.md#which-came-first-a-yes-or-a-no)
+- **`consent-server`: a yes for less to a recording limits the transcript after a restore too.**
+  - Effect: It ends a yes for more to the transcript, and to each purpose with `from`. So does such a yes that is refused.
+  - Do: Ask for both again if you need more than a summary.
 - **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**
   - Effect: Also if somebody else has the number on file. It is done for each of them who is put on file again.
   - Docs: [Two stories](crates/consent-server/README.md#two-stories)
