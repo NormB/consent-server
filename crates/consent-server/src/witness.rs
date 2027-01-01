@@ -7532,6 +7532,28 @@ mod tests {
         }
     }
 
+    /// John says no in a new call, by a clock that puts it four seconds before that call, and says it
+    /// once more while the clock of the server is behind. It counts from the begin of the new call.
+    #[test]
+    fn a_no_that_is_said_again_by_a_clock_behind_counts_from_its_call() {
+        let (second, mut no) = says(296, "ses_d", "record", "rec_no", &json!({"scope": "all"}));
+        no["body"]["answers"]["record"] = false.into();
+        no["answer"]["reached"] = "person".into();
+        let mut again = takes_back(&json!({"done": true, "reached": "person"}));
+        again["body"]["session"] = "ses_b".into();
+        let mut steps = after_a_yes_for_all(Vec::new(), true);
+        steps.retain(|(after, _)| *after < 400);
+        steps.extend(his("ses_d", true).into_iter().map(|step| (second + 4, step)));
+        steps.extend([(second + 5, no), (30, again)]);
+        for (until, expected) in [(300, false), (310, true)] {
+            let one = json!({"from": after(100), "until": after(until)});
+            let answer = json!({"now": after(500), "intervals": [one]});
+            let body = json!({"purpose": "record"});
+            let question = asks("POST", "/v1/sessions/ses_b/agreed", &body, &answer);
+            assert_eq!(is_found("by-a-clock-behind", &steps, 500, question), expected, "{until}");
+        }
+    }
+
     /// The clock of the switchboard is nine seconds ahead. John says a summary, and a second later all
     /// of it. That one piece between them is let pass, and no other one.
     #[test]
