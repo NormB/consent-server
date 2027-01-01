@@ -509,14 +509,14 @@ impl Heard {
     /// Whether this no holds against each yes against which the other one does, whichever call that is
     /// said in. A no holds for a shorter time in its own call than in another one.
     pub(crate) fn holds_all_of(&self, other: &Self) -> bool {
-        let call = |heard: &'_ Self| heard.here.as_ref().map(|(_, call)| call.clone());
         // Their own calls, any other one, and a yes without a call.
-        let calls = [call(self), call(other), None, Some(String::new())];
+        let calls = [self.call(), other.call(), None, Some("")];
         (self.unsure || !other.unsure)
-            && calls
-                .iter()
-                .map(Option::as_deref)
-                .all(|call| self.holds_until(call) >= other.holds_until(call))
+            && calls.iter().all(|call| self.holds_until(*call) >= other.holds_until(*call))
+    }
+
+    fn call(&self) -> Option<&str> {
+        self.here.as_ref().map(|(_, call)| call.as_str())
     }
 
     /// The last time at which a yes of this call does not end it, if each time is sure. None is any call
@@ -940,6 +940,10 @@ pub(crate) enum Act {
         /// The person objected to that call data is kept.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         objects: bool,
+        /// An objection of theirs can be lost since a backup that was put back (SRV-418). An older copy
+        /// can have nothing else that says so.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unsure: bool,
     },
     ContactAdded {
         id: String,

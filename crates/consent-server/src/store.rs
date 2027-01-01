@@ -3447,20 +3447,26 @@ impl Change<'_> {
             }
             Act::Mark { person, mark } => self.mark(person, mark),
             Act::Aged { blanks } => self.blank_stops(blanks),
-            Act::Erase { person, keep, blanks, lines, noes, calls, objects } => {
+            Act::Erase { person, keep, blanks, lines, noes, calls, objects, unsure } => {
                 self.blank_stops(blanks)?;
                 self.forget_lines(person, None)?;
                 // If only an act that is blank now would have named the person here, the code can
                 // stand for the name as long as this takes.
                 let id = self.find_person(person)?;
+                let sql = "SELECT 1 FROM person WHERE id = ?1 AND unsure";
+                if *unsure || self.exists(sql, id.as_ref().unwrap_or(person))? {
+                    self.mark(person, &Mark::unsure())?;
+                }
                 if id.is_none() && lines.is_empty() && calls.is_empty() {
                     return Ok(());
                 }
                 let id = id.unwrap_or_else(|| person.clone());
-                if self.exists("SELECT 1 FROM person WHERE id = ?1 AND unsure", &id)? {
-                    self.mark(person, &Mark::unsure())?;
+                // A copy from before one of the lines got the name does here what was done there.
+                self.name_lines(&id, lines.iter().map(|(call, line)| (call.as_str(), *line)))?;
+                for TheirCall { session, lines, .. } in calls {
+                    self.name_lines(&id, lines.iter().map(|line| (session.as_str(), *line)))?;
                 }
-                self.keep_noes(&id, lines, noes, *objects)?;
+                self.keep_noes(&id, noes, *objects)?;
                 self.keep_unsure(&id, person)?;
                 self.erase(&id, *keep)?;
                 for (session, place) in lines {
@@ -4387,6 +4393,7 @@ mod tests {
             noes: Vec::new(),
             calls,
             objects: false,
+            unsure: false,
         };
         store.stop(1000, &[erase], |_| Ok(())).expect("erased");
         let (text, times, number) = kept(&store, "call").expect("its recorder has to hear of it");
@@ -4503,6 +4510,7 @@ mod tests {
             noes: Vec::new(),
             calls: Vec::new(),
             objects: false,
+            unsure: false,
         };
         let delete = Act::Delete {
             session: "call".to_owned(),

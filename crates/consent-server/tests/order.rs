@@ -3500,7 +3500,7 @@ fn without_a_good_stop_log_staff_say_which_database_it_is() {
 /// was in one with him, and the backup knew nothing of her.
 #[test]
 fn a_call_gets_no_basis_by_the_erasure_of_somebody_who_can_have_objected() {
-    for way in ["once", "named-again", "named-in-an-old-call"] {
+    for way in ["once", "named-again", "named-in-an-old-call", "named-after-a-copy"] {
         let mut server = Server::plain(&format!("unsure-erased-{way}"), &with_basis());
         let offers = |server: &Server, call: &str| {
             server.ask(call, "call-data")["other_basis"].to_string().contains("fraud")
@@ -3533,7 +3533,20 @@ fn a_call_gets_no_basis_by_the_erasure_of_somebody_who_can_have_objected() {
             server.send("customers", "DELETE", joan, &Value::Null).expect("erased");
             assert!(!offers(&server, &joans), "{way}");
         }
+        // A copy from before one of his lines got the name.
+        let nobodys = server.call(None, JANES_NUMBER);
+        let older = (way == "named-after-a-copy").then(|| copy(&mut server));
+        if older.is_some() {
+            assert!(offers(&server, &nobodys));
+            let line = format!("/v1/sessions/{nobodys}/parties/0");
+            server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        }
         erase_john(&server);
+        if let Some(older) = older {
+            assert!(!offers(&server, &nobodys));
+            server.restart(|files| files.restore(&older));
+            assert!(!offers(&server, &nobodys), "{way}: in the copy");
+        }
         assert!(!offers(&server, &his) && offers(&server, &hers), "{way}: after his erasure");
         if way == "named-again" {
             // He is somebody new, of whom only the code of the name says it.
@@ -3549,11 +3562,59 @@ fn a_call_gets_no_basis_by_the_erasure_of_somebody_who_can_have_objected() {
     }
 }
 
+/// A copy from before a line got the name does the erasure again. Then the line has no more in it than the
+/// one in use: not the number, and the objection of the person.
+#[test]
+fn an_erasure_in_a_copy_from_before_a_line_got_the_name_leaves_the_same_on_it() {
+    let mut server = Server::plain("erased-before-named", &with_basis());
+    server.john_is_known();
+    let body = json!({"call_ids": ["a@192.0.2.1"], "parties": [human(None)]});
+    let call = server.post("switchboard", "/v1/sessions", &body).expect("a session");
+    let call = call["session"].as_str().expect("a name").to_owned();
+    let hers = server.call(None, JANES_NUMBER);
+    // What staff wrote about the call is free text.
+    let hold = json!({"by": "Ann", "reason": "billing", "note": "asked about it".repeat(50)});
+    for what in ["hold", "hold/end"] {
+        server.post("staff", &format!("/v1/sessions/{call}/{what}"), &hold).expect("done");
+    }
+    let older = copy(&mut server);
+    for call in [&call, &hers] {
+        let line = format!("/v1/sessions/{call}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+    }
+    let objection = json!({"session": call, "party": 0});
+    server.john_confirms(&call, &json!({"party": 0, "link": true}));
+    server.post("website", "/v1/objections", &objection).expect("done");
+    erase_john(&server);
+    for stage in ["in use", "the copy"] {
+        if stage == "the copy" {
+            server.restart(|files| files.restore(&older));
+        }
+        let left = "SELECT count(*) FROM party WHERE number IS NOT NULL OR person IS NOT NULL";
+        assert_eq!(number(&server, left), 0, "{stage}");
+        let left = "SELECT count(*) FROM session WHERE calls IS NOT NULL AND NOT codes_only";
+        assert_eq!(number(&server, left), 0, "{stage}");
+        let texts = "SELECT count(*) FROM staff_act WHERE length(act) > 500";
+        assert_eq!(number(&server, texts), 0, "{stage}");
+        for call in [&call, &hers] {
+            let bases = server.ask(call, "call-data")["other_basis"].to_string();
+            assert!(!bases.contains("fraud"), "{stage}: {bases}");
+        }
+    }
+}
+
 /// An objection since the backup can be lost. John went off file at that release or a later
 /// one, staff erased him, or the backup had nothing of him but what the stop log said. So his file is a new one. Jane was not known then.
 #[test]
 fn a_new_file_of_somebody_whom_a_backup_knew_gets_no_basis_to_which_they_can_object() {
-    for way in ["off-file", "off-file-before", "off-file-and-erased", "erased", "without-a-file"] {
+    for way in [
+        "off-file",
+        "off-file-before",
+        "off-file-and-erased",
+        "erased",
+        "erased-in-a-copy",
+        "without-a-file",
+    ] {
         let mut server = Server::plain(&format!("unsure-again-{way}"), &with_basis());
         let known = json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]);
         let before = copy(&mut server);
@@ -3580,9 +3641,14 @@ fn a_new_file_of_somebody_whom_a_backup_knew_gets_no_basis_to_which_they_can_obj
             assert_eq!(answer, refused(404, "unknown-person"));
             let kept = server.ask(&call, "call-data")["other_basis"].to_string();
             assert!(!kept.contains("fraud"), "{kept}");
-        } else if way == "erased" {
+        } else if way.starts_with("erased") {
             damage(&mut server, None);
             erase_john(&server);
+            if way == "erased-in-a-copy" {
+                // It is from before he was first on file, and only the erasure says anything of him.
+                server.restart(|files| files.restore(&before));
+                assert!(is_ready(&server));
+            }
         } else {
             if way == "off-file-before" {
                 damage(&mut server, None);

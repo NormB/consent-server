@@ -68,11 +68,15 @@ fn judge<'a>(
     // A recording takes what comes. Every other use is one of what is there already.
     question.is_from_now_on = about.purpose == RECORD;
     question.old_until = session.old_until;
+    // In whole seconds a call that began just before the one of a yes for all calls would begin with it.
+    let since = |one: &Filed| {
+        one.since.map(|since| if since > session.began { since + 1000 } else { since })
+    };
     let records = records
         .map(|one| {
             let (body, number) = (&one.body, one.seq);
             let mut record =
-                body.record(number, &one.about, one.since, one.replaces, one.disputed, unit)?;
+                body.record(number, &one.about, since(one), one.replaces, one.disputed, unit)?;
             (record.line, record.only_limits) = (one.line, one.has_ended);
             record.limits_until = one.limits_until;
             Ok(record)

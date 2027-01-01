@@ -1085,6 +1085,13 @@ impl Told {
             let was_off = |id: &String| self.waits.contains_key(id) || self.back.contains_key(id);
             one.is_open && one.call.is_none() && id.is_some_and(was_off)
         });
+        // A NO to a question that is not in this list opens disputes, and nobody here can tell whose.
+        let has_nameless = has_nameless
+            || self.among.iter().any(|(number, ids)| {
+                let of_it = format!("#{number}-");
+                let is_known = |name: &String| ids.contains(name) || name.contains(&of_it);
+                !ids.is_empty() && !self.disputes.keys().any(is_known)
+            });
         let word = |call: &str| {
             let one = all.iter().find(|one| one["session"] == *call)?;
             one["state"].as_str()
@@ -1489,7 +1496,7 @@ impl Told {
         };
         if let Some(call) = asked {
             let is_unknown = answer.as_ref().is_err_and(|(_, code, ..)| code == "unknown-session");
-            // Of a call whose data has gone the recording alone can be on hold.
+            // Of a deleted call the recording alone can be on hold, and then its data may go.
             let is_held = good.is_some_and(|answer| {
                 answer["held"] == true && answer["state"].as_str() != Some("deleted")
             });
@@ -1518,8 +1525,15 @@ impl Told {
                 let contacts = body.all("contacts").flat_map(Tree::items);
                 let contacts = contacts.filter_map(|one| text(one, "value")).collect();
                 self.contacts.insert((*id).to_owned(), contacts);
-                let waits = self.waiting.iter().filter(|(_, name)| name == id);
-                for spot in waits.map(|(spot, _)| spot.clone()).collect::<Vec<_>>() {
+                // Once: staff can take it off later, and then it does not come back.
+                let mut given = Vec::new();
+                self.waiting.retain(|spot, name| {
+                    if name == id {
+                        given.push(spot.clone());
+                    }
+                    name != id
+                });
+                for spot in given {
                     self.gives_name(number, &spot, id);
                 }
             }
@@ -2617,7 +2631,7 @@ impl Told {
             self.deleted.insert(line.0.clone());
             if is_removed {
                 self.removed.entry(line.0.clone()).or_insert(number);
-            } else if said["own_data"]["state"] == "held" {
+            } else if matches!(said["own_data"]["state"].as_str(), Some("held" | "later")) {
                 self.swept.entry(line.0.clone()).or_insert(None);
             }
         }
@@ -2785,13 +2799,17 @@ impl Told {
                     && (!is_named || named.contains(&(call.clone(), place)))
             };
             for (place, line) in self.calls.get_mut(call).into_iter().flatten().enumerate() {
-                let name = line.names.last_mut().filter(|name| {
-                    name.end.is_none()
+                let theirs = line.names.iter_mut().filter(|name| {
+                    // One that waited has an end from the begin, and can be there more than once.
+                    matches!(name.end, None | Some((usize::MAX, End::NotStored)))
                         && is_meant(place)
                         && (!is_known || Some(&name.person) == whom.as_ref())
                 });
-                if let Some(name) = name {
-                    name.end = Some((number, End::Closed));
+                let mut is_taken = false;
+                for name in theirs {
+                    (name.end, is_taken) = (Some((number, End::Closed)), true);
+                }
+                if is_taken {
                     taken.push((call.clone(), place));
                 }
             }
@@ -3033,6 +3051,9 @@ impl Told {
                     self.doubt(call, why);
                 }
                 if said["ask_again"] == true {
+                    // It does not say whom it left out, so each of these lines can have its name.
+                    let unsure = names.iter().enumerate().filter(|(_, name)| name.is_some());
+                    self.files.vague.extend(unsure.map(|(place, _)| (call.to_owned(), place)));
                     names.fill(None);
                 }
                 self.files.lines.insert(call.to_owned(), names);
@@ -4381,7 +4402,9 @@ impl Told {
             let noes = self.noes.iter().filter(|no| {
                 (no.recipient.is_none() || recipient.is_none() || no.recipient == *recipient)
                     && no.purpose.as_ref().is_none_or(|one| purposes.contains(one))
-                    && (no.from.is_none() || needs_all)
+                    && (no.from.is_none()
+                        || needs_all
+                        || self.other_yeses(asked, lines, place).next().is_none())
                     && self.is_about_from(no, (call, place, line), None)
                     && !was_somebody_else(no)
             });
@@ -4650,19 +4673,30 @@ impl Told {
         None
     }
 
+    /// Each yes to this of another line, also one that is over.
+    fn other_yeses<'a>(
+        &'a self,
+        asked: &'a Question,
+        lines: &'a [Line],
+        place: usize,
+    ) -> impl Iterator<Item = (usize, &'a Line, &'a Yes)> {
+        let others = lines.iter().enumerate().filter(move |(other, _)| *other != place);
+        others.flat_map(move |(other, line)| {
+            let is_theirs = move |yes: &&Yes| {
+                yes.purpose == asked.purpose
+                    && yes.recipient == asked.recipient
+                    && self.counted(yes, &asked.call, other, line)
+            };
+            self.yeses.iter().filter(is_theirs).map(move |yes| (other, line, yes))
+        })
+    }
+
     /// Whether the yes of another line is enough for this.
     fn has_other_yes(&self, asked: &Question, lines: &[Line], place: usize) -> bool {
-        let Question { call, purpose, recipient, is_for_all_of_it } = asked;
-        lines.iter().enumerate().filter(|(other, _)| *other != place).any(|(other, line)| {
+        let Question { call, recipient, is_for_all_of_it: is_all, .. } = asked;
+        self.other_yeses(asked, lines, place).any(|(other, line, yes)| {
             let spot = (call.as_str(), other, line);
-            self.yeses.iter().any(|yes| {
-                yes.purpose == *purpose
-                    && yes.recipient == *recipient
-                    && self.counted(yes, call, other, line)
-                    && self
-                        .is_too_little(yes, spot, recipient.as_ref(), *is_for_all_of_it, self.now)
-                        .is_none()
-            })
+            self.is_too_little(yes, spot, recipient.as_ref(), *is_all, self.now).is_none()
         })
     }
 

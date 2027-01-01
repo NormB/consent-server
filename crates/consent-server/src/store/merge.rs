@@ -968,10 +968,11 @@ impl Store {
         let person = code.to_owned();
         let is_theirs = |id: &String| person_code(&self.keys, id) == code;
         let id = self.persons()?.into_iter().find(is_theirs);
+        let unsure = self.can_have_objected(id.as_deref().unwrap_or_default(), code)?;
         let mut calls = id.map_or_else(|| Ok(Vec::new()), |id| self.calls_of(&id))?;
         calls.extend(elsewhere);
         let noes = Vec::new();
-        Ok(Act::Erase { person, keep: true, blanks, lines, noes, calls, objects })
+        Ok(Act::Erase { person, keep: true, blanks, lines, noes, calls, objects, unsure })
     }
 
     /// Everybody whose id is anywhere in the database.

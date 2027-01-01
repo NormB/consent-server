@@ -377,6 +377,58 @@ fn a_refused_yes_for_less_to_a_source_reaches_another_copy() {
     assert!(!is_yes(&server, &call, "train", None, "full"));
 }
 
+/// Two calls of one person can begin in the same second. A yes for all calls is for its own and later ones.
+#[test]
+fn a_yes_for_all_calls_reaches_none_that_began_earlier_in_the_same_second() {
+    let mut server = start("same-second");
+    // The next call is not the first thing in this second, and not the last one.
+    let rest = 1000 - i64::try_from(server.now() % 1000).expect("less than a second");
+    server.advance(rest + 100);
+    let earlier = johns(&server);
+    server.advance(100);
+    let call = johns(&server);
+    server.advance(MINUTE);
+    say(&server, &call, "record", &json!({"scope": "all"}));
+    server.stop();
+    let copy = server.files.back_up();
+    server.restart(|_| ());
+    assert!(is_yes(&server, &call, "record", None, "full"));
+    assert!(!is_yes(&server, &earlier, "record", None, "full"));
+    server.advance(MINUTE);
+    say(&server, &call, "record", &json!({"scope": "all", "detail": "summary"}));
+    assert!(!is_yes(&server, &earlier, "record", None, "summary"));
+    server.restart(|files| files.restore(&copy));
+    for call in [&earlier, &call] {
+        assert!(!is_yes(&server, call, "record", None, "full"));
+    }
+}
+
+/// The call in between began before the one of the yes for less, and the yes for more was for it too.
+#[test]
+fn a_yes_for_less_to_all_calls_allows_no_more_in_an_earlier_one_after_a_restore() {
+    let mut server = start("between");
+    let first = johns(&server);
+    server.advance(MINUTE);
+    let between = johns(&server);
+    server.advance(MINUTE);
+    say(&server, &first, "record", &json!({"scope": "all"}));
+    assert!(is_yes(&server, &between, "record", None, "full"));
+    server.advance(MINUTE);
+    let last = johns(&server);
+    server.stop();
+    let copy = server.files.back_up();
+    server.restart(|_| ());
+    server.advance(MINUTE);
+    say(&server, &last, "record", &json!({"scope": "all", "detail": "summary"}));
+    let whole = |server: &Server| {
+        [&first, &between, &last].map(|call| is_yes(server, call, "record", None, "full"))
+    };
+    let before = whole(&server);
+    assert!(!before[2]);
+    server.restart(|files| files.restore(&copy));
+    assert_eq!(whole(&server), before);
+}
+
 /// The report names the line of a program, and can only mean the one who agreed to the training.
 #[test]
 fn a_refused_yes_for_less_of_a_program_reaches_what_is_made_from_its_purpose() {

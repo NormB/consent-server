@@ -47,6 +47,10 @@ where to read more.
   - Limit: When staff confirm the clock, such a yes for more can end for all calls. Then ask again.
 - **`consent-server`: each NO from another call holds as long after an erasure as before.**
   - Effect: A yes on a line without a name has to be later than each of them. Else the answer is 409 `said-before`.
+- **`consent-server`: an erasure leaves the same in an older copy as in the live one.**
+  - Effect: Also on a line that had no name when the copy was made: no number, no Call-ID, and each objection stays.
+- **`consent-server`: a yes for all calls counts for its own call and later ones only.**
+  - Effect: Also if an earlier call began in the same second.
 - **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**
   - Effect: Also if somebody else has the number on file. It is done for each of them who is put on file again.
   - Docs: [Two stories](crates/consent-server/README.md#two-stories)

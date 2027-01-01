@@ -420,7 +420,15 @@ impl Store {
         let sql = "SELECT EXISTS (SELECT 1 FROM objection WHERE person = ?1 AND overruled IS NULL)";
         let objects = self.db.query_row(sql, [person], |row| row.get(0))?;
         let calls = self.calls_of(person)?;
-        Ok(Act::Erase { person: code, keep, blanks, lines, noes, calls, objects })
+        let unsure = self.can_have_objected(person, &code)?;
+        Ok(Act::Erase { person: code, keep, blanks, lines, noes, calls, objects, unsure })
+    }
+
+    /// Whether the file of this person or the code of the name says that an objection can be lost.
+    pub(crate) fn can_have_objected(&self, person: &str, code: &str) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1 AND unsure)
+            OR EXISTS (SELECT 1 FROM mark WHERE person = ?2 AND words ->> '$.unsure')";
+        Ok(self.db.query_row(sql, [person, code], |row| row.get(0))?)
     }
 
     /// The lines of a person in each call that is here, and who recorded it.
@@ -445,20 +453,29 @@ impl Change<'_> {
         View { db: &self.db, key: self.signer, is_test: self.is_test }
     }
 
-    /// Before a person is erased, each line with their name gets the noes that reach it through
-    /// that. The lines that were here when it was done first have them already.
-    pub(super) fn keep_noes(
-        &mut self,
+    /// These lines had the name of the person when they were erased. One that has another name by now
+    /// keeps it.
+    pub(super) fn name_lines<'a>(
+        &self,
         person: &str,
-        lines: &[(String, usize)],
-        noes: &[TheirNo],
-        objects: bool,
+        lines: impl Iterator<Item = (&'a str, usize)>,
     ) -> Result<(), Refusal> {
         for (session, place) in lines {
             let sql = "UPDATE party SET person = ?3 WHERE session = ?1 AND place = ?2
                 AND person IS NULL";
             self.db.execute(sql, params![session, place, person])?;
         }
+        Ok(())
+    }
+
+    /// Before a person is erased, each line with their name gets the noes that reach it through
+    /// that. The lines that were here when it was done first have them already.
+    pub(super) fn keep_noes(
+        &mut self,
+        person: &str,
+        noes: &[TheirNo],
+        objects: bool,
+    ) -> Result<(), Refusal> {
         for TheirNo { session, what, time, heard, said } in noes {
             if self.exists("SELECT 1 FROM record WHERE handle = ?1", &what.handle)? {
                 let heard = heard.clone().unwrap_or_default();
