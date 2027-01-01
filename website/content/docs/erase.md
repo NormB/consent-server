@@ -152,6 +152,11 @@ erasure has the sessions, and your own system can keep them beside the recording
   the line has a no from that later time on.
 - **Who of your staff did what,** as when they closed a [dispute](@/docs/disputes.md): `by` and the outcome. The free text, `reason` and `note`, goes with the
   person, also that about a call with somebody else in it. In the `reason` of a release or of a deletion it stays, so name nobody there.
+- **If a release took the person off file** because of [two stories](@/docs/two-stories.md): a code of the name, made with a secret key, what they
+  refused and when, and whether they objected, had an open dispute or wanted no more messages. It stays as long as the database, so
+  that none of it is lost if the same name comes again.
+- **After a release with `restored`:** the same code for each erased person whom the backup knew, and only that their file was
+  unsure. It stays as long too.
 - **The entries of the [journal](@/docs/glossary.md#journal).** They name nobody.
 - **Codes for the calls,** made with a secret key, for one day after each call ends.
 - **Copies that you made.** An old backup, or an old copy of the stop log, still has the person. Delete those when you
@@ -163,6 +168,8 @@ erasure has the sessions, and your own system can keep them beside the recording
 - `404 unknown-person`: this name is not on file. Perhaps the person was erased already. After a restore it does not say
   that nothing is held about them: [do this first](@/docs/restore.md#both-lost).
 - [`503 not-ready`](@/docs/errors.md#not-ready): the server is closed. Send the erasure again after the release.
+- No answer in time: with thousands of noes of one person in one call, an erasure or a release takes some seconds or longer. The
+  server goes on with it. Send the same request again later.
 
 ## Next
 

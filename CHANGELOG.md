@@ -59,6 +59,7 @@ where to read more.
   - Effect: No interval begins with that yes after an erasure or the close of a dispute.
 - **`consent-server`: a release is quick also if somebody said no very often before it.**
   - Effect: Each other line of that person gets the first and the last of these noes, and not all of them.
+  - Limit: With 20 calls and 2,000 noes of one person an erasure can take longer than a client waits. Ask again then.
 - **`consent-server`: a request sent again after a power cut does all of it.**
   - Effect: This holds for a file of a person, the close of a dispute, and a yes for less.
   - Do: If a request got no answer, send the same one again.

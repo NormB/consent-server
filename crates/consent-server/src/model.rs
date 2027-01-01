@@ -1250,6 +1250,17 @@ mod tests {
         }
     }
 
+    /// A no that a sure clock heard too, or a second one, does not get its time with the others.
+    #[test]
+    fn only_a_no_of_one_unsure_clock_has_such_a_clock() {
+        let unsure = Hearings::one("a", Heard { unsure: true, ..Heard::at(1) });
+        assert_eq!(unsure.unsure_clock(), Some("a"));
+        assert_eq!(Hearings::one("a", Heard::at(1)).unsure_clock(), None);
+        let mut both = unsure.clone();
+        both.add(&Hearings::one("b", Heard { unsure: true, ..Heard::at(2) }));
+        assert_eq!(both.unsure_clock(), None);
+    }
+
     /// Somebody says a no again and again, by clocks of which some are ahead or say nothing, and each
     /// of those is confirmed later. Copies are made in between, of which some have the form of the
     /// stop log. In whatever order they are put together, that comes to the times that the server
