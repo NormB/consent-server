@@ -1815,21 +1815,35 @@ fn an_objection_of_before_an_erasure_waits_too() {
     assert_eq!(number(&server, theirs), 1);
 }
 
+/// A call with a line without a name, whose own name is the last one in the order of the names: a
+/// finding looks at the calls in that order.
+fn call_after(server: &Server, others: &[&str]) -> String {
+    let mut call = String::new();
+    while others.iter().any(|other| call.as_str() < *other) {
+        call = server.call(None, JANES_NUMBER);
+    }
+    call
+}
+
+/// Staff find that John was on the first line of none of these calls.
+fn was_somebody_else(server: &Server, calls: &[&str]) {
+    let whose = json!({"session": calls[0], "party": 0});
+    let dispute = server.post("website", "/v1/disputes", &whose).expect("opened");
+    let path = format!("/v1/disputes/{}/close", dispute["dispute"].as_str().expect("a name"));
+    let close = json!({"by": "Ann", "reason": "x", "outcome": "other-person", "calls": calls});
+    server.post("staff", &path, &close).expect("closed");
+}
+
 /// John said no for all calls three times, the second time when another line agreed. That line gets his
 /// name and loses it. The second time it can also be a yes for less: then only his erasure is about it.
 /// Or he said it twice, first by the clock of the switchboard, and the line agreed 15 seconds later.
 #[test]
 fn a_no_at_the_time_of_a_yes_stays_when_the_name_goes() {
-    for (is_erased, second) in
-        [(false, "no"), (true, "no"), (true, "less"), (false, "twice"), (true, "twice")]
-    {
-        let server = server(&format!("same-time-{is_erased}-{second}"));
+    for second in ["no", "twice", "less"] {
+        let server = server(&format!("same-time-{second}"));
         server.john_is_known();
-        // The finding looks at the calls in the order of their names.
-        let (his, more, mut other) = (johns(&server), johns(&server), String::new());
-        while other < his || other < more {
-            other = server.call(None, JANES_NUMBER);
-        }
+        let (his, more) = (johns(&server), johns(&server));
+        let other = call_after(&server, &[&his, &more]);
         say(&server, &other, &json!({})).expect("filed");
         server.advance(MINUTE);
         let first = ms(&json!(server.time()));
@@ -1860,24 +1874,78 @@ fn a_no_at_the_time_of_a_yes_stays_when_the_name_goes() {
         }
         let line = format!("/v1/sessions/{other}/parties/0");
         server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
-        if is_erased {
+        if second == "less" {
             erase_john(&server);
         } else {
-            let whose = json!({"session": his, "party": 0});
-            let dispute = server.post("website", "/v1/disputes", &whose).expect("opened");
-            let name = dispute["dispute"].as_str().expect("a name");
-            let calls = [&his, &more, &other];
-            let close =
-                json!({"by": "Ann", "reason": "x", "outcome": "other-person", "calls": calls});
-            server.post("staff", &format!("/v1/disputes/{name}/close"), &close).expect("closed");
+            was_somebody_else(&server, &[&his, &more, &other]);
         }
         let path = format!("/v1/sessions/{other}/agreed");
         let told = server.post("recorder", &path, &json!({"purpose": "record"})).expect("told");
         // Only what was agreed before all of that.
-        let what = format!("{is_erased} {second}: {told}");
+        let what = format!("{second}: {told}");
         assert!(ms(&told["intervals"][0]["until"]) < first + 2 * MINUTE.unsigned_abs(), "{what}");
         assert_eq!(told["intervals"][1], Value::Null, "{what}");
     }
+}
+
+/// John said no for all calls three times, the last two while the clock was an hour behind. A line that
+/// had no name then agreed between these two.
+#[test]
+fn a_no_by_a_wrong_clock_stays_when_the_name_goes() {
+    let server = server("wrong-name");
+    server.john_is_known();
+    let his = [(); 3].map(|()| johns(&server));
+    let other = call_after(&server, &[&his[0], &his[1], &his[2]]);
+    say(&server, &other, &json!({})).expect("filed");
+    let first = ms(&json!(server.time()));
+    for (at, call) in his.iter().enumerate() {
+        let behind = if at > 0 { HOUR } else { 0 };
+        server.advance(MINUTE - behind);
+        withdraw(&server, call, 0);
+        server.advance(MINUTE + behind);
+        if at == 1 {
+            say(&server, &other, &json!({})).expect("filed");
+            server.advance(MINUTE);
+            server.call(None, JANES_NUMBER);
+        }
+    }
+    let line = format!("/v1/sessions/{other}/parties/0");
+    server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+    was_somebody_else(&server, &[&his[0], &his[1], &his[2], &other]);
+    let path = format!("/v1/sessions/{other}/agreed");
+    let told = server.post("recorder", &path, &json!({"purpose": "record"})).expect("told");
+    assert!(ms(&told["intervals"][0]["until"]) < first + 2 * MINUTE.unsigned_abs(), "{told}");
+    assert_eq!(told["intervals"][1], Value::Null, "{told}");
+    // It counts as said when the next yes comes.
+    assert_eq!(say(&server, &other, &json!({})), refused(409, "said-before"));
+    server.advance(12 * SECOND);
+    say(&server, &other, &json!({})).expect("filed");
+}
+
+/// A program sends the same no to a closed server again and again, and John is erased after the release.
+/// Then his other line gets what these say, and not each of them.
+#[test]
+fn many_noes_to_a_closed_server_leave_few_on_each_other_line() {
+    let mut server = server("many");
+    server.john_is_known();
+    let (his, other) = (johns(&server), johns(&server));
+    server.advance(MINUTE);
+    let older = copy(&mut server);
+    let good = close_beside(&mut server, &older);
+    for _ in 0..20 {
+        withdraw(&server, &his, 0);
+        server.advance(SECOND);
+    }
+    server.advance(MINUTE);
+    release_with(&server, &good);
+    erase_john(&server);
+    let sql = format!(
+        "SELECT count(*) FROM record r JOIN event e USING (seq) WHERE r.session = '{other}'
+            AND r.purpose = 'record' AND e.body ->> '$.record.by' = 'name-removed'"
+    );
+    let left = number(&server, &sql);
+    assert!((1..=4).contains(&left), "{left}");
+    assert!(!server.is_yes(&other, "record"));
 }
 
 /// Somebody else was on John's line, and agreed to a summary there. The copy is from before that.

@@ -506,6 +506,13 @@ impl Heard {
         self.first = first.filter(|first| self.unsure || self.apart > Some(*first));
     }
 
+    /// Whether this no holds against each yes against which the other one does.
+    pub(crate) fn holds_all_of(&self, other: &Self) -> bool {
+        let mut all = self.clone();
+        all.add(other);
+        (all.here == self.here) && (all.apart == self.apart) && (all.unsure == self.unsure)
+    }
+
     /// The same, if all of it was said before this time of a clock that was right then.
     fn before(&self, right: u64) -> Self {
         let is_right = |at: u64| !self.unsure && at <= right;
@@ -635,6 +642,13 @@ impl Hearings {
 
     pub(crate) fn clocks(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
+    }
+
+    /// The one clock by which it was said, if the time of that said nothing then. All such noes of one
+    /// clock hold against the same yeses: first against each, and then they get the same time together.
+    pub(crate) fn unsure_clock(&self) -> Option<&str> {
+        let (clock, one) = self.0.first_key_value()?;
+        (self.0.len() == 1 && one.heard.unsure).then_some(clock)
     }
 
     /// The clocks by which it was said later than `now`, or at a time that says nothing.

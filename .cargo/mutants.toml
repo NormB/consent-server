@@ -24,7 +24,7 @@ exclude_re = [
     # Only for two yeses of one line that end in the same millisecond. It is a no too many then.
     'names\.rs:130:.*replace < with <= in is_less$',
     # A no in the entry after the last one that was done again is kept too. It is a no too many then.
-    'names\.rs:239:.*replace < with <= in noes_of_line$',
+    'names\.rs:280:.*replace < with <= in noes_of_line$',
     # A no and a yes have no number in common, and one in a gap is asked for by the gap itself.
-    'names\.rs:245:.*replace > with >= in noes_of_line$',
+    'names\.rs:309:.*replace > with >= in noes_of_line$',
 ]

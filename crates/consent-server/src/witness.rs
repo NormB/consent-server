@@ -772,12 +772,16 @@ struct Told {
     /// The calls and the people that a backup knew when staff released it as one. An objection of
     /// theirs can be lost, so no basis to which somebody can object counts for them.
     unsure: BTreeSet<String>,
+    /// Those of them that the copy in use had as such.
+    unsure_then: BTreeSet<String>,
     /// Everybody who was erased since the database in use had their file, so the stop log says it.
     erased: BTreeSet<String>,
     /// The calls whose data was to go later, and the first start or release since.
     swept: BTreeMap<String, Option<usize>>,
-    /// The last erasure of each person.
-    erasures: BTreeMap<String, usize>,
+    /// Each erasure of somebody, and who it was.
+    erasures: Vec<(usize, String)>,
+    /// The last release that took the database for a backup.
+    backed_up: usize,
     /// The database in use came from a copy since the last release that took it for a backup.
     is_from_copy: bool,
     /// The requests that gave a line a name which it can have had already. Then the stop log does not
@@ -897,9 +901,11 @@ impl Told {
             files: Files::default(),
             files_of: BTreeMap::new(),
             unsure: BTreeSet::new(),
+            unsure_then: BTreeSet::new(),
             erased: BTreeSet::new(),
             swept: BTreeMap::new(),
-            erasures: BTreeMap::new(),
+            erasures: Vec::new(),
+            backed_up: 0,
             is_from_copy: false,
             perhaps_again: BTreeSet::new(),
             mixed: BTreeSet::new(),
@@ -1419,14 +1425,14 @@ impl Told {
             self.yeses.iter_mut().for_each(|yes| yes.is_off |= !yes.is_there);
             // What a stop log had that is lost marks nobody any more, if the database is another one.
             if self.is_from_copy {
-                self.unsure.clear();
+                self.unsure.clone_from(&self.unsure_then);
             }
         }
         if is_release && answer.as_ref().is_ok_and(|answer| answer["database"] == "restored") {
             self.end_all();
             // The stop log can have had an erasure, so whoever was erased before can be sure.
             self.unsure.extend(self.files.known().filter(|one| !self.erased.contains(one)));
-            self.is_from_copy = false;
+            (self.is_from_copy, self.backed_up) = (false, number);
         }
         self.raw = entry.now;
         if is_release && entry.now < self.now {
@@ -1499,7 +1505,7 @@ impl Told {
             ("DELETE", ["v1", "people", id]) if good.is_some() => {
                 self.waiting.retain(|_, name| name != id);
                 self.erased.insert((*id).to_owned());
-                self.erasures.insert((*id).to_owned(), number);
+                self.erasures.push((number, (*id).to_owned()));
                 self.erase(number, id);
             }
             ("POST", ["v1", "sessions", call, "hold"]) if good.is_some() => {
@@ -1760,7 +1766,7 @@ impl Told {
         }
         self.back.entry(person.0.clone()).or_default().push(number);
         let (has_dispute, objects) = known.unwrap_or_default();
-        self.says_no_to_all(number, person);
+        self.says_no_as_before(number, person);
         let line = (String::new(), 0);
         if objects {
             let (line, person) = (line.clone(), Some(person.clone()));
@@ -1771,6 +1777,21 @@ impl Told {
             let (person, opened) = (Some(person.clone()), self.now);
             let dispute = Dispute { number, line, person, call: None, opened, is_open: true };
             self.disputes.insert(name, dispute);
+        }
+    }
+
+    /// Somebody is on file again after a release. Each of their noes counts from when they said it last,
+    /// and only where they said none it counts from now. Which ones those are is not seen here, so it
+    /// is the last no to anything. A yes from before this request ends none of them in any case.
+    fn says_no_as_before(&mut self, number: usize, person: &Person) {
+        let before = self
+            .noes
+            .iter()
+            .filter(|no| matches!(no.reach, Reach::All(_)) && no.reach.person() == Some(person));
+        let last = before.map(|no| no.settled.map_or(no.time, |(_, time)| time)).max();
+        self.says_no_to_all(number, person);
+        if let (Some(last), Some(no)) = (last, self.noes.last_mut()) {
+            no.time = no.time.min(last);
         }
     }
 
@@ -1904,13 +1925,17 @@ impl Told {
             self.files = files.clone();
             // The stop log has that release, and it is done again with whom this copy knows.
             let known: BTreeSet<String> = self.files.known().collect();
-            self.unsure.retain(|one| known.contains(one));
+            // And the stop log says which of them was erased before it.
+            let count = self.then.get(name).map_or(0, |then| then.erasures.len());
+            let since = self.erasures.iter().skip(count).filter(|(at, _)| *at < self.backed_up);
+            let sure: BTreeSet<&String> = since.map(|(_, id)| id).collect();
+            self.unsure.retain(|one| known.contains(one) && !sure.contains(one));
         }
         // It can have calls that began after the copy with which a new stop log began.
         if let Some(then) = self.then.get(name) {
             self.unsure.extend(then.unsure.iter().cloned());
-            let is_since = |(id, at): &(&String, &usize)| then.erasures.get(*id) != Some(*at);
-            let since = self.erasures.iter().filter(is_since).map(|(id, _)| id.clone());
+            self.unsure_then.clone_from(&then.unsure);
+            let since = self.erasures.iter().skip(then.erasures.len()).map(|(_, id)| id.clone());
             self.erased = then.erased.iter().cloned().chain(since).collect();
             for (call, lines) in &then.calls {
                 self.calls.entry(call.clone()).or_insert_with(|| lines.clone());
@@ -2553,7 +2578,10 @@ impl Told {
             return;
         }
         let dispute = Dispute { number, line, person, call, opened: self.now, is_open: true };
-        self.disputes.entry(id).or_insert(dispute);
+        let person = dispute.person.clone();
+        let known = self.disputes.entry(id).or_insert(dispute);
+        // One that is open already says with this line whom it is about.
+        known.person = known.person.take().or(person);
     }
 
     fn object(&mut self, number: usize, body: &Tree, answer: &Said) {
@@ -5698,6 +5726,19 @@ mod tests {
                 "in-use-after-all",
                 vec![releases("restored"), releases("current"), first("ses_b"), of_basis("ses_b")],
                 lost,
+            ),
+            (
+                "erased-between",
+                vec![
+                    erased(),
+                    has(),
+                    releases("restored"),
+                    again(),
+                    release(0),
+                    first("ses_b"),
+                    of_basis("ses_b"),
+                ],
+                None,
             ),
             (
                 "the-copy-again",

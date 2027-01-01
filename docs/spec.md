@@ -421,6 +421,8 @@ decision that got a no before.
 | SRV-421 | If the power goes while a refused yes for less is written, the same report again MUST end all that the first one would have ended. | `a_refused_yes_for_less_that_comes_twice_ends_all_of_the_one_for_more` |
 | SRV-422 | The deletion of a call MUST also remove its closed disputes from a restored copy that lacks the call. One that is open stays. | `a_deleted_call_leaves_no_closed_dispute_in_a_copy_that_lacks_it` |
 | SRV-423 | When a name goes, each no that holds against a later filed yes of the line, because that was not surely said later, MUST stay with the line. If a restore can have lost such a yes, each no before it stays. | `a_no_at_the_time_of_a_yes_stays_when_the_name_goes` |
+| SRV-424 | If a yes of the line lies between two noes whose time says nothing, both MUST stay with the line when the name goes, whatever other noes stay. | `a_no_by_a_wrong_clock_stays_when_the_name_goes` |
+| SRV-425 | Of the noes that were said with no yes between, or all by one clock whose time said nothing, a line MUST get at least the one that counts first and the one that holds longest. Those between SHOULD NOT be filed again. | `many_noes_to_a_closed_server_leave_few_on_each_other_line` |
 | SRV-371 | A closed server MUST take it too, for the time after the release and for each other copy. | `a_closed_server_hears_a_yes_for_less_too` |
 | SRV-338 | A call whose data was removed MUST get nobody and no answer by a release. | `nobody_joins_a_call_that_was_removed` |
 | SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |

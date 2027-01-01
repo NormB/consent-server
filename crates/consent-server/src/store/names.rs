@@ -158,12 +158,40 @@ fn times_of(no: &Filed) -> Hearings {
 
 /// Whether this no can hold against a yes that was filed after it, because that was not surely said
 /// later. How sure that is depends on whose clock heard each no, so another one need not hold against it.
-/// A yes that was lost in one of the `gaps` cannot be asked.
-fn can_hold_on(no: &Filed, records: &[Filed], gaps: &[(u64, u64)]) -> bool {
+/// A yes that was lost in one of the `gaps` cannot be asked, and one whose time says nothing holds
+/// against the next yes that comes.
+fn can_hold_on(no: &Filed, records: &[Filed], gaps: &[(u64, u64)], now: u64) -> bool {
     let is_about = |yes: &&Filed| is_yes(yes.body.answer) && meets(&no.body, &yes.body);
     let later = || records.iter().filter(is_about).filter(|yes| yes.seq >= no.seq);
-    later().any(|yes| yes.body.handle != no.body.handle && !yes.is_said_after(no))
+    no.heard.is_wrong(now)
+        || later().any(|yes| yes.body.handle != no.body.handle && !yes.is_said_after(no))
         || gaps.iter().any(|(from, _)| *from > no.seq && later().all(|yes| yes.seq >= *from))
+}
+
+/// This no as an act that makes it one of this line, without a name.
+fn no_of_line(
+    db: &Connection,
+    no: &Filed,
+    line: &About,
+    heard: Hearings,
+    is_of_others: bool,
+) -> Result<Act, Error> {
+    let is_no = !is_yes(no.body.answer);
+    Ok(Act::No {
+        handle: random_name("rec_")?,
+        time: if is_no { no.body.time } else { no.takes_from() },
+        about: line.clone(),
+        purpose: no.body.purpose.clone(),
+        recipient: no.body.recipient.clone(),
+        answer: if is_no { no.body.answer } else { AnswerWord::Withdrawn },
+        prompt: None,
+        by: NAME_REMOVED.to_owned(),
+        answer_id: no.body.answer().filter(|_| is_no).map(ToOwned::to_owned),
+        place: Some(Place::of(db, no.seq)?),
+        all: Some(is_of_others),
+        heard: Some(heard),
+        said: None,
+    })
 }
 
 /// The noes that reach a line only through the name on it, as acts that make them noes of this
@@ -173,7 +201,8 @@ fn can_hold_on(no: &Filed, records: &[Filed], gaps: &[(u64, u64)]) -> bool {
 /// Of those to the same purpose the last one is needed, each one that can hold against a yes that was
 /// filed later, and after each yes the first one: it says until when that was agreed. A yes can be
 /// lost with a restore and come back with another copy, so each no that was filed again then is needed
-/// too, and the first one after them. Each has its time, and its place before what was agreed to
+/// too, and the first one after them. Of many with no yes between, as
+/// of somebody who sends one to a closed server again and again, the first and the last are enough. Each has its time, and its place before what was agreed to
 /// later. One that cannot be read is a no, to all recipients.
 pub(crate) fn noes_of_line(
     view: &View<'_>,
@@ -181,6 +210,7 @@ pub(crate) fn noes_of_line(
     place: usize,
     person: &str,
     taken: Option<&Taken>,
+    now: u64,
 ) -> Result<Vec<Act>, Error> {
     let records = view.records(session)?;
     let line = About::Participant { session: session.id.clone(), party: place };
@@ -249,6 +279,29 @@ pub(crate) fn noes_of_line(
             !yeses.iter().any(|yes| (first..=last).contains(yes))
                 && (!gaps.iter().any(|(from, to)| first < *to && last >= *from) || is_copy(one))
         };
+        let is_from_then = |one: &Filed| one.counts_from() <= no.counts_from();
+        // An erasure that is done again gives a no the last place without its being said again. Then
+        // the one that the line has is enough: a no that is really said again has other times.
+        let is_there =
+            own.iter().copied().filter(is_same).any(|one| is_copy(one) && is_after_same_yes(one));
+        // Between one that counts as early and one that holds as long, nothing is missing without it: a
+        // yes that comes later counts from then at the earliest. If a yes can be between the two, the
+        // first one has to hold against it too, as those of one unsure clock do. The last one can
+        // have a time that is still to come, of a clock that was ahead.
+        let clock = no.hearings.unsure_clock();
+        let is_by_clock = |one: &Filed| clock.is_some() && one.hearings.unsure_clock() == clock;
+        let mut early = own.iter().copied().filter(is_same).filter(|one| is_from_then(one));
+        let mut long = theirs
+            .iter()
+            .copied()
+            .filter(|one| one.seq > no.seq && one.counts_from() <= now)
+            .filter(|one| one.heard.holds_all_of(&no.heard))
+            .filter(is_same);
+        let is_between = early.clone().any(is_by_clock) && long.clone().any(is_by_clock)
+            || early.any(is_after_same_yes) && long.any(is_after_same_yes);
+        if is_there || is_between {
+            continue;
+        }
         let has_later = own.iter().copied().filter(is_same).any(|one| one.seq >= no.seq)
             || theirs.iter().copied().filter(is_same).any(|one| one.seq > no.seq);
         // Before the first yes nothing was agreed that it could end, so there a later one is enough.
@@ -258,37 +311,19 @@ pub(crate) fn noes_of_line(
             .iter()
             .copied()
             .filter(is_same)
-            .any(|one| is_after_same_yes(one) && one.counts_from() <= no.counts_from())
+            .any(|one| is_after_same_yes(one) && is_from_then(one))
             || is_first
                 && theirs
                     .iter()
                     .copied()
                     .filter(is_same)
                     .any(|one| one.seq > no.seq && is_after_same_yes(one));
-        // An erasure that is done again gives a no the last place without its being said again. Then
-        // the one that the line has is enough: a no that is really said again has other times.
-        let is_there =
-            own.iter().copied().filter(is_same).any(|one| is_copy(one) && is_after_same_yes(one));
-        if is_there || (has_later && has_time && !can_hold_on(no, &records, &gaps)) {
+        if has_later && has_time && !can_hold_on(no, &records, &gaps, now) {
             continue;
         }
         own.push(*no);
-        let is_no = !is_yes(no.body.answer);
-        acts.push(Act::No {
-            handle: random_name("rec_")?,
-            time: if is_no { no.body.time } else { no.takes_from() },
-            about: line.clone(),
-            purpose: no.body.purpose.clone(),
-            recipient: no.body.recipient.clone(),
-            answer: if is_no { no.body.answer } else { AnswerWord::Withdrawn },
-            prompt: None,
-            by: NAME_REMOVED.to_owned(),
-            answer_id: no.body.answer().filter(|_| is_no).map(ToOwned::to_owned),
-            place: Some(Place::of(view.db, no.seq)?),
-            all: Some(taken.is_some() && no.about.session() != Some(&session.id)),
-            heard: Some(heard),
-            said: None,
-        });
+        let is_of_others = taken.is_some() && no.about.session() != Some(&session.id);
+        acts.push(no_of_line(view.db, no, &line, heard, is_of_others)?);
     }
     Ok(acts)
 }
@@ -440,7 +475,7 @@ impl Change<'_> {
         let theirs = lines_of(&self.db, person)?;
         for (session, party) in lines_to_keep(&self.db, person)? {
             let call = self.session(&session)?;
-            for act in noes_of_line(&self.view(), &call, party, person, None)? {
+            for act in noes_of_line(&self.view(), &call, party, person, None, self.now)? {
                 self.apply(&act)?;
             }
             let sql = "SELECT EXISTS (SELECT 1 FROM objection WHERE session = ?1 AND party = ?2)";

@@ -686,13 +686,13 @@ impl World {
         Ok(Value::Null)
     }
 
-    /// John says no for all calls. Later he says it again in one call, and a line without a name agrees
-    /// within seconds of that. He says it once more, and only then that line gets his name. When the
+    /// John says no for all calls. Later he says it in another call, and a line without a name agrees
+    /// within seconds of that. He says it in a third one, and only then that line gets his name. When the
     /// name goes, the no from beside the yes has to stay with the line: no time was agreed to.
     fn beside_a_no(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
         (self.is_hasty, self.days) = (false, 60);
         self.file_as(server, JOHN, JOHNS_NUMBER);
-        let one = self.call_of(server, random, Some(JOHN))?;
+        let before = self.call_of(server, random, Some(JOHN))?;
         let other = self.call_of(server, random, None)?;
         self.others_agree(server, &other, None);
         if random.below(4) > 0 {
@@ -701,8 +701,18 @@ impl World {
             self.say(server, &other, 0, &yes, "key-press", false);
         }
         server.advance(MINUTE);
-        withdraw(server, &one, 0, None)?;
+        withdraw(server, &before, 0, None)?;
         server.advance(MINUTE * i64::try_from(1 + random.below(60)).expect("a number"));
+        // The same no in the same call is one no with two times. The finding takes the calls in the
+        // order of their names, and his own one has to be before the other.
+        let mut one = self.call_of(server, random, Some(JOHN))?;
+        for _ in 0..6 {
+            if one < other {
+                break;
+            }
+            one = self.call_of(server, random, Some(JOHN))?;
+        }
+        let last = self.call_of(server, random, Some(JOHN))?;
         withdraw(server, &one, 0, None)?;
         server.advance(SECOND * i64::try_from(random.below(9)).expect("a number"));
         let body = json!({
@@ -714,7 +724,7 @@ impl World {
         server.post("switchboard", &path, &body)?;
         ask_agreed(server, &other);
         server.advance(MINUTE * i64::try_from(1 + random.below(60)).expect("a number"));
-        withdraw(server, &one, 0, None)?;
+        withdraw(server, &last, 0, None)?;
         let path = format!("/v1/sessions/{other}/parties/0");
         server.post("switchboard", &path, &json!({"taken_for": JOHN}))?;
         if let Some(line) = self.line(&other, 0) {
@@ -725,12 +735,14 @@ impl World {
             let about = json!({"session": one, "party": 0});
             let opened = server.post("website", "/v1/disputes", &about)?;
             let id = opened["dispute"].as_str().expect("a name");
+            // Only what was said on a line of the finding stays with each of them.
+            let all = [&before, &one, &last, &other];
+            let lines = all.map(|call| json!({"session": call, "party": 0}));
             let body = json!({
-                "by": "x", "reason": "x", "outcome": "other-person", "calls": [one, other],
-                "lines": [{"session": one, "party": 0}, {"session": other, "party": 0}],
+                "by": "x", "reason": "x", "outcome": "other-person", "calls": all, "lines": lines,
             });
             server.post("staff", &format!("/v1/disputes/{id}/close"), &body)?;
-            for call in [&one, &other] {
+            for call in all {
                 if let Some(line) = self.line(call, 0) {
                     line.name = None;
                 }

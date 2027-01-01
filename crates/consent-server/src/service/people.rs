@@ -298,12 +298,13 @@ impl Service {
         // What a person took back also stopped the lines that were taken for them, whatever those
         // had agreed to. The records about the person go now, so each line gets a no of its own.
         // Otherwise "stop, and then delete me" would end in a yes.
-        let mut acts = Vec::new();
+        let (mut acts, now) = (Vec::new(), self.clock.now());
         let lines = lines_of(store.db(), id)?;
         for (call, place) in &lines_to_keep(store.db(), id)? {
-            acts.extend(noes_of_line(&store.view(), &store.session(call)?, *place, id, None)?);
+            let call = store.session(call)?;
+            acts.extend(noes_of_line(&store.view(), &call, *place, id, None, now)?);
         }
-        acts.extend(objections_of_lines(&store, id, lines, self.clock.now())?);
+        acts.extend(objections_of_lines(&store, id, lines, now)?);
         let calls = calls_left(&store, id)?;
         acts.push(store.erasure(id, person_code(&store.keys, id), keep)?);
         let ((), copied) = store.stop(self.clock.now(), &acts, |_| Ok(()))?;

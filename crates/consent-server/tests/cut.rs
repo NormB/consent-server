@@ -15,10 +15,11 @@ use serde_json::{Value, json};
 const JANE: &str = "per_jane";
 
 /// The requests that write two acts or more. One that is new here has to be in this file too.
-const WITH_MORE: [&str; 8] = [
+const WITH_MORE: [&str; 9] = [
     "DELETE /v1/people/ID",
     "POST /v1/disputes/ID/close",
     "POST /v1/objections",
+    "POST /v1/replies",
     "POST /v1/sessions/ID/evidence",
     "POST /v1/sessions/ID/parties",
     "POST /v1/sessions/ID/parties/ID",
@@ -114,7 +115,8 @@ fn on_an_open_server() -> BTreeSet<String> {
     let opened = dispute(&server, &reference);
     close(&server, &opened, &json!({"outcome": "same-person"}));
 
-    // One number goes and another one comes. Both of them have a STOP.
+    // One number goes and another one comes. Both of them have a STOP, and Jane has the first one too.
+    server.put(JANE, &mobile(JOHNS_NUMBER));
     assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
     server.put(JOHN, &mobile("+12025550177"));
     server.put(JOHN, &mobile(JOHNS_NUMBER));
@@ -123,11 +125,19 @@ fn on_an_open_server() -> BTreeSet<String> {
         server.send("customers", "DELETE", &path, &Value::Null).expect("erased");
     }
 
-    // John is on file anew, gets a question, and says that it was not him.
+    // John is on file anew, gets a question, and says that it was not him. Then he gets two, and says it
+    // once.
     server.john_is_known();
-    let call = server.call(Some(JOHN), JOHNS_NUMBER);
-    server.confirm(&call, &json!({"party": 0, "link": true})).expect("asked");
+    let asked = || {
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.confirm(&call, &json!({"party": 0, "link": true})).expect("asked");
+    };
+    asked();
     assert_eq!(server.reply(JOHNS_NUMBER, &format!("NO {}", server.word())), "disputed");
+    server.advance(DAY);
+    asked();
+    asked();
+    assert_eq!(server.reply(JOHNS_NUMBER, "NO"), "disputed");
     kinds(&server)
 }
 

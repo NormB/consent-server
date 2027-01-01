@@ -677,7 +677,14 @@ impl Service {
             let found = Taken::read(&store.view(), &there, whom, lines)?;
             for call in &there {
                 for (_, place) in found.lines.iter().filter(|(one, _)| *one == call.id) {
-                    acts.extend(noes_of_line(&store.view(), call, *place, whom, Some(&found))?);
+                    acts.extend(noes_of_line(
+                        &store.view(),
+                        call,
+                        *place,
+                        whom,
+                        Some(&found),
+                        now,
+                    )?);
                     less.extend(store.less_of_line(call, *place, whom)?);
                 }
             }

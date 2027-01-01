@@ -57,6 +57,8 @@ where to read more.
   - Docs: [Restore](https://consent-server.com/docs/restore/)
 - **`consent-server`: a no at the time of a yes stays when a name goes.**
   - Effect: No interval begins with that yes after an erasure or the close of a dispute.
+- **`consent-server`: a release is quick also if somebody said no very often before it.**
+  - Effect: Each other line of that person gets the first and the last of these noes, and not all of them.
 - **`consent-server`: a request sent again after a power cut does all of it.**
   - Effect: This holds for a file of a person, the close of a dispute, and a yes for less.
   - Do: If a request got no answer, send the same one again.
