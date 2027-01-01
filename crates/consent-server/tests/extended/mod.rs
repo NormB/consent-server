@@ -207,7 +207,7 @@ impl World {
 
     /// One of the steps that the old generator does not have.
     pub(super) fn new_step(&mut self, server: &mut Server, random: &mut Random) {
-        let what = random.below(36);
+        let what = random.below(38);
         self.log.push(format!("new step {what}"));
         let done = match what {
             0..=5 => self.intervals(server, random),
@@ -231,6 +231,7 @@ impl World {
             28 => self.staff_delete(server, random),
             29 => self.starts_again(server, random),
             30..=34 => self.recorder_works(server, random),
+            36 | 37 => self.name_to_closed(server, random),
             _ => self.clerk_agrees(server, random),
         };
         if let Err((status, code)) = done {
@@ -1358,6 +1359,71 @@ impl World {
         std::fs::write(&acts, good).expect("written");
         super::open_again(server, random, self, true);
         done
+    }
+
+    /// A copy lacks somebody who says no to all of it after that. It is put back, and while the server is
+    /// closed it hears that they are on a line of an old call, and sometimes that it is somebody else.
+    fn name_to_closed(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        if !server.is_ready() {
+            return Ok(Value::Null);
+        }
+        (self.is_hasty, self.days) = (false, 60);
+        for name in [JOHN, JANE] {
+            if self.on_file.contains(name) && random.below(4) > 0 {
+                let _ = self.erase(server, name);
+            }
+        }
+        let call = self.call_of(server, random, None)?;
+        for party in [0, 2] {
+            self.say(server, &call, party, &json!({"record": true}), "key-press", false);
+        }
+        let copy = Copy::make(server, self, None);
+        for (name, number) in [(JOHN, JOHNS_NUMBER), (JANE, JANES_NUMBER)] {
+            self.file_as(server, name, number);
+            if random.below(3) > 0 {
+                let theirs = self.call_of(server, random, Some(name))?;
+                withdraw(server, &theirs, 0, None)?;
+            }
+        }
+        if random.below(5) == 0 {
+            let _ = self.erase(server, JOHN);
+        }
+        server.advance(MINUTE);
+        let first = *random.one_of(&[JOHN, JOHN, JANE]).expect("a name");
+        let second = random.one_of(&[None, None, Some(JOHN), Some(JANE), Some(CLERK)]);
+        let second = second.copied().flatten();
+        let path = format!("/v1/sessions/{call}/parties");
+        let joins = random.below(4) == 0;
+        let tell = |server: &Server| {
+            let body = json!({"kind": "human", "taken_for": first});
+            let line = format!("{path}/0");
+            let done = if joins {
+                server.post("switchboard", &path, &body)
+            } else {
+                server.post("switchboard", &line, &json!({"taken_for": first}))
+            };
+            if let Some(second) = second {
+                let _ = server.post("switchboard", &line, &json!({"taken_for": second}));
+            }
+            done
+        };
+        let done = self.tell_closed(server, random, Some(&copy), tell);
+        if joins && let Some(lines) = self.lines.get_mut(&call) {
+            lines.push(Line::default());
+        }
+        let word = done.map_or_else(|error| error.1, |_| "taken".to_owned());
+        let more =
+            second.map_or("", |second| if second == first { ", twice" } else { ", and another" });
+        self.made(&format!("a name to a closed server: {word}{more}"));
+        ask_about(server, &call);
+        if random.below(2) == 0 {
+            self.file_as(server, first, if first == JOHN { JOHNS_NUMBER } else { JANES_NUMBER });
+            if let Ok(theirs) = self.call_of(server, random, Some(first)) {
+                let _ = withdraw(server, &theirs, 0, None);
+            }
+            ask_about(server, &call);
+        }
+        Ok(Value::Null)
     }
 
     /// John confirms that this line of a call is his, if his contact can be asked.
