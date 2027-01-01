@@ -1377,6 +1377,7 @@ impl Store {
                 since: row.get(5)?,
                 why: LessWord::Filed,
                 heard: None,
+                began: None,
             })
         })?;
         let sql = "SELECT id, person, (SELECT max(time) FROM event WHERE time <= ?1) FROM dispute
@@ -1522,14 +1523,23 @@ impl Store {
                 // The stop log goes on after what the copy has, so it got all of that later.
                 change.db.execute("UPDATE stop SET copied = 1 WHERE NOT copied", [])?;
             }
+            let mut for_later_names = Vec::new();
             for (act, line) in acts.iter().zip(missing) {
                 change.add_stop(line)?;
                 // One without its text is about somebody or something that is removed further on.
                 match act {
-                    Some(act @ Act::CutDown { .. }) => change.cut_down(act)?,
+                    Some(act @ Act::CutDown { .. }) => {
+                        if change.cut_down(act)? {
+                            for_later_names.push(act);
+                        }
+                    }
                     Some(act) => change.apply(act)?,
                     None => {}
                 }
+            }
+            // Each line has its name now, and each yes here is older than these acts.
+            for act in for_later_names {
+                change.cut_down(act)?;
             }
             // After the acts, which file the noes that the copy lacks.
             again.iter().try_for_each(|one| change.say_again(&one.handle, &one.place, &one.heard))
@@ -1923,11 +1933,12 @@ impl Store {
         (!numbers.is_empty()).then(|| format!("{text}: {}", numbers.join(", ")))
     }
 
-    /// The acts that name a person, with their numbers.
+    /// The acts that name a person, with their numbers, and each close of a dispute: one can take the
+    /// name from a line.
     fn acts_naming(&self, person: &str) -> Result<Vec<(u64, Act)>, Error> {
         let mut found = Vec::new();
         self.see_acts(|number, act| {
-            if act.person() == Some(person) {
+            if act.person() == Some(person) || matches!(act, Act::DisputeClosed { .. }) {
                 found.push((number, act));
             }
             true
@@ -2159,12 +2170,21 @@ impl Store {
         restored: Option<u64>,
     ) -> Result<usize, Refusal> {
         let Lacking { merge, again, .. } = lacking;
-        let merge::Merge { mut acts, torn, calls, marks, mut erased, .. } = merge;
+        let merge::Merge { mut acts, torn, calls, mut marks, mut erased, .. } = merge;
         acts.extend(restored.map(|time| Act::Restored { time }.into()));
+        // An older copy can lack the file of a person who has no contact. So the acts say whose file is
+        // unsure from now on.
+        if acts.iter().any(|one| matches!(one.act, Act::Restored { .. })) {
+            for person in self.persons()? {
+                marks.entry(person_code(&self.keys, &person)).or_insert_with(Mark::unsure).unsure =
+                    true;
+            }
+        }
         for code in &torn {
-            let objects = marks.get(code).is_some_and(|mark| mark.objection);
+            let words =
+                marks.get(code).map_or((false, false), |mark| (mark.objection, mark.unsure));
             let elsewhere = erased.remove(code).unwrap_or_default();
-            acts.push(self.erase_torn(code, objects, elsewhere)?.into());
+            acts.push(self.erase_torn(code, words, elsewhere, &acts)?.into());
         }
         // A call whose data is not here has nothing to look at, and nobody could end its hold.
         let is_gone = |one: &ToFile| match &one.act {
@@ -2187,7 +2207,7 @@ impl Store {
         }
         self.file(now, &acts, &[], |change| {
             // The yes for less that did this is not in this copy.
-            acts.iter().try_for_each(|one| change.cut_down(&one.act))?;
+            acts.iter().try_for_each(|one| change.cut_down(&one.act).map(drop))?;
             again.iter().try_for_each(|one| change.say_again(&one.handle, &one.place, &one.heard))
         })?;
         Ok(acts.len())
@@ -3469,6 +3489,8 @@ impl Change<'_> {
                 self.keep_noes(&id, noes, *objects)?;
                 self.keep_unsure(&id, person)?;
                 self.erase(&id, *keep)?;
+                let sql = "UPDATE mark SET words = json_remove(words, '$.less') WHERE person = ?1";
+                self.db.execute(sql, [person])?;
                 for (session, place) in lines {
                     self.await_erasure(session, &[*place], None)?;
                 }
@@ -3564,7 +3586,9 @@ impl Change<'_> {
                 let sql = "UPDATE party SET person = ?3, link = '[]'
                     WHERE session = ?1 AND place = ?2 AND person IS NULL";
                 self.db.execute(sql, params![session, party, person])?;
-                self.forget_lines(&person_code(self.keys, person), Some((session, *party)))?;
+                let code = person_code(self.keys, person);
+                self.forget_lines(&code, Some((session, *party)))?;
+                self.end_for_name((session, *party), person, &code)?;
                 self.touch(Some(session), None)
             }
         }
@@ -3598,7 +3622,7 @@ impl Change<'_> {
     }
 
     /// Adds what waits for whoever has this code. One that is there keeps its words.
-    fn mark(&mut self, code: &str, new: &Mark) -> Result<(), Refusal> {
+    pub(super) fn mark(&mut self, code: &str, new: &Mark) -> Result<(), Refusal> {
         let sql = "SELECT words FROM mark WHERE person = ?1";
         let words: Option<String> = self.db.query_row(sql, [code], |row| row.get(0)).optional()?;
         let known: Option<Mark> = words
@@ -4776,13 +4800,14 @@ mod tests {
                 since: 1,
                 why: LessWord::Filed,
                 heard: None,
+                began: None,
             };
             let done = store.change(1000, |change| {
                 change.file(whole(About::Person { person: john.clone(), session: None }))?;
                 change.apply(&joined)?;
                 change.cut_down(&less(about(session)))?;
                 let session = Some(session.to_owned());
-                change.cut_down(&less(About::Person { person: john.clone(), session }))
+                change.cut_down(&less(About::Person { person: john.clone(), session })).map(drop)
             });
             done.expect("done");
             let count = |sql: &str| -> u64 {

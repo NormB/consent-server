@@ -5,12 +5,14 @@
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::json;
 
-use super::{Change, Session, Store};
+use super::{Change, Session, Store, person_code};
 use crate::Error;
 use crate::crypto::random_name;
 use crate::error::Refusal;
+use crate::json_error;
 use crate::model::{
-    About, Act, AnswerWord, Body, DAY_MS, DetailWord, Hearings, LessWord, MAX_DAYS, Refused, word,
+    About, Act, AnswerWord, Body, DAY_MS, DetailWord, Hearings, LessWord, MAX_DAYS, Mark, Refused,
+    word,
 };
 
 /// What is told by a no that stands for a yes for less.
@@ -100,6 +102,7 @@ impl Store {
                 since: session.began,
                 why: LessWord::NameGoes,
                 heard: None,
+                began: None,
             })
         })?;
         Ok(acts.collect::<Result<_, _>>()?)
@@ -110,19 +113,36 @@ impl Store {
         Ok(!for_more(&self.db, act)?.is_empty())
     }
 
-    /// Whether this act takes something away: a yes for more counts, and no later one on file is for as
-    /// little already.
+    /// Whether this act takes something away: a yes for more counts where it reaches, and no later one on
+    /// file is for as little there already.
     pub(crate) fn takes_away(&self, act: &Act) -> Result<bool, Error> {
-        let mut more = for_more(&self.db, act)?;
+        let Act::CutDown { about, since, .. } = act else { return Ok(false) };
+        let mut left = for_more(&self.db, act)?;
         let sql = "SELECT void OR ends_for IS 0 FROM record WHERE seq = ?1";
         let mut is_over = self.db.prepare_cached(sql)?;
-        let mut left = Vec::with_capacity(more.len());
-        for seq in more.drain(..) {
-            if !is_over.query_row([seq], |row| row.get::<_, bool>(0))? {
-                left.push(seq);
+        for at in (0..left.len()).rev() {
+            if is_over.query_row([left[at]], |row| row.get(0))? {
+                left.remove(at);
             }
         }
-        for (number, less) in if left.is_empty() { Vec::new() } else { self.as_little(act)? } {
+        if left.is_empty() {
+            return Ok(false);
+        }
+        let sql = "SELECT began FROM session WHERE id = ?1";
+        let first = about.session().map_or(Ok(Some(*since)), |call| {
+            self.db.prepare_cached(sql)?.query_row([call], |row| row.get(0)).optional()
+        })?;
+        for (number, less) in self.as_little(act)? {
+            let Act::CutDown { about: of, since, .. } = &less else { continue };
+            // One for a call alone says nothing of another call, and one for all calls nothing of an
+            // earlier one.
+            let is_as_far = match of.session() {
+                Some(call) => about.session() == Some(call),
+                None => first.is_some_and(|first: u64| *since <= first),
+            };
+            if !is_as_far {
+                continue;
+            }
             let limited = for_more(&self.db, &less)?;
             left.retain(|seq| *seq > number || !limited.contains(seq));
         }
@@ -144,7 +164,7 @@ impl Store {
             About::Person { person, .. } => Some(person.clone()),
         };
         let sql = "SELECT r.seq, r.session, r.party, r.person, e.body ->> '$.record.recipient',
-                e.body ->> '$.record.detail', e.body ->> '$.record.until', coalesce(s.began, 0)
+                e.body ->> '$.record.detail', e.body ->> '$.record.until', coalesce(r.since, s.began, 0)
             FROM record r JOIN event e USING (seq)
             LEFT JOIN session s ON s.id = coalesce(r.session, r.origin)
             WHERE r.seq IN (SELECT seq FROM record WHERE session = ?1
@@ -175,6 +195,7 @@ impl Store {
                 since: row.get(7)?,
                 why: LessWord::Filed,
                 heard: None,
+                began: None,
             };
             Ok((row.get(0)?, act))
         })?;
@@ -200,11 +221,11 @@ impl Change<'_> {
     /// Each yes for more that this one reached ends, for each call from its own on. Those for this call
     /// alone, if it was for this call alone.
     pub(super) fn end_for_more(&mut self, act: &Act) -> Result<(), Refusal> {
-        let Act::CutDown { about, since, .. } = act else { return Ok(()) };
+        let Act::CutDown { about, since, why, .. } = act else { return Ok(()) };
         let is_here = if about.session().is_some() { "session IS NOT NULL" } else { "true" };
         let sql = format!(
-            "UPDATE record SET ends_for = min(coalesce(ends_for, ?2), ?2)
-            WHERE seq = ?1 AND {is_here}"
+            "UPDATE record SET ends_for = ?2
+            WHERE seq = ?1 AND {is_here} AND (ends_for IS NULL OR ends_for > ?2)"
         );
         let mut count = 0;
         for seq in for_more(&self.db, act)? {
@@ -214,17 +235,67 @@ impl Change<'_> {
             self.event(CUT_DOWN, &json!({}))?;
             self.touch(about.session(), about.person())?;
         }
+        if *why == LessWord::Refused {
+            self.keep_less(act)?;
+        }
+        Ok(())
+    }
+
+    /// Nothing on file here says this one for all calls, and a line can get the name later.
+    fn keep_less(&mut self, act: &Act) -> Result<(), Refusal> {
+        let mut less = act.clone();
+        // One that ends at 0 is no yes: it ends what came by a clock that was ahead.
+        let Act::CutDown { about, until: 1.., heard, .. } = &mut less else { return Ok(()) };
+        let About::Person { person, session: None } = &*about else { return Ok(()) };
+        let code = person_code(self.keys, person);
+        *about = About::Person { person: code.clone(), session: None };
+        heard.get_or_insert_with(|| Hearings::old(self.now));
+        let mark = Mark { less: vec![less], name_only: true, ..Mark::default() };
+        self.mark(&code, &mark)
+    }
+
+    /// This line got the name of a person who said before, in a yes that could not be filed, that it is
+    /// for less in all calls. What the line itself agreed to until then ends with it.
+    pub(super) fn end_for_name(
+        &self,
+        (session, party): (&str, usize),
+        person: &str,
+        code: &str,
+    ) -> Result<(), Refusal> {
+        let sql = "SELECT words FROM mark WHERE person = ?1 AND words ->> '$.less' IS NOT NULL";
+        let words: Option<String> = self.db.query_row(sql, [code], |row| row.get(0)).optional()?;
+        let Some(words) = words else { return Ok(()) };
+        let mark: Mark = serde_json::from_str(&words)
+            .map_err(|error| Error::new(json_error::problem(&error)))?;
+        let sql = "UPDATE record SET ends_for = min(coalesce(ends_for, ?2), ?2)
+            WHERE seq = ?1 AND session = ?3 AND party = ?4 AND person IS NULL
+                AND (SELECT e.time FROM event e WHERE e.seq = ?1) <= ?5";
+        for mut less in mark.less {
+            let Act::CutDown { about, since, heard, began, .. } = &mut less else { continue };
+            *since = began.unwrap_or(*since);
+            *about = About::Person { person: person.to_owned(), session: None };
+            let (since, said) = (*since, heard.as_ref().and_then(|one| one.told().earliest()));
+            let said = said.unwrap_or(self.now);
+            for seq in for_more(&self.db, &less)? {
+                self.db.execute(sql, params![seq, since, session, party, said])?;
+            }
+        }
         Ok(())
     }
 
     /// The yes for less is not in this copy, so what was for more ends. One for this call alone is a
-    /// no in its place: what it reached can be for other calls too, and there it goes on.
-    pub(super) fn cut_down(&mut self, act: &Act) -> Result<(), Refusal> {
-        let Act::CutDown { about, purpose, recipient, detail, until, since, why, heard } = act
+    /// no in its place: what it reached can be for other calls too, and there it goes on. Returns
+    /// whether a line that gets the name of the person later still needs it.
+    pub(super) fn cut_down(&mut self, act: &Act) -> Result<bool, Refusal> {
+        let Act::CutDown { about, purpose, recipient, detail, until, since, why, heard, .. } = act
         else {
-            return Ok(());
+            return Ok(false);
         };
-        let Some(session) = about.session() else { return self.end_for_more(act) };
+        let Some(session) = about.session() else {
+            self.end_for_more(act)?;
+            self.keep_less(act)?;
+            return Ok(true);
+        };
         // The act can come from a closing, and then the yes itself can be here: it says the same.
         let sql = "SELECT EXISTS (SELECT 1 FROM record r JOIN event e USING (seq)
             WHERE ((r.session = ?1 AND r.party = ?2) OR (r.origin = ?1 AND r.line = ?2))
@@ -233,7 +304,7 @@ impl Change<'_> {
                 AND e.body ->> '$.record.detail' = ?5 AND e.body ->> '$.record.until' = ?6)";
         let values = params![session, about.party(), purpose, recipient, word(detail), until];
         if self.db.prepare_cached(sql)?.query_row(values, |row| row.get(0))? {
-            return Ok(());
+            return Ok(false);
         }
         // Whoever gets the name of this line has said it too.
         let is_without_name = match about.party() {
@@ -243,7 +314,7 @@ impl Change<'_> {
         };
         let is_needed = is_without_name || !for_more(&self.db, act)?.is_empty();
         if !is_needed || !self.has_data_of(session)? {
-            return Ok(());
+            return Ok(about.person().is_some());
         }
         let handle = random_name("rec_")?;
         let what = Refused { handle, purpose: purpose.clone(), recipient: recipient.clone() };
@@ -251,6 +322,7 @@ impl Change<'_> {
         let heard = heard.clone().filter(|_| *why == LessWord::Refused);
         let time = heard.as_ref().and_then(|heard| heard.told().earliest()).unwrap_or(*since);
         let body = Body::no(what, AnswerWord::Withdrawn, time, CUT_DOWN.to_owned());
-        self.file_no(about.clone(), body, &heard.unwrap_or_else(|| Hearings::old(*since)))
+        self.file_no(about.clone(), body, &heard.unwrap_or_else(|| Hearings::old(*since)))?;
+        Ok(false)
     }
 }

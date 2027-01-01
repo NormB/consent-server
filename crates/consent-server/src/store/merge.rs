@@ -202,8 +202,12 @@ impl Sides<'_> {
                         .collect(),
                 }
             }
-            Act::Erase { person, lines, .. } => {
-                lines.iter().map(|line| (line.clone(), Says::Who(Some(person.clone())))).collect()
+            Act::Erase { person, lines, calls, .. } => {
+                let of_calls = calls.iter().flat_map(|TheirCall { session, lines, .. }| {
+                    lines.iter().map(|line| (session.clone(), *line))
+                });
+                let all = lines.iter().cloned().chain(of_calls);
+                all.map(|line| (line, Says::Who(Some(person.clone())))).collect()
             }
             _ => Vec::new(),
         }
@@ -307,6 +311,11 @@ impl Mark {
             self.says_no_to(purpose, other.heard.get(purpose));
         }
         self.purposes.sort_unstable();
+        for less in &other.less {
+            if !self.less.contains(less) {
+                self.less.push(less.clone());
+            }
+        }
         self.lines.extend(other.lines.iter().cloned());
         self.lines.sort_unstable();
         self.lines.dedup();
@@ -449,11 +458,12 @@ impl Store {
                     Act::No { purpose, heard, .. } | Act::CutDown { purpose, heard, .. } => {
                         mark.says_no_to(purpose, heard.as_ref());
                     }
-                    Act::Erase { noes, objects, .. } => {
+                    Act::Erase { noes, objects, unsure, .. } => {
                         for no in noes {
                             mark.says_no_to(&no.what.purpose, no.heard.as_ref());
                         }
                         mark.objection |= *objects;
+                        mark.unsure |= *unsure;
                     }
                     Act::Dispute { id, refused, heard, .. } => {
                         mark.dispute |= !closed.contains(id);
@@ -691,10 +701,21 @@ impl Store {
             }
             _ => act.person().is_some_and(|id| torn.contains(&person_code(&self.keys, id))),
         };
+        // Somebody else was on these lines, and nobody gave them the name again. So they do not go off
+        // file with the person.
+        let is_last_close = |at: usize, act: &Act| {
+            let later = there[at + 1..].iter().map(|one| &one.act);
+            matches!(act, Act::DisputeClosed { outcome: Found::OtherPerson, .. })
+                && !here.iter().map(|(_, act)| act).chain(later).any(|one| {
+                    matches!(one, Act::TakenFor { session, party, person, .. }
+                        if act.takes_name_from(&person_code(&self.keys, person), (session, *party)))
+                })
+        };
         let is_done: Vec<bool> = there
             .iter()
-            .map(|Named { act, .. }| {
-                !is_torn(act)
+            .enumerate()
+            .map(|(at, Named { act, .. })| {
+                (!is_torn(act) || is_last_close(at, act))
                     && (is_nameless(act)
                         || !act
                             .session()
@@ -952,24 +973,35 @@ impl Store {
     pub(super) fn erase_torn(
         &self,
         code: &str,
-        objects: bool,
+        (objects, unsure): (bool, bool),
         elsewhere: Vec<TheirCall>,
+        before: &[ToFile],
     ) -> Result<Act, Error> {
-        let (mut blanks, mut lines) = (Vec::new(), Vec::new());
+        let (mut blanks, mut lines) = (Vec::new(), Vec::<(String, usize)>::new());
         self.see_acts(|number, act| {
             if act.person().is_some_and(|person| person_code(&self.keys, person) == code) {
                 blanks.push(number);
                 if let Act::TakenFor { session, party, .. } = act {
                     lines.push((session, party));
                 }
+            } else {
+                lines.retain(|(call, line)| !act.takes_name_from(code, (call, *line)));
             }
             true
         })?;
         let person = code.to_owned();
         let is_theirs = |id: &String| person_code(&self.keys, id) == code;
         let id = self.persons()?.into_iter().find(is_theirs);
-        let unsure = self.can_have_objected(id.as_deref().unwrap_or_default(), code)?;
+        let unsure = unsure || self.can_have_objected(id.as_deref().unwrap_or_default(), code)?;
         let mut calls = id.map_or_else(|| Ok(Vec::new()), |id| self.calls_of(&id))?;
+        // What is filed before it can say that somebody else was on a line.
+        for ToFile { act, .. } in before {
+            lines.retain(|(call, line)| !act.takes_name_from(code, (call, *line)));
+            for TheirCall { session, lines, .. } in &mut calls {
+                lines.retain(|line| !act.takes_name_from(code, (session, *line)));
+            }
+        }
+        calls.retain(|call| !call.lines.is_empty());
         calls.extend(elsewhere);
         let noes = Vec::new();
         Ok(Act::Erase { person, keep: true, blanks, lines, noes, calls, objects, unsure })

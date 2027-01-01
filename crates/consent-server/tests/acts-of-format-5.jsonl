@@ -4,3 +4,4 @@
 {"act":"mark","person":"q9SpCode","purposes":[],"lines":[["ses_a",0]],"name_only":true}
 {"act":"cut-down","about":"participant","session":"ses_a","party":0,"purpose":"record","recipient":null,"detail":"summary","until":1843000000000,"since":1842000000000,"why":"name-goes"}
 {"act":"erase","person":"q9SpCode","keep":false,"blanks":[3],"calls":[{"session":"ses_a","lines":[0]}],"objects":true,"unsure":true}
+{"act":"cut-down","about":"person","person":"per_john","session":null,"purpose":"record","recipient":null,"detail":"summary","until":1843000000000,"since":1842000000000,"why":"refused","began":1841000000000}

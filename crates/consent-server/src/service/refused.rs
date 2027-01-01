@@ -73,6 +73,7 @@ impl RefusedYes<'_> {
             since,
             why: LessWord::Refused,
             heard: Some(self.heard.clone()),
+            began: None,
         };
         let less = |about, since| less_of(self.purpose, about, since);
         let is_program = |line| -> Result<bool, Refusal> {
@@ -145,9 +146,7 @@ impl RefusedYes<'_> {
             }
         }
         if let Some(person) = person.filter(|_| self.all) {
-            acts.extend(
-                self.for_all(store, person, can_lack, |one, about| less_of(one, about, filed))?,
-            );
+            acts.extend(self.for_all(person, |one, about| less_of(one, about, filed)));
         }
         // The no of this line says that all of it is filed.
         let (last, mut acts): (Vec<_>, Vec<_>) = acts
@@ -163,22 +162,20 @@ impl RefusedYes<'_> {
     }
 
     /// What it ends for all calls of this person: each yes for more to this purpose, and to what is made
-    /// from it.
+    /// from it. A line that gets the name later can have one, so it is said if nobody has one yet.
     fn for_all(
         &self,
-        store: &Store,
         person: &str,
-        can_lack: bool,
         less: impl Fn(&str, About) -> Act,
-    ) -> Result<Vec<Act>, Refusal> {
-        let mut acts = Vec::new();
-        for purpose in self.purposes() {
-            let act = less(purpose, About::Person { person: person.to_owned(), session: None });
-            if can_lack || store.takes_away(&act)? {
-                acts.push(act);
+    ) -> impl Iterator<Item = Act> {
+        let about = || About::Person { person: person.to_owned(), session: None };
+        self.purposes().map(move |purpose| {
+            let mut act = less(purpose, about());
+            if let Act::CutDown { began, .. } = &mut act {
+                *began = Some(self.session.began);
             }
-        }
-        Ok(acts)
+            act
+        })
     }
 
     /// The same, said on another line of this call.

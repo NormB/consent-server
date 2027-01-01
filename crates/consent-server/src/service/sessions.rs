@@ -1148,9 +1148,13 @@ impl Given<'_> {
             since: began,
             why: LessWord::Filed,
             heard: heard.clone(),
+            began: None,
         };
         let is_for_less = self.detail == DetailWord::Summary || self.until < now + most;
-        let can_lack = is_for_less && store.was_restored_since(now.saturating_sub(most))?;
+        // A line that gets the name later can have a yes for more, and a copy only the act.
+        let is_for_later_lines = is_for_less && self.about.session().is_none();
+        let can_lack = is_for_later_lines
+            || is_for_less && store.was_restored_since(now.saturating_sub(most))?;
         let can_lack_name = is_for_less && self.is_without_name;
         let mut acts = Vec::new();
         for purpose in std::iter::once(self.purpose).chain(self.made.iter().map(String::as_str)) {

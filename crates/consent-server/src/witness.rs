@@ -1831,8 +1831,15 @@ impl Told {
         });
         let last = before.map(|no| no.settled.map_or(no.time, |(_, time)| time)).max();
         self.says_no_to_all(number, person);
-        if let (Some(last), Some(no)) = (last, self.noes.last_mut()) {
-            no.time = no.time.min(last);
+        let is_all = self.is_all;
+        if let Some(no) = self.noes.last_mut() {
+            no.time = match last {
+                Some(last) => no.time.min(last),
+                // They said none at all. So only what was on file before ends, and a yes in a call that
+                // begins now counts, also if the clock of the switchboard is some seconds behind.
+                None if is_all => no.time.saturating_sub(LATE_MS),
+                None => no.time,
+            };
         }
     }
 
@@ -2702,7 +2709,9 @@ impl Told {
         if self.line(&line.0, line.1).is_none() {
             return;
         }
-        let person = on_line.and_then(|_| self.reached(&line.0, line.1));
+        // Whoever a release took off file is on no line until they are on file again.
+        let is_here = |(id, _): &Person| self.waits.get(id).is_none_or(|waits| !waits.is_away);
+        let person = on_line.and_then(|_| self.reached(&line.0, line.1)).filter(is_here);
         let id = said["objection"].as_str().map(ToOwned::to_owned);
         self.objections.push(Objection { number, id, line, person });
     }
@@ -3099,10 +3108,14 @@ impl Told {
                 self.is_away_in(call, body);
                 let Ok(place) = place.parse::<usize>() else { return };
                 let spot = ((*call).to_owned(), place);
-                // A closed server can put the call in doubt instead, and does not say which it was.
+                // A closed server can put the call in doubt instead, and does not say which it was. With
+                // a kind beside the name it says only that it is closed.
+                let is_again = name.is_some() && self.files.name_of(&spot) == name.as_ref();
                 let is_unsure = self.is_closed
-                    && answer.as_ref().is_err_and(|(_, code, ..)| {
-                        matches!(code.as_str(), "unknown-person" | "known")
+                    && answer.as_ref().is_err_and(|(_, code, ..)| match code.as_str() {
+                        "unknown-person" | "known" => true,
+                        "not-ready" => !is_again,
+                        _ => false,
                     });
                 if !is_good && name.is_some() && (is_child || is_unsure) {
                     self.files.vague.insert(spot);
@@ -4295,7 +4308,8 @@ impl Told {
         is_theirs: impl Fn(&Spot, &Person) -> bool,
     ) -> Option<String> {
         // One about all that a person said keeps the calls in which they said something. If staff found
-        // somebody else there before the dispute was opened, that is not theirs.
+        // somebody else there before the dispute was opened, that is not theirs. What they said after the
+        // call was gone brings nothing of it back.
         let has_said = |person: &Person, opened: usize| {
             let is_taken = |no: &No| {
                 self.closed
@@ -4304,12 +4318,14 @@ impl Told {
             };
             let yes = |yes: &Yes| {
                 yes.is_there
+                    && yes.number < until
                     && yes.line.0 == call
                     && yes.person.as_ref() == Some(person)
                     && is_theirs(&yes.line, person)
             };
             let no = |no: &No| {
                 no.line.0 == call
+                    && no.number < until
                     && no.reach.person() == Some(person)
                     && !is_taken(no)
                     && is_theirs(&no.line, person)

@@ -51,6 +51,10 @@ where to read more.
   - Effect: Also on a line that had no name when the copy was made: no number, no Call-ID, and each objection stays.
 - **`consent-server`: a yes for all calls counts for its own call and later ones only.**
   - Effect: Also if an earlier call began in the same second.
+- **`consent-server`: a yes for less reaches a line that gets the name later.**
+  - Effect: If it is for all calls, it limits what the line agreed to before, also when it was refused.
+- **`consent-server`: an erasure leaves a line alone on which staff found somebody else.**
+  - Effect: The line keeps its number, and no recorder is asked to erase it.
 - **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**
   - Effect: Also if somebody else has the number on file. It is done for each of them who is put on file again.
   - Docs: [Two stories](crates/consent-server/README.md#two-stories)

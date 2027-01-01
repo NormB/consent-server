@@ -377,6 +377,48 @@ fn a_refused_yes_for_less_to_a_source_reaches_another_copy() {
     assert!(!is_yes(&server, &call, "train", None, "full"));
 }
 
+/// A line without a name agreed to all of it. Then John said in an older call that it is a summary only, in
+/// all calls, and after that the line got his name. The report of his yes was good, or it was refused.
+#[test]
+fn a_yes_for_less_reaches_a_line_that_gets_the_name_later() {
+    for (how, is_late) in [("filed", false), ("refused", false), ("filed", true), ("refused", true)]
+    {
+        let mut server = start(&format!("named-after-less-{how}-{is_late}"));
+        let his = johns(&server);
+        server.advance(MINUTE);
+        let call = server.call(None, "+12025550188");
+        say(&server, &call, "record", &json!({}));
+        server.stop();
+        let copy = server.files.back_up();
+        server.restart(|_| ());
+        server.advance(HOUR);
+        let less = json!({"scope": "all", "detail": "summary"});
+        if how == "filed" {
+            say(&server, &his, "record", &less);
+        } else {
+            let mut late = less.clone();
+            late["at"] = common::text(server.now() - 60_000).into();
+            refused(&server, &his, "record", &late);
+        }
+        server.advance(MINUTE);
+        let line = format!("/v1/sessions/{call}/parties/0");
+        let name = |server: &Server| {
+            server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        };
+        if is_late {
+            server.restart(|files| files.restore(&copy));
+            assert!(is_yes(&server, &call, "record", None, "full"), "{how}, without the name");
+            name(&server);
+            assert!(!is_yes(&server, &call, "record", None, "full"), "{how}, named in the copy");
+            continue;
+        }
+        name(&server);
+        assert!(!is_yes(&server, &call, "record", None, "full"), "{how}");
+        server.restart(|files| files.restore(&copy));
+        assert!(!is_yes(&server, &call, "record", None, "full"), "{how}, in the copy");
+    }
+}
+
 /// Two calls of one person can begin in the same second. A yes for all calls is for its own and later ones.
 #[test]
 fn a_yes_for_all_calls_reaches_none_that_began_earlier_in_the_same_second() {
@@ -1784,6 +1826,36 @@ fn a_refused_yes_for_less_for_all_calls_reaches_no_older_one() {
     assert_eq!(told["intervals"][0]["until"], at, "{told} {agreed}");
     server.restart(|files| files.restore(&older));
     looks(&server, "after a restore");
+}
+
+/// The last yes on file is for as little, but for one call or for later calls alone.
+#[test]
+fn a_yes_for_as_little_stands_for_a_refused_one_only_where_it_reaches() {
+    for (name, small, is_in_first) in [
+        ("one-call", json!({"detail": "summary"}), true),
+        ("later-calls", json!({"detail": "summary", "scope": "all"}), false),
+    ] {
+        let server = start(&format!("less-reach-{name}"));
+        let older = johns(&server);
+        say(&server, &older, "share", &json!({"scope": "all"}));
+        server.advance(MINUTE);
+        let first = johns(&server);
+        server.advance(MINUTE);
+        let second = johns(&server);
+        say(&server, if is_in_first { &first } else { &second }, "share", &small);
+        let other = if is_in_first { &second } else { &first };
+        assert!(is_yes(&server, other, "share", None, "full"), "{name}");
+        server.advance(HOUR);
+        let at = common::text(server.now() - 60_000);
+        let less = json!({"scope": "all", "detail": "summary", "at": at});
+        refused(&server, &older, "share", &less);
+        let later = johns(&server);
+        for (which, call) in
+            [("older", &older), ("first", &first), ("second", &second), ("later", &later)]
+        {
+            assert!(!is_yes(&server, call, "share", None, "full"), "{name}: {which}");
+        }
+    }
 }
 
 /// The same report again, from a queue, says nothing after a new yes. A report of a yes that is on

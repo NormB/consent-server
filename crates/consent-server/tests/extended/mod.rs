@@ -246,7 +246,7 @@ impl World {
 
     /// One of the steps that the old generator does not have.
     pub(super) fn new_step(&mut self, server: &mut Server, random: &mut Random) {
-        let what = random.below(42);
+        let what = random.below(44);
         self.log.push(format!("new step {what}"));
         let done = match what {
             0..=5 => self.intervals(server, random),
@@ -274,6 +274,7 @@ impl World {
             36 | 37 => self.name_to_closed(server, random),
             38 | 39 => self.less_of_a_source(server, random),
             40 | 41 => self.less_while_ahead(server, random),
+            42 | 43 => self.not_their_line(server, random),
             _ => self.clerk_agrees(server, random),
         };
         if let Err((status, code)) = done {
@@ -1247,6 +1248,63 @@ impl World {
             line.name = None;
         }
         Ok(closed)
+    }
+
+    /// Staff find that a line of a call was not John's, and then he is erased: with two stories, or in a
+    /// copy that lacks the call. The line of the other one stays as it is, unless it got his name again.
+    fn not_their_line(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        if !server.is_ready() {
+            return Ok(Value::Null);
+        }
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        let his = self.johns_call(server)?;
+        let before = Copy::make(server, self, None);
+        server.advance(MINUTE);
+        let parties = json!([{"kind": "human", "number": JANES_NUMBER}, {"kind": "machine"}]);
+        let answer = server.post("switchboard", "/v1/sessions", &json!({"parties": parties}))?;
+        let call = answer["session"].as_str().expect("a name").to_owned();
+        self.lines.insert(call.clone(), vec![super::Line::default(), super::Line::default()]);
+        self.calls.push(call.clone());
+        self.name_as(server, &call, 0, JOHN, false)?;
+        self.was_not_them(server, &call)?;
+        let is_his = random.below(3) == 0;
+        if is_his {
+            self.name_as(server, &call, 0, JOHN, false)?;
+        }
+        ask_about(server, &call);
+        let after = Copy::make(server, self, None);
+        server.advance(MINUTE);
+        let has_two_stories = random.below(2) == 0;
+        if has_two_stories {
+            self.erase(server, JOHN)?;
+            self.lose(server, &after, "stops.log damaged, and put back");
+            self.look_before(server, &after.place);
+            let tell = |server: &Server| withdraw(server, &his, 0, None);
+            let _ = self.tell_closed(server, random, Some(&after), tell);
+        } else {
+            self.lose(server, &before, "");
+            self.look_before(server, &before.place);
+            server.restart(|files| files.restore(&before.place));
+            super::open_again(server, random, self, false);
+            let is_erased = self.erase(server, JOHN).is_ok();
+            self.lose(server, &after, "");
+            self.look_before(server, &after.place);
+            server.restart(|files| files.restore(&after.place));
+            super::open_again(server, random, self, false);
+            if !is_erased {
+                return Ok(Value::Null);
+            }
+        }
+        let sql = format!(
+            "SELECT session FROM party WHERE session = '{call}' AND place = 0 AND number IS NOT NULL"
+        );
+        let has_number = !super::names(server, &sql).is_empty();
+        assert_eq!(has_number, !is_his, "the number of {call}: {:#?}", self.log);
+        ask_about(server, &call);
+        let way = if has_two_stories { "with two stories" } else { "in a copy without the call" };
+        let whose = if is_his { "his again" } else { "somebody else's" };
+        self.made(&format!("an erasure {way}, and a line that is {whose}"));
+        Ok(Value::Null)
     }
 
     /// A no for all calls is as good after more than a year, also if somebody else in the call agrees.

@@ -741,6 +741,10 @@ pub(crate) struct Mark {
     /// When they said no to a purpose. One that is not in it was refused at a time that nobody knows.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) heard: BTreeMap<String, Hearings>,
+    /// Each yes for less for all calls that could not be filed, as the act that says so, with the code in
+    /// place of the person. It reaches a line that gets the name later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) less: Vec<Act>,
     /// The lines that this name was refused for while they were off file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) lines: Vec<(String, usize)>,
@@ -1046,6 +1050,10 @@ pub(crate) enum Act {
         /// When that yes was said. One of 0.4 does not say it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         heard: Option<Hearings>,
+        /// When the call of a refused one for all calls began, if `since` is later: a line of a call from
+        /// then on that gets the name later is reached too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        began: Option<u64>,
     },
     /// The first act of 0.4. An earlier version cannot read it, so it does not go on with these
     /// files: it would leave out what it does not know.
@@ -1072,6 +1080,20 @@ pub(crate) enum Act {
 }
 
 impl Act {
+    /// Whether staff found with this act that somebody else was on this line than the person with this
+    /// code, or than whoever had the name.
+    pub(crate) fn takes_name_from(&self, code: &str, (session, place): (&str, usize)) -> bool {
+        let Self::DisputeClosed { outcome: Found::OtherPerson, calls, person, lines, .. } = self
+        else {
+            return false;
+        };
+        person.as_deref().is_none_or(|person| person == code)
+            && lines.as_ref().map_or_else(
+                || calls.iter().any(|call| call == session),
+                |lines| lines.iter().any(|(call, line)| call == session && *line == place),
+            )
+    }
+
     /// The person whom it names, if it does.
     pub(crate) fn person(&self) -> Option<&str> {
         match self {

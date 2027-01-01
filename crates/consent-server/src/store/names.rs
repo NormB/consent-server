@@ -386,7 +386,7 @@ impl Store {
             let sql = "SELECT NOT EXISTS (SELECT 1 FROM session WHERE id = ?1)";
             Ok(self.db.prepare_cached(sql)?.query_row([session], |row| row.get(0))?)
         };
-        let (mut blanks, mut lines) = (Vec::new(), Vec::new());
+        let (mut blanks, mut lines) = (Vec::new(), Vec::<(String, usize)>::new());
         let mut noes = Vec::<TheirNo>::new();
         let mut add = |session: Option<String>, what: Refused, time, heard| -> Result<(), Error> {
             if !session.as_deref().map_or(Ok(true), is_elsewhere)? {
@@ -398,6 +398,10 @@ impl Store {
             Ok(())
         };
         for (number, act) in self.acts_naming(person)? {
+            if matches!(act, Act::DisputeClosed { .. }) {
+                lines.retain(|(call, line)| !act.takes_name_from(&code, (call, *line)));
+                continue;
+            }
             blanks.push(number);
             match act {
                 Act::TakenFor { session, party, .. } if is_elsewhere(&session)? => {

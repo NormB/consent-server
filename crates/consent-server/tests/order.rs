@@ -1965,7 +1965,7 @@ fn a_no_of_another_call_holds_on_a_line_as_long_as_before_when_the_name_goes() {
         server.advance(pause * SECOND);
         no(&second);
         erase_john(&server);
-        server.advance(if is_late { 21 } else { 18 - pause } * SECOND);
+        server.advance(if is_late { 21 } else { 14_i64.saturating_sub(pause).max(3) } * SECOND);
         let answer = say(&server, &second, &json!({}));
         assert_eq!(answer.is_ok(), is_late, "{pause}: {answer:?}");
         assert_eq!(server.is_yes(&second, "record"), is_late, "{pause}");
@@ -3603,6 +3603,55 @@ fn an_erasure_in_a_copy_from_before_a_line_got_the_name_leaves_the_same_on_it() 
     }
 }
 
+/// Jane's line had John's name until staff closed the dispute. John goes off file with two stories, or he
+/// was erased in a copy that lacks the call. If the line got his name again after the close, it is his.
+#[test]
+fn a_line_on_which_staff_found_somebody_else_stays_as_it_is_when_the_person_goes() {
+    for way in [
+        "two-stories",
+        "two-stories-closed-after-the-copy",
+        "two-stories-named-again",
+        "elsewhere",
+        "elsewhere-named-again",
+    ] {
+        let (mut server, _) = with_john(&format!("not-his-{way}"));
+        let his = server.call(Some(JOHN), JOHNS_NUMBER);
+        let before = copy(&mut server);
+        let hers = server.call(None, JANES_NUMBER);
+        let line = format!("/v1/sessions/{hers}/parties/0");
+        let name = |server: &Server| {
+            server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        };
+        name(&server);
+        let named = copy(&mut server);
+        let opened = dispute(&server, &hers, 0);
+        close(&server, &opened, &json!({"calls": [hers]})).expect("closed");
+        let is_his = way.ends_with("named-again");
+        if is_his {
+            name(&server);
+        }
+        let after = copy(&mut server);
+        if way.starts_with("two-stories") {
+            erase_john(&server);
+            let is_late = way == "two-stories-closed-after-the-copy";
+            let good = close_beside(&mut server, if is_late { &named } else { &after });
+            withdraw(&server, &his, 0);
+            std::fs::write(log(&server), &good).expect("written");
+            let (_, stories) = release_told(&server);
+            assert_eq!(stories["off_file"], 1, "{way}: {stories}");
+        } else {
+            server.restart(|files| files.restore(&before));
+            erase_john(&server);
+            server.restart(|files| files.restore(&after));
+        }
+        let kept =
+            format!("SELECT count(*) FROM party WHERE session = '{hers}' AND number IS NOT NULL");
+        assert_eq!(number(&server, &kept), u64::from(!is_his), "{way}");
+        let waits = format!("SELECT count(*) FROM recording WHERE session = '{hers}' AND erased");
+        assert_eq!(number(&server, &waits), u64::from(is_his), "{way}");
+    }
+}
+
 /// An objection since the backup can be lost. John went off file at that release or a later
 /// one, staff erased him, or the backup had nothing of him but what the stop log said. So his file is a new one. Jane was not known then.
 #[test]
@@ -3682,6 +3731,71 @@ fn a_new_file_of_somebody_whom_a_backup_knew_gets_no_basis_to_which_they_can_obj
             assert_eq!(number(&server, sql), 4);
         }
     }
+}
+
+/// The copy is from before John was first on file, and he has no contact. So only the acts of a release
+/// can say that an objection of his can be lost: of that one, or of a later one that took him off file.
+#[test]
+fn a_release_says_whose_file_was_unsure_also_in_a_copy_without_them() {
+    for way in ["on-file", "off-file"] {
+        let mut server = Server::plain(&format!("unsure-known-{way}"), &with_basis());
+        let before = copy(&mut server);
+        server.put(JOHN, &json!([]));
+        let his = server.call(Some(JOHN), JOHNS_NUMBER);
+        let path = log(&server);
+        let good = if way == "on-file" {
+            let good = std::fs::read(&path).expect("the stop log");
+            server.restart(|_| std::fs::write(&path, "1 - x y\n").expect("written"));
+            good
+        } else {
+            let older = copy(&mut server);
+            erase_john(&server);
+            let good = close_beside(&mut server, &older);
+            withdraw(&server, &his, 0);
+            good
+        };
+        std::fs::write(&path, [&good[..], b"1 - x y\n"].concat()).expect("written");
+        assert!(!is_ready(&server));
+        let release = json!({"by": "A. Clerk", "reason": "looked at it", "database": "restored"});
+        if let Err(refused) = server.open(&release) {
+            panic!("{refused:?}");
+        }
+        for stage in ["in use", "the copy"] {
+            if stage == "the copy" {
+                server.restart(|files| files.restore(&before));
+                assert!(is_ready(&server));
+            }
+            for is_new in [true, false] {
+                let person = if is_new { "per_jane" } else { JOHN };
+                server.put(person, &json!([]));
+                let call = server.call(Some(person), JANES_NUMBER);
+                let kept = server.ask(&call, "call-data")["other_basis"].to_string();
+                assert_eq!(kept.contains("fraud"), is_new, "{way} {stage} {person}: {kept}");
+            }
+        }
+    }
+}
+
+/// The stop log has the erasure of John, whose name the line had. The closed server heard that somebody
+/// else is on it, and its database is a copy from before both.
+#[test]
+fn a_line_of_somebody_erased_that_gets_another_name_at_the_closed_server_has_two_stories() {
+    let (mut server, call) = with_john("erased-and-another");
+    server.put("per_jane", &json!([]));
+    let line = format!("/v1/sessions/{call}/parties/0");
+    let older = copy(&mut server);
+    server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+    erase_john(&server);
+    let good = close_beside(&mut server, &older);
+    server.post("switchboard", &line, &json!({"taken_for": "per_jane"})).expect("named");
+    let (answer, stories) = {
+        std::fs::write(log(&server), &good).expect("written");
+        release_told(&server)
+    };
+    assert!(answer["in_doubt"].to_string().contains(&call), "{answer} {stories}");
+    server.advance(MINUTE);
+    server.press(&call, 0, &json!({"record": true})).expect("filed");
+    assert!(!server.is_yes(&call, "record"));
 }
 
 #[test]
