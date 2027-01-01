@@ -20,9 +20,9 @@ and a package for Debian and Ubuntu.
 
 ```bash
 arch=$(dpkg --print-architecture)
-gh release download consent-client-v0.4.2 --repo NormB/consent-server
+gh release download consent-client-v0.5.0 --repo NormB/consent-server
 sha256sum -c --ignore-missing SHA256SUMS
-sudo apt install "./consent-client_0.4.2-1_$arch.deb"
+sudo apt install "./consent-client_0.5.0-1_$arch.deb"
 ```
 
 The library alone, without the command: `cargo add consent-client --no-default-features`.

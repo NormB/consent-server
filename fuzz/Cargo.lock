@@ -182,11 +182,11 @@ dependencies = [
 
 [[package]]
 name = "consent"
-version = "0.4.1"
+version = "0.5.0"
 
 [[package]]
 name = "consent-client"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "rustix",
  "rustls",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "consent-server"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "aws-lc-rs",
  "base64",

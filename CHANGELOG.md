@@ -8,13 +8,68 @@ where to read more.
 
 ## [Unreleased]
 
+### Added
+
+- **Website: a page lists the standards and drafts, each with its status.**
+  - Effect: It says who wrote a document, whether it has expired, and what is used here. A weekly check reports what changed.
+  - Docs: [Standards and drafts](https://consent-server.com/docs/standards/)
+- **Website: the pages describe the first version instead of a plan.**
+  - Effect: [Status](https://consent-server.com/docs/status/) says how to install it, what is built and what is not.
+- **Website: it says that one person's consent can be enough.**
+  - Effect: `parties` is named beside the first sentence, with both of its values.
+  - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
+- **Website: a page plays a call on your own machine, without a telephone system.**
+  - Effect: The script `try.sh` starts a trial server, and you ask and answer. You see a no, a yes and a new no.
+  - Docs: [Get started](https://consent-server.com/docs/getting-started/)
+- **Website: a page explains the first errors and each reason of a no.**
+  - Effect: It says what happened, why, and what to do. A glossary explains the words.
+  - Docs: [When something goes wrong](https://consent-server.com/docs/errors/), [glossary](https://consent-server.com/docs/glossary/)
+- **Website: three pages say how to ask, record and connect a telephone system.**
+  - Effect: Each step has a command to try, for the text, the answer, a recorder that stops, and rtpengine.
+  - Docs: [Ask people](https://consent-server.com/docs/asking/), [recorder](https://consent-server.com/docs/recorder/), [telephone system](https://consent-server.com/docs/connect/)
+- **Website: four pages say how to stop, delete, erase and restore.**
+  - Effect: Each step has a command to try, also for "that was not me" and for a broken disk.
+  - Do: Read the two words `current` and `restored` before you need them.
+  - Docs: [Stop](https://consent-server.com/docs/stop/), [disputes](https://consent-server.com/docs/disputes/), [erase](https://consent-server.com/docs/erase/), [restore](https://consent-server.com/docs/restore/)
+- **Website: five pages say how to run a server and confirm a person.**
+  - Effect: A unit for systemd, certificates, tokens, rules, and a message to a person's own telephone, each with commands.
+  - Docs: [Service](https://consent-server.com/docs/service/), [certificates](https://consent-server.com/docs/tls/), [tokens](https://consent-server.com/docs/tokens/), [rules](https://consent-server.com/docs/rules/), [confirm](https://consent-server.com/docs/confirm/)
+- **Website: a reference of all requests, error codes, commands and options.**
+  - Effect: Each request has an example, each code says what to do, and a page has the update from 0.3 to 0.4.
+  - Docs: [Requests](https://consent-server.com/docs/requests/), [codes](https://consent-server.com/docs/codes/), [commands](https://consent-server.com/docs/commands/), [update](https://consent-server.com/docs/update/)
+- **Website: pages about a restore with two stories, and about the clock.**
+  - Effect: Each number of `409 two-stories` is explained, and what a wrong clock does to the calls of that time.
+  - Docs: [Two stories](https://consent-server.com/docs/two-stories/), [the clock](https://consent-server.com/docs/service/#clock)
+- **Website: guides for Asterisk, and for Kamailio and OpenSIPS with rtpengine.**
+  - Effect: Both people of a call hear a text and press a key, and the call is recorded after a yes.
+  - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
+  - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
+
+## [consent-server 0.5.0] - 2027-01-02
+
+This release contains security fixes. Install it.
+
 ### Changed
 
+- **`consent-server`: the first start changes the format of the database, and 0.4 cannot open it.**
+  - Effect: The start prints how many more contacts get no messages, because a STOP holds for the number.
+  - Do: Stop the server and copy the data, the stop log and the tokens together before the update.
+  - Limit: The way back is all three copies. What was taken back since then has to be sent again.
+  - Docs: [Update to 0.5](https://consent-server.com/docs/update-0-5/)
+- **`consent-server`: a transcript needs a yes to the recording too.**
+  - Effect: Without it the reason is `source-missing`, also for captions that nobody stores and for what is made from a transcript.
+  - Do: Let each text that names `transcribe` name `record` too, before the update. Each start names those that do not.
+  - Limit: Calls from before the update keep the old rule for each yes of then, with `old_rule` in the answer.
+  - Docs: [A transcript](crates/consent-server/README.md#a-transcript-is-like-the-recording), [the update](crates/consent-server/README.md#before-an-update-to-05)
 - **`consent-server`: a STOP holds for the number, whoever has it, until START comes from it.**
   - Effect: `POST /v1/replies` can answer `started` and `not-stopped`. `PUT /v1/people/ID` says in `stopped` which contacts get no messages.
   - Do: Tell people that START allows messages again. Staff cannot end a STOP.
   - Limit: It also ends when the last person who had the number is erased.
   - Docs: [Put a person on file](https://consent-server.com/docs/requests/)
+- **`consent-server`: calls that 0.4 deleted wait for your staff after the update.**
+  - Effect: `GET /v1/holds` has them in `unconfirmed`, because 0.4 did not keep who recorded them. The first start says how many.
+  - Do: Look once for their files, and confirm each call.
+  - Docs: [Files of old deletions](https://consent-server.com/docs/update-0-5/#6-look-for-the-files-of-old-deletions)
 - **`consent-server`: a report of a new call can be sent twice, with a `key`.**
   - Effect: The same report within a minute gets the same session, with `already`. Else the answer is `key-used` or `bad-key`.
   - Do: Make a random key for each call, and never from the Call-ID. Update the server first: 0.4 refuses the member.
@@ -28,14 +83,6 @@ where to read more.
   - Effect: `POST /v1/sessions/ID/delete` with `by` and `reason`. It needs the right `resolve`.
   - Limit: It waits for a hold, a dispute and the end of the call, as with the digits.
   - Docs: [Delete a call](https://consent-server.com/docs/requests/#delete-call)
-- **`consent-server`: a transcript needs a yes to the recording too.**
-  - Effect: Without it the reason is `source-missing`, also for captions that nobody stores and for what is made from a transcript.
-  - Do: Let each text that names `transcribe` name `record` too, before the update. Each start names those that do not.
-  - Limit: Calls from before the update keep the old rule for each yes of then, with `old_rule` in the answer.
-  - Docs: [A transcript](crates/consent-server/README.md#a-transcript-is-like-the-recording), [the update](crates/consent-server/README.md#before-an-update-to-05)
-- **`consent`: `PurposeRule::needs_source` asks for a yes to the source.**
-  - Effect: The new reason is `Code::SourceMissing`. `Question::old_until` leaves out each yes up to a number.
-  - Docs: [`PurposeRule`](https://docs.rs/consent/latest/consent/struct.PurposeRule.html)
 - **`consent-server`: a yes for less that is refused ends the yes for more.**
   - Effect: After "a summary only" that came too late, the call is a no. The refusal names the noes in `records`.
   - Do: Ask again after each refused yes. After `late`, wait more than 10 seconds.
@@ -94,60 +141,35 @@ where to read more.
   - Effect: `GET /v1/holds` has them with the reason `can-be-lost`, and calls with an erasure that no recorder confirmed. Also after a backup.
   - Do: Look at each. Leave the hold on if the recording has to be kept, and end it with this reason if not.
   - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
-- **`consent-server`: the first start changes the format of the database, and 0.4 cannot open it.**
-  - Effect: The start prints how many more contacts get no messages, because a STOP holds for the number.
-  - Do: Stop the server and copy the data, the stop log and the tokens together before the update.
-  - Limit: The way back is all three copies. What was taken back since then has to be sent again.
-  - Docs: [Update to 0.5](https://consent-server.com/docs/update-0-5/)
-- **`consent-server`: calls that 0.4 deleted wait for your staff after the update.**
-  - Effect: `GET /v1/holds` has them in `unconfirmed`, because 0.4 did not keep who recorded them. The first start says how many.
-  - Do: Look once for their files, and confirm each call.
-  - Docs: [Files of old deletions](https://consent-server.com/docs/update-0-5/#6-look-for-the-files-of-old-deletions)
 
 ### Added
 
 - **`consent-server`: the unit takes more options from `CONSENT_OPTIONS`.**
   - Effect: `--name` needs two lines in a file of your own, and no copy of the whole command.
   - Docs: [The unit](https://consent-server.com/docs/service/#4-the-unit)
-- **`consent-server`, `consent-client`: a recorder hears which files have to go after the call.**
+- **`consent-server`: a recorder hears which files have to go after the call.**
   - Effect: `consent-client watch` starts your command with `deleted`, `held` or `check`, and tells the server when a file is gone.
   - Do: Start the server with `--name`, make a token with `--recorder`, and name the recorder in each report. After a restore, `--after-restore`.
   - Limit: What an erasure means for a file you decide. Without `watch` each deletion waits for your staff in `unconfirmed` of `/v1/holds`.
   - Docs: [Delete the files afterwards](https://consent-server.com/docs/files/)
-- **Website: a page lists the standards and drafts, each with its status.**
-  - Effect: It says who wrote a document, whether it has expired, and what is used here. A weekly check reports what changed.
-  - Docs: [Standards and drafts](https://consent-server.com/docs/standards/)
-- **Website: the pages describe the first version instead of a plan.**
-  - Effect: [Status](https://consent-server.com/docs/status/) says how to install it, what is built and what is not.
-- **Website: it says that one person's consent can be enough.**
-  - Effect: `parties` is named beside the first sentence, with both of its values.
-  - Docs: [What a yes means](https://consent-server.com/docs/what-a-yes-means/)
-- **Website: a page plays a call on your own machine, without a telephone system.**
-  - Effect: The script `try.sh` starts a trial server, and you ask and answer. You see a no, a yes and a new no.
-  - Docs: [Get started](https://consent-server.com/docs/getting-started/)
-- **Website: a page explains the first errors and each reason of a no.**
-  - Effect: It says what happened, why, and what to do. A glossary explains the words.
-  - Docs: [When something goes wrong](https://consent-server.com/docs/errors/), [glossary](https://consent-server.com/docs/glossary/)
-- **Website: three pages say how to ask, record and connect a telephone system.**
-  - Effect: Each step has a command to try, for the text, the answer, a recorder that stops, and rtpengine.
-  - Docs: [Ask people](https://consent-server.com/docs/asking/), [recorder](https://consent-server.com/docs/recorder/), [telephone system](https://consent-server.com/docs/connect/)
-- **Website: four pages say how to stop, delete, erase and restore.**
-  - Effect: Each step has a command to try, also for "that was not me" and for a broken disk.
-  - Do: Read the two words `current` and `restored` before you need them.
-  - Docs: [Stop](https://consent-server.com/docs/stop/), [disputes](https://consent-server.com/docs/disputes/), [erase](https://consent-server.com/docs/erase/), [restore](https://consent-server.com/docs/restore/)
-- **Website: five pages say how to run a server and confirm a person.**
-  - Effect: A unit for systemd, certificates, tokens, rules, and a message to a person's own telephone, each with commands.
-  - Docs: [Service](https://consent-server.com/docs/service/), [certificates](https://consent-server.com/docs/tls/), [tokens](https://consent-server.com/docs/tokens/), [rules](https://consent-server.com/docs/rules/), [confirm](https://consent-server.com/docs/confirm/)
-- **Website: a reference of all requests, error codes, commands and options.**
-  - Effect: Each request has an example, each code says what to do, and a page has the update from 0.3 to 0.4.
-  - Docs: [Requests](https://consent-server.com/docs/requests/), [codes](https://consent-server.com/docs/codes/), [commands](https://consent-server.com/docs/commands/), [update](https://consent-server.com/docs/update/)
-- **Website: pages about a restore with two stories, and about the clock.**
-  - Effect: Each number of `409 two-stories` is explained, and what a wrong clock does to the calls of that time.
-  - Docs: [Two stories](https://consent-server.com/docs/two-stories/), [the clock](https://consent-server.com/docs/service/#clock)
-- **Website: guides for Asterisk, and for Kamailio and OpenSIPS with rtpengine.**
-  - Effect: Both people of a call hear a text and press a key, and the call is recorded after a yes.
-  - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
-  - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
+
+## [consent-client 0.5.0] - 2027-01-02
+
+### Added
+
+- **`consent-client`: `watch` has files deleted whose call was deleted.**
+  - Effect: It starts your command with `deleted`, `held` or `check`, and tells the server when a file is gone.
+  - Do: Give it a token made with `--recorder`, and the name of the server. After a restore, look first, then `--after-restore`.
+  - Limit: It needs a server from 0.5.0 with `--name`. What an erasure means for a file you decide.
+  - Docs: [Delete the files afterwards](https://consent-server.com/docs/files/)
+
+## [consent 0.5.0] - 2027-01-02
+
+### Changed
+
+- **`consent`: `PurposeRule::needs_source` asks for a yes to the source.**
+  - Effect: The new reason is `Code::SourceMissing`. `Question::old_until` leaves out each yes up to a number.
+  - Docs: [`PurposeRule`](https://docs.rs/consent/latest/consent/struct.PurposeRule.html)
 
 ## [consent-server 0.4.3] - 2027-01-01
 
