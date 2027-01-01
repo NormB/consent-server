@@ -1811,7 +1811,11 @@ impl Told {
                 let Ok(place) = place.parse::<usize>() else { return };
                 let spot = ((*call).to_owned(), place);
                 // A closed server can put the call in doubt instead, and does not say which it was.
-                if !is_good && name.is_some() && (is_child || self.is_closed) {
+                let is_unsure = self.is_closed
+                    && answer.as_ref().is_err_and(|(_, code, ..)| {
+                        matches!(code.as_str(), "unknown-person" | "known")
+                    });
+                if !is_good && name.is_some() && (is_child || is_unsure) {
                     self.files.vague.insert(spot);
                     return;
                 }
