@@ -405,7 +405,7 @@ decision that got a no before.
 | SRV-402 | After a restore of the server a client MUST do nothing until somebody has looked, and then forget what waited and read the list from its beginning. | `after_a_restore_nothing_is_done_until_somebody_has_looked` |
 | SRV-403 | A client MUST give a command only a name that has the form of a session. | `only_a_name_of_a_call_becomes_an_argument` |
 | SRV-404 | A client MUST do nothing at the word of a server whose journal is shorter than it was. | `a_list_of_an_older_copy_is_not_taken` |
-| SRV-405 | A hold, a dispute or two stories MUST keep the recording also on a server that lacks the call. | `what_keeps_a_file_keeps_it_when_the_copy_lacks_the_call` |
+| SRV-405 | A hold, a dispute or two stories MUST keep the recording also on a server that lacks the call. A dispute about everything that is in somebody's name does not keep one there that its recorder has removed already. | `what_keeps_a_file_keeps_it_when_the_copy_lacks_the_call` |
 | SRV-406 | A `detail` or `days` that is there twice MUST count as the one for less. | `a_term_that_is_there_twice_is_the_one_for_less` |
 | SRV-407 | A dispute of a person whom a release takes off file MUST stay open without the name, and keep the recording until staff close it. | `a_dispute_of_somebody_who_goes_off_file_still_keeps_the_recording` |
 | SRV-408 | A yes for all calls whose own call is deleted MUST be no yes any more when staff find somebody else in a dispute about all calls, and MUST go on limiting the other ones (LIB-433). | `a_yes_that_nobody_can_place_is_no_yes_and_still_limits` |
@@ -416,6 +416,7 @@ decision that got a no before.
 | SRV-413 | A name that a closed server hears for a line without one, of somebody whom it does not know, MUST count after the release if the stop log knows them. | `a_name_that_a_closed_server_hears_counts_after_the_release` |
 | SRV-414 | If the stop log does not know them either, nothing MUST have the name, and the line MUST get it when they are on file, unless it has another one by then. | `a_name_of_nobody_waits_until_they_are_on_file` |
 | SRV-415 | If a closed server lacks the call, the line or the reference of a no, a dispute, an objection, a hold or a report, it MUST answer 503 `not-ready`, say that nothing was kept, and keep nothing. | `a_closed_server_says_that_it_kept_nothing_about_what_it_lacks` |
+| SRV-416 | If a closed server hears two names for one line, and the stop log alone knows both, the line MUST get none of them, and each answer about this call MUST be no for good. | `two_names_that_a_closed_server_does_not_know_allow_nothing_in_this_call` |
 | SRV-371 | A closed server MUST take it too, for the time after the release and for each other copy. | `a_closed_server_hears_a_yes_for_less_too` |
 | SRV-338 | A call whose data was removed MUST get nobody and no answer by a release. | `nobody_joins_a_call_that_was_removed` |
 | SRV-190 | Each answer for `call-data` MUST say how many places the conversation has, and which of them are programs, as long as this is stored. | `the_answers_for_call_data_say_who_is_there` |

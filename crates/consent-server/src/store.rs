@@ -2141,6 +2141,7 @@ impl Store {
                 acts.extend(self.lines_with_another(&person, &mark, now)?);
             }
         }
+        self.doubt_lines_of_two(&mut acts, now);
         self.do_acts(now, &acts, Vec::new(), |change| {
             change.db.execute("UPDATE mark SET said = 1", [])?;
             Ok(())

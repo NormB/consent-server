@@ -486,7 +486,7 @@ async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
 }
 
 fn number(text: &str) -> Result<usize, Refusal> {
-    text.parse().map_err(|_| Refusal::new(404, "unknown-party", "a party has a number"))
+    text.parse().map_err(|_| Refusal::new(404, "not-found", "a party has a number"))
 }
 
 struct Asked<'a> {

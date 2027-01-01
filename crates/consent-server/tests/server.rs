@@ -2957,6 +2957,41 @@ fn a_closed_server_says_that_it_kept_nothing_about_what_it_lacks() {
     assert_eq!(gone, Err((404, "unknown-session".to_owned())));
 }
 
+/// Both are on file since the copy, and the second one said no to all calls. Whose id sorts first says
+/// nothing about that.
+#[test]
+fn two_names_that_a_closed_server_does_not_know_allow_nothing_in_this_call() {
+    for (name, first, second) in
+        [("two-up", "per_aaa", "per_zzz"), ("two-down", "per_zzz", "per_aaa")]
+    {
+        let mut server = where_one_is_enough(name);
+        let call = server.call(None, JANES_NUMBER);
+        server.press(&call, 0, &yes()).expect("filed");
+        server.stop();
+        let backup = server.files.back_up();
+        server.restart(|_| ());
+        for person in [first, second] {
+            server.put(person, &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
+        }
+        stop(&server, &server.call(Some(second), JANES_NUMBER), 0);
+        let good = close_with(&mut server, &backup);
+        let line = format!("/v1/sessions/{call}/parties/0");
+        for person in [first, second] {
+            let answer = server.post("switchboard", &line, &json!({"taken_for": person}));
+            assert_eq!(answer, Err((404, "unknown-person".to_owned())), "{name}");
+        }
+        release_with(&server, &good);
+        for is_copy in [false, true] {
+            if is_copy {
+                server.restart(|files| files.restore(&backup));
+            }
+            server.advance(MINUTE);
+            _ = server.press(&call, 0, &yes());
+            assert!(!server.is_yes(&call, "record"), "{name}, the copy: {is_copy}");
+        }
+    }
+}
+
 /// The server has this copy, and a stop log that it cannot read. Returns the good one.
 fn close_with(server: &mut Server, copy: &std::path::Path) -> Vec<u8> {
     let path = server.files.place.join("stop-log").join("stops.log");

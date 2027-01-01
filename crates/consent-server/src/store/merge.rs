@@ -812,6 +812,23 @@ impl Store {
         }
     }
 
+    /// Two names wait for one line, and the stop log knows both. The line gets none of them, and nobody can
+    /// say whose no counts there.
+    pub(super) fn doubt_lines_of_two(&self, acts: &mut Vec<Act>, now: u64) {
+        let mut names: BTreeMap<Spot, usize> = BTreeMap::new();
+        let line = |act: &Act| match act {
+            Act::TakenFor { session, party, .. } => Some((session.clone(), *party)),
+            _ => None,
+        };
+        for line in acts.iter().filter_map(line) {
+            *names.entry(line).or_default() += 1;
+        }
+        names.retain(|_, count| *count > 1);
+        acts.retain(|act| line(act).is_none_or(|line| !names.contains_key(&line)));
+        let held = Some(self.act_time(now));
+        acts.extend(names.into_keys().map(|(session, _)| Act::InDoubt { session, held }));
+    }
+
     /// The closed server heard two names for these lines, and the first one is somebody whom the stop log
     /// knows. Nobody can say whose no counts there.
     pub(super) fn lines_with_another(

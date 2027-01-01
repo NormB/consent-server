@@ -273,6 +273,27 @@ fn what_keeps_a_file_keeps_it_when_the_copy_lacks_the_call() {
         assert!(news.contains(&(call.clone(), "deleted".to_owned())), "{way}: {news:?}");
         assert_eq!(agreed(&server, &call).get("held"), None, "{way}");
     }
+    nothing_keeps_a_file_that_is_gone();
+}
+
+/// The recorder said that it is gone, before anybody disputed anything.
+fn nothing_keeps_a_file_that_is_gone() {
+    let mut server = start("changes-lacks-gone");
+    server.stop();
+    let backup = server.files.back_up();
+    server.restart(|_| ());
+    let begun = server.call(Some(JOHN), JOHNS_NUMBER);
+    let gone = call(&server, "a@pbx", Some("relay-1"));
+    server.john_confirms(&begun, &json!({"party": 0, "link": true}));
+    delete(&server, &gone);
+    done(&server, &gone, "deleted", &place(&server, &gone)).expect("taken");
+    let whose = json!({"session": begun, "party": 0});
+    server.post("website", "/v1/disputes", &whose).expect("opened");
+    server.restart(|files| files.restore(&backup));
+    let answer = agreed(&server, &gone);
+    assert_eq!((&answer["state"], answer.get("held")), (&json!("deleted"), None));
+    assert_eq!(answer["recording_removed"], true);
+    assert_eq!(word(&server, &gone), None);
 }
 
 /// The word is another one than for a deletion, and what the other party says later comes too.

@@ -922,7 +922,10 @@ closed as well, and needs the same word.
 
 If the closed server took something, and the stop log has other acts from after the backup, they can contradict
 each other: one of them erased somebody of whom the other one has something since, or both say who is on one
-line. The server does not guess. The release gets 409 `two-stories`, nothing is done, and `two_stories` has:
+line. A name that this server did not know counts for that too: if the stop log has anything else about the same
+line, that is two stories. After the release, `DELETE /v1/people/ID` removes a name that still waits, so no line
+gets it later. It does not end the doubt of a call. The server does not guess. The release gets 409
+`two-stories`, nothing is done, and `two_stories` has:
 
 | Number | What it counts |
 |---|---|
