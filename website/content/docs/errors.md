@@ -59,7 +59,8 @@ wrong.
 
 ### `command not found` {#command-not-found}
 
-Your shell does not find the program. `cargo` puts programs into `~/.cargo/bin`. Look whether they are there:
+Your shell does not find the program. If you unpacked it as in [get started](@/docs/getting-started.md#1-install-the-programs), it is known in that terminal
+only: type the line with `export PATH` again in each new one, in the same directory. `cargo` puts programs into `~/.cargo/bin`. Look whether they are there:
 `ls ~/.cargo/bin/consent-*`. If they are, that directory is missing in your `PATH`:
 `export PATH="$HOME/.cargo/bin:$PATH"` adds it for this terminal. If they are not, the installation did not
 end well: run it again and read its last lines.

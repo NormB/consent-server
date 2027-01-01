@@ -237,6 +237,12 @@ def in_container(target, *command):
     )  # fmt: skip
 
 
+def remove_older(release, crate):
+    """An archive of another version beside the new one would be taken for one of this release."""
+    for file in release.glob(f"{crate}[-_][0-9]*"):
+        file.unlink()
+
+
 def build(crate):
     if crate not in CRATES:
         raise Refused(f"{crate} has no program")
@@ -284,6 +290,7 @@ def build(crate):
         for unit in sorted((ROOT / "packaging" / "systemd").glob("*.service")):
             files[f"systemd/{unit.name}"] = (0o644, unit.read_bytes())
     release, arch = WORK / "release", ARCHES[target.split("-")[0]]
+    remove_older(release, crate)
     write_archive(release / f"{base}.tar.gz", {f"{base}/{name}": file for name, file in files.items()}, time)
     package = f"{crate}_{debian_version(version)}_{arch}.deb"
     write_debian_package(release / package, debian_files(crate, version, arch, files), time)

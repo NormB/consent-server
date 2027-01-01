@@ -72,7 +72,8 @@ consent_not_ready{reason="clock-behind"} 0
 consent_not_ready{reason="clock-ahead"} 0
 ```
 
-For a [real server](@/docs/service.md), add the option to the unit: `sudo systemctl edit --full consent-server`. The port is not 9090, because a Prometheus on the same machine has that one.
+The unit of a [real server](@/docs/service.md#4-the-unit) and the [container](@/docs/container.md) have the option already, with
+this port. It is not 9090, because a Prometheus on the same machine has that one.
 
 **No person, no call and no token is in the numbers.** But every program on this machine can read them, and with few calls they show
 each single answer: when it came, whether it was yes or no, and why. They stay on this machine: a Prometheus on another one needs an

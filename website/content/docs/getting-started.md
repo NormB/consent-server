@@ -14,9 +14,8 @@ happens when somebody changes their mind.
 Nothing is recorded here, and no telephone rings. For real calls you have to build the part that you play here as the
 telephone system: [what you have to build](@/docs/about.md#what-you-have-to-build).
 
-**You need** Linux or another Unix, two terminals, `curl`, and `jq`, which reads JSON. The programs are built on
-your machine. For that you need [Rust](https://rustup.rs/) 1.89 or later and a C compiler. On Debian and
-Ubuntu, `sudo apt install build-essential curl jq` gets all but Rust.
+**You need** Linux on x86_64 or aarch64, two terminals, `curl`, and `jq`, which reads JSON. On Debian and Ubuntu,
+`sudo apt install curl jq` gets both. On another Unix, [build the programs with cargo](@/docs/install.md#cargo).
 
 A box with the label **Run** has a command to type or to copy. The box **Output** below it shows what the command
 prints. `<words>` stands for text that is different for you, and `…` for lines that you do not need now. If there
@@ -26,12 +25,15 @@ is no box **Output**, the command prints nothing.
 
 <!-- docs-test: skip it installs the published programs, and the test runs those of this tree -->
 ```sh
-cargo install --locked consent-server
-cargo install --locked consent-client
+url=https://github.com/NormB/consent-server/releases/download
+cpu=$(uname -m)-unknown-linux-musl
+curl -fsSL $url/consent-server-v0.4.2/consent-server-0.4.2-$cpu.tar.gz | tar -xz
+curl -fsSL $url/consent-client-v0.4.2/consent-client-0.4.2-$cpu.tar.gz | tar -xz
+export PATH="$PWD/consent-server-0.4.2-$cpu:$PWD/consent-client-0.4.2-$cpu:$PATH"
 ```
 
-This takes some minutes, and prints what it builds. Do not put both names into one command: if cargo was used on this machine before, it can
-take an old version of the second one. Now both programs answer:
+This puts them into the directory where you are, for this terminal only. It is enough for a try. [Install](@/docs/install.md) has the way for a machine that
+stays, with checksums and packages. Now both programs answer:
 
 ```sh
 consent-server --version
@@ -79,8 +81,16 @@ The script prints each command before it runs it. Those are the lines that are l
 [what the script did](@/docs/by-hand.md) explains them. You need no `sudo`, only programs on this machine can
 reach the server, and all files are in the folder `consent-try`.
 
-The server keeps this terminal. **Open a second one** and go into that folder. The script has printed the `cd` line
-with the whole path. If you are in the same directory as before, this is enough:
+The server keeps this terminal. **Open a second one** and go to the same directory as before. The new terminal does not
+know the programs yet:
+
+<!-- docs-test: skip the test has the programs of this tree in its PATH -->
+```sh
+cpu=$(uname -m)-unknown-linux-musl
+export PATH="$PWD/consent-server-0.4.2-$cpu:$PWD/consent-client-0.4.2-$cpu:$PATH"
+```
+
+Then go into the folder of the trial:
 
 ```sh
 cd consent-try

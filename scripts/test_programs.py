@@ -99,6 +99,18 @@ class Programs(unittest.TestCase):
                     self.assertIn("ExecStart=/usr/bin/consent-server serve", there)
                     self.assertNotIn("/usr/local", there)
 
+    def test_the_files_of_another_version_go_and_those_of_the_other_program_stay(self):
+        with tempfile.TemporaryDirectory() as place:
+            release = pathlib.Path(place)
+            older = ("consent-server-0.4.1-aarch64-unknown-linux-musl.tar.gz", "consent-server_0.4.1-1_arm64.deb")
+            for name in (*older, "consent-client-0.4.2-aarch64-unknown-linux-musl.tar.gz", "SHA256SUMS"):
+                (release / name).touch()
+            programs.remove_older(release, "consent-server")
+            self.assertEqual(
+                sorted(file.name for file in release.iterdir()),
+                ["SHA256SUMS", "consent-client-0.4.2-aarch64-unknown-linux-musl.tar.gz"],
+            )
+
     def test_targets(self):
         self.assertEqual(programs.target_of("Linux", "x86_64"), "x86_64-unknown-linux-musl")
         for system, machine in [("Darwin", "arm64"), ("Linux", "riscv64"), ("Windows", "x86_64")]:

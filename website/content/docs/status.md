@@ -14,8 +14,8 @@ nobody outside the project has used it, and no independent audit has been made.
 
 | Crate | On crates.io |
 |---|---|
-| consent-server | [0.4.1](https://crates.io/crates/consent-server/0.4.1) |
-| consent-client | [0.4.0](https://crates.io/crates/consent-client/0.4.0) |
+| consent-server | [0.4.2](https://crates.io/crates/consent-server/0.4.2) |
+| consent-client | [0.4.2](https://crates.io/crates/consent-client/0.4.2) |
 | consent | [0.4.1](https://crates.io/crates/consent/0.4.1) |
 
 ```bash
@@ -23,7 +23,8 @@ cargo install --locked consent-server
 cargo install --locked consent-client
 ```
 
-It needs Linux or another Unix, Rust 1.89 or later and a C compiler. Every file was built and published
+This needs Linux or another Unix, Rust 1.89 or later and a C compiler. For Linux on x86_64 and aarch64 there are ready programs,
+Debian packages and a container image: [install](@/docs/install.md). Every file was built and published
 by a workflow of the repository, and
 [can be checked](https://github.com/NormB/consent-server/blob/main/RELEASING.md#checking-a-release).
 
