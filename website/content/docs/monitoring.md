@@ -1,7 +1,7 @@
 +++
 title = "Monitoring"
 description = "Who hears of it when every answer is no: one command, numbers for Prometheus, and alarms to begin with."
-weight = 29
+weight = 30
 
 [extra]
 group = "run"
