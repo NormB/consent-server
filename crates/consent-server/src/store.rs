@@ -489,6 +489,23 @@ fn tell_of_transcripts(db: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// An earlier version did not keep who recorded a call that it deleted.
+fn tell_of_files(db: &Connection) -> Result<(), Error> {
+    let sql = format!(
+        "SELECT count(*) FROM recording WHERE recorder IS NULL AND {}",
+        keep::unconfirmed()
+    );
+    let count: u64 = db.query_row(&sql, [], |row| row.get(0))?;
+    if count > 0 {
+        eprintln!(
+            "consent-server: {count} calls were deleted before the update, and nothing says who \
+             recorded them, so no recorder hears of them. Look for their files, and confirm each \
+             call: GET /v1/holds has them in unconfirmed"
+        );
+    }
+    Ok(())
+}
+
 /// A STOP holds for its number, whoever has it. 0.4 filed it for the contact alone, and removed one
 /// that had ended by its age, so what the acts have of such a contact is filed again. An act that is
 /// blank or cannot be read says nothing here, and the start judges it later.
@@ -548,6 +565,7 @@ fn upgrade(db: &mut Connection, keys: &StoreKeys) -> Result<(), Error> {
     if steps.contains(&FORMAT_5) {
         stop_numbers(&transaction, keys)?;
         tell_of_transcripts(&transaction)?;
+        tell_of_files(&transaction)?;
     }
     transaction.pragma_update(None, "user_version", FORMAT)?;
     crash_point("in-upgrade");

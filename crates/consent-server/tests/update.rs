@@ -258,9 +258,14 @@ fn an_update_that_is_cut_off_leaves_the_database_as_it_was() {
         let before = format(&files);
         assert_eq!(before.0, number);
         let mut server = files.serve_with(env!("CARGO_BIN_EXE_consent-server"));
-        server.env("CONSENT_SERVER_TEST_CRASH", "in-upgrade").stderr(Stdio::null());
-        let status = server.status().expect("the program runs");
-        assert_eq!(status.signal(), Some(6), "{version}: it was to end in the update");
+        server.env("CONSENT_SERVER_TEST_CRASH", "in-upgrade").stderr(Stdio::piped());
+        let ended = server.output().expect("the program runs");
+        assert_eq!(ended.status.signal(), Some(6), "{version}: it was to end in the update");
+        // The recorder of a deleted call is not known from before, so staff have to hear of it.
+        if version == "0.4.1" {
+            let log = String::from_utf8_lossy(&ended.stderr);
+            assert!(log.contains(": 1 calls were deleted before the update"), "{log}");
+        }
         assert_eq!(format(&files), before, "{version}");
         // The next start does all of it.
         let mut server = Server::on(files, 0);
