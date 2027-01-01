@@ -1326,7 +1326,7 @@ type Days = [(i64, bool); 3];
 fn wrong_days(how: &str, way: &str, days: Days) -> Vec<String> {
     let rules = format!("{RULES}[keep]\nrecord_days = 10\n");
     let mut server = Server::plain(
-        &format!("same-day-{}-{}", how.replace(' ', "-"), way.replace(' ', "-")),
+        &format!("same-day-{}-{}", how.replace([' ', ','], "-"), way.replace(' ', "-")),
         &rules,
     );
     server.john_is_known();
@@ -1338,7 +1338,9 @@ fn wrong_days(how: &str, way: &str, days: Days) -> Vec<String> {
     }
     let mut all = said(&server.time(), 0, "record", true);
     all["scope"] = "all".into();
-    send(&server, &other, &all).expect("filed");
+    if how != "somebody else, and nothing for all" {
+        send(&server, &other, &all).expect("filed");
+    }
     server.advance(MINUTE);
     let older = copy(&mut server);
     let path = log(&server);
@@ -1349,7 +1351,7 @@ fn wrong_days(how: &str, way: &str, days: Days) -> Vec<String> {
     tell(&server, &call, "end");
     match how {
         "erased" => erase_john(&server),
-        "somebody else" => {
+        "somebody else" | "somebody else, and nothing for all" => {
             let opened = dispute(&server, &call, 0);
             close(&server, &opened, &json!({"calls": [call]})).expect("closed");
         }
@@ -1410,6 +1412,10 @@ fn a_call_ends_on_the_same_day_in_a_copy_that_lacks_its_last_yes() {
         for way in ["in use", "a copy", "a copy twice"] {
             wrong.extend(wrong_days(how, way, days));
         }
+    }
+    // The yes has no act of its own, and the stop log has it since the name went.
+    for way in ["in use", "a copy", "a copy twice"] {
+        wrong.extend(wrong_days("somebody else, and nothing for all", way, over));
     }
     for way in ["a release of the copy", "a release of the other story"] {
         wrong.extend(wrong_days("nothing", way, over));

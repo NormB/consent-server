@@ -318,7 +318,7 @@ impl Change<'_> {
     /// The call stays as long as with the yes for less, if somebody filed that. This copy can need no no in
     /// its place, and then nothing else says so.
     pub(super) fn keep_end(&self, act: &Act) -> Result<(), Refusal> {
-        if let Act::CutDown { about, until, why: LessWord::Filed, .. } = act {
+        if let Act::CutDown { about, until, why: LessWord::Filed | LessWord::NameGoes, .. } = act {
             let sql = "UPDATE session SET ends = max(ends, ?2) WHERE id = ?1";
             self.db.execute(sql, params![about.session(), until])?;
         }

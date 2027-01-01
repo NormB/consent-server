@@ -4478,8 +4478,10 @@ impl Told {
                 });
                 let end = ends.map(|yes| yes.said).chain(line.left).min().unwrap_or(u64::MAX);
                 // Somebody who was not in the call yet is not in what was kept until then.
-                // If the clock was wrong it was said before somebody set it right.
-                let said = no.settled.map_or(no.said, |(_, at)| at.min(no.said)).max(line.joined);
+                // If the clock was wrong it was said before somebody set it right. One that only kept its
+                // own time counts from its call, as it did before.
+                let set = no.settled.filter(|(_, at)| *at < no.time);
+                let said = set.map_or(no.said, |(_, at)| at.min(no.said)).max(line.joined);
                 let is_beside =
                     |(from, until): &&(u64, u64)| said.max(*from) + APART_MS < end.min(*until);
                 if let Some((from, until)) = intervals.iter().find(is_beside) {

@@ -450,7 +450,7 @@ impl Open {
 /// The conversations whose last yes or no ended before ?1, and that nothing keeps. After a restore a
 /// dispute about all that a person said keeps none that was older than ?2 when it was opened: that was
 /// gone then, and is only there again in the copy. Nor does it keep one by a no that only the restore
-/// made. But it keeps one of theirs with a yes for less that only the stop log has.
+/// made, if that is not from before the update: 0.4 kept it. But it keeps one of theirs with a yes for less that only the stop log has.
 fn old_calls() -> String {
     format!(
         "FROM session s WHERE coalesce(s.hold, s.stories) IS NULL AND coalesce(s.ended, s.began) < ?1
@@ -459,7 +459,8 @@ fn old_calls() -> String {
                 SELECT session AS reached, 0 AS opened FROM dispute WHERE closed IS NULL
                 UNION ALL SELECT r.session, {OPENED} FROM dispute x JOIN disputed d ON d.dispute = x.id
                     JOIN record r ON r.seq = d.record JOIN event e USING (seq)
-                    WHERE x.closed IS NULL AND e.body ->> '$.record.by' IS NOT 'cut-down'
+                    WHERE x.closed IS NULL AND (e.body ->> '$.record.by' IS NOT 'cut-down'
+                        OR r.seq <= (SELECT old_until FROM head))
                 UNION ALL SELECT r.origin, {OPENED} FROM dispute x JOIN disputed d ON d.dispute = x.id
                     JOIN record r ON r.seq = d.record WHERE x.closed IS NULL
                 UNION ALL SELECT p.session, {OPENED} FROM dispute x JOIN party p USING (person)

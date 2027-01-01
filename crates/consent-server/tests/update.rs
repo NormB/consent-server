@@ -375,23 +375,39 @@ fn a_transcript_agreed_to_before_the_update_counts_in_its_call() {
 }
 
 /// With ten days in the rules, what 0.4.3 filed in the place of a lost yes keeps its call from that time on, and
-/// an open dispute about it as long as it is open, as in 0.4.3 itself.
+/// an open dispute about it as long as it is open, as in 0.4.3 itself. So does one about all that he said, if
+/// staff find after the update that it was not him on that line.
 #[test]
 fn a_no_that_0_4_3_filed_in_the_place_of_a_yes_keeps_its_call_as_long() {
     let made = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/made-by-0.4.3/calls.json");
     let made: Value =
         serde_json::from_str(&std::fs::read_to_string(made).expect("the calls")).expect("JSON");
     let ahead = ahead(made["time"].as_u64().expect("a time"));
-    let server = Server::on(files("update-0.4.3", "0.4.3", "data"), ahead);
-    for (days, stays) in [(6, true), (3, true), (2, false)] {
-        server.advance(days * DAY);
-        if !server.is_ready() {
-            server.confirm_time();
+    for is_nameless in [false, true] {
+        let server =
+            Server::on(files(&format!("update-0.4.3-{is_nameless}"), "0.4.3", "data"), ahead);
+        if is_nameless {
+            let call = &made["calls"]["disputed"];
+            let body = json!({"session": call, "party": 0, "about": call});
+            let opened = server.post("website", "/v1/disputes", &body).expect("a dispute");
+            let path =
+                format!("/v1/disputes/{}/close", opened["dispute"].as_str().expect("a name"));
+            let body = json!({
+                "by": "A. Clerk", "reason": "asked", "outcome": "other-person", "calls": [call],
+            });
+            server.post("staff", &path, &body).expect("closed");
         }
-        for (name, is_there) in [("disputed", true), ("agreed", stays)] {
-            let ask = json!({"purpose": "record", "session": made["calls"][name], "used_by": "x"});
-            let told = server.post("recorder", "/v1/decisions", &ask);
-            assert_eq!(told.is_ok(), is_there, "{name}, {days} days later: {told:?}");
+        for (days, stays) in [(6, true), (3, true), (2, false)] {
+            server.advance(days * DAY);
+            if !server.is_ready() {
+                server.confirm_time();
+            }
+            for (name, is_there) in [("disputed", true), ("agreed", stays)] {
+                let ask =
+                    json!({"purpose": "record", "session": made["calls"][name], "used_by": "x"});
+                let told = server.post("recorder", "/v1/decisions", &ask);
+                assert_eq!(told.is_ok(), is_there, "{name}, {days} days later: {told:?}");
+            }
         }
     }
 }
