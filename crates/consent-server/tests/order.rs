@@ -2217,7 +2217,7 @@ fn a_dispute_about_a_call_reaches_both_names_that_its_line_had() {
     dispute(&server, &call, 0);
     // A line without a name has only the one for this line of this call.
     let about = json!({"session": nobody, "party": 0, "about": nobody});
-    assert_eq!(server.post("website", "/v1/disputes", &about), refused(404, "unknown-party"));
+    assert_eq!(server.post("website", "/v1/disputes", &about), refused(503, "not-ready"));
     let as_always = json!({"session": nobody, "party": 0});
     server.post("website", "/v1/disputes", &as_always).expect("a dispute");
     std::fs::write(log(&server), &good).expect("written");

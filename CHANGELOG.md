@@ -48,6 +48,14 @@ where to read more.
   - Effect: It comes with `PUT /v1/people/ID`. Their no counts from when it was said, for `/agreed` too.
   - Limit: A line that has another name by then keeps that. A no of 0.4 without a time counts from the request.
   - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
+- **`consent-server`: a closed server says if it kept nothing of a no.**
+  - Effect: If it lacks the call, the line or the reference, the answer is 503 `not-ready`, and not 404.
+  - Do: Send the request again after the release. For a call that began since the backup, say it on another line of that person.
+  - Docs: [Restore](https://consent-server.com/docs/restore/)
+- **`consent-server`: a name that a closed server does not know waits for its person.**
+  - Effect: After the release the line gets it if the stop log knows them, else when they are on file. Their no then counts.
+  - Limit: If two names came for one line, the call can be no for good, and `GET /v1/holds` has it.
+  - Docs: [Restore](https://consent-server.com/docs/restore/)
 - **`consent-server`: after a release that loses acts, calls deleted since then are on hold.**
   - Effect: `GET /v1/holds` has them with the reason `can-be-lost`. That also happens when a backup opens the server.
   - Do: Look at each. Leave the hold on if the recording has to be kept, and end it with this reason if not.

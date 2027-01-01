@@ -2135,9 +2135,10 @@ impl Store {
             let words: Option<String> =
                 self.db.query_row(sql, [code], |row| row.get(0)).optional()?;
             if words.is_some()
-                && let Some(mark) = self.mark_of(&person)?
+                && let Some(mark) = self.any_mark_of(&person)?
             {
                 acts.extend(self.acts_of_mark(&person, &mark, rules, now)?);
+                acts.extend(self.lines_with_another(&person, &mark, now)?);
             }
         }
         self.do_acts(now, &acts, Vec::new(), |change| {
@@ -3482,9 +3483,11 @@ impl Change<'_> {
     fn mark(&mut self, code: &str, new: &Mark) -> Result<(), Refusal> {
         let sql = "SELECT words FROM mark WHERE person = ?1";
         let words: Option<String> = self.db.query_row(sql, [code], |row| row.get(0)).optional()?;
-        let mut mark: Mark = words
-            .map_or(Ok(Mark::default()), |words| serde_json::from_str(&words))
+        let known: Option<Mark> = words
+            .map(|words| serde_json::from_str(&words))
+            .transpose()
             .map_err(|error| Error::new(json_error::problem(&error)))?;
+        let mut mark = known.unwrap_or_else(|| new.clone());
         mark.add(new);
         // In a stop log it comes from a release that has ended, with all that it said.
         let sql = "INSERT INTO mark (person, words, said) VALUES (?1, ?2, ?3)

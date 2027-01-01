@@ -468,9 +468,9 @@ async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
                     (head.method.as_str(), || (service.rules(), service.has_end()));
                 let now = service.now();
                 let all = head.uri.path_and_query().map_or(path, |all| all.as_str());
-                return witness.around(method, all, &body, now, rules, || asked.route(path));
+                return witness.around(method, all, &body, now, rules, || asked.outcome(path));
             }
-            asked.route(path)
+            asked.outcome(path)
         };
         tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| {
             Err(Refusal::new(500, "failed", "the server could not finish this request"))
@@ -528,6 +528,31 @@ impl Asked<'_> {
     fn parameter(&self, name: &str) -> Option<&str> {
         let mut pairs = self.query.split('&').filter_map(|pair| pair.split_once('='));
         pairs.find(|(key, _)| *key == name).map(|(_, value)| value)
+    }
+
+    fn outcome(&self, path: &str) -> Outcome {
+        self.route(path).map_err(|refusal| self.or_closed(path, refusal))
+    }
+
+    /// A closed server cannot say that a call, a line or a reference is not there: it can have begun since
+    /// the backup. Whoever takes something back has to know that it was not kept. A question gets no yes
+    /// by either answer.
+    fn or_closed(&self, path: &str, refusal: Refusal) -> Refusal {
+        let is_unknown = matches!(
+            refusal.code,
+            "unknown-session"
+                | "unknown-party"
+                | "unknown-reference"
+                | "unknown-dispute"
+                | "unknown-objection"
+        );
+        let is_question = path.starts_with("/v1/decisions") || path.ends_with("/agreed");
+        if !is_unknown || is_question || self.method != Method::POST || !self.service.is_closed() {
+            return refusal;
+        }
+        let text = "the server is closed, and lacks what came since its backup. Nothing of this request \
+                    was kept: send it again after the release";
+        Refusal::new(503, "not-ready", text)
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm for each address")]

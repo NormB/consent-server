@@ -207,7 +207,7 @@ The server cannot know whether its database is the newest one:
 
 **While the server is closed, send each ["that was not me"](@/docs/disputes.md) as always, and once more with `about` and the same call.** The
 database can have another name on that line than the stop log: then the dispute is open for both after the release. If the line has no name here,
-the second one gets `404 unknown-party`, and the first one is filed.
+the second one gets `503 not-ready`, and the first one is filed.
 
 **A no still counts while the server is closed.** For a name that only the stop log has on that line, it counts from the release. But it is in the database alone, and the answer has `"second_copy":false`. So
 do not wait for days, and do not lose this database now. A no from a line that you named for one of your staff
@@ -215,10 +215,16 @@ counts for them in all calls, also without a login. Everything that could help a
 a hold. Send it again after the release. If you use [logins of staff or signed numbers](@/docs/glossary.md), report these again too: they show nothing
 if they are from before the release.
 
-**A name can put a call in doubt while the server is closed.** The switchboard names somebody whom this database does not know, or another person
-than the line has. The answer is `404 unknown-person` or `409 known`, as always. From then on each answer about this call is no, also after the
-release: the stop log can have a no of theirs. Look for these calls in `GET /v1/holds`, with the reason `two-stories`. No release names them in
-`in_doubt`, and one whose data are gone is on no hold. Begin a new call and ask again. As long as that hold is there, the call keeps its data, and nobody in it can be erased.
+**A name counts while the server is closed, also if this database does not know the person.** The answer is `404 unknown-person` as always.
+After the release the line gets the name if the stop log knows them, otherwise when you put them on file, unless it has another one by then.
+If the line has another name already, the answer is `409 known`, and each answer about this call is no from then on, also after the release.
+It is so too if two names came for one line and the stop log knows the first one. These calls are in `GET /v1/holds`, with the reason
+`two-stories`. Begin a new call and ask again.
+
+**If this database lacks the call, the line or the reference, the server keeps nothing and says so.** It can have begun since the backup.
+The answer to a no, a dispute, an objection, a hold or a report is then `503 not-ready`, and not 404. Write these requests down, and send
+them again after the release: for somebody who joined since the backup they count then. A call that began since the backup stays unknown. If
+somebody took back a yes for all calls in such a call, say it for them on the line of another call with their name.
 
 ### First look for a good copy
 

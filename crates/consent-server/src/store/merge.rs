@@ -175,6 +175,9 @@ impl Sides<'_> {
                 let says = if *again { Says::Again } else { Says::Name };
                 one(session, *party, says(self.code(person)))
             }
+            Act::Mark { person, mark } if mark.name_only => {
+                mark.lines.iter().map(|line| (line.clone(), Says::Name(person.clone()))).collect()
+            }
             Act::Left { session, party, .. }
             | Act::Child { session, party }
             | Act::Dispute { session: Some(session), party, .. } => {
@@ -306,6 +309,7 @@ impl Mark {
         self.lines.extend(other.lines.iter().cloned());
         self.lines.sort_unstable();
         self.lines.dedup();
+        self.name_only &= other.name_only;
     }
 }
 
@@ -340,6 +344,20 @@ impl Store {
         merge.erased = calls_of_erased(&there, &merge.torn);
         merge.acts = self.to_do(here, there, numbers, (&merge.torn, &nameless));
         merge.acts.extend(stopped.into_iter().map(ToFile::from));
+        // The name was heard after this erasure, so it waits all the same.
+        let erased: HashSet<String> = merge
+            .acts
+            .iter()
+            .filter_map(|one| match &one.act {
+                Act::Erase { person, .. } => Some(person.clone()),
+                _ => None,
+            })
+            .collect();
+        let again = here.iter().filter(|(_, act)| match act {
+            Act::Mark { person, mark } => mark.name_only && erased.contains(person),
+            _ => false,
+        });
+        merge.acts.extend(again.map(|(_, act)| act.clone().into()));
         Ok(merge)
     }
 
@@ -723,6 +741,7 @@ impl Store {
                 acts.push(Act::TakenFor { session, party: *party, person, again: false });
             }
         }
+        let rules = if mark.name_only { &[] } else { rules };
         let purposes: BTreeSet<&String> = rules.iter().chain(&mark.purposes).collect();
         let time = self.act_time(now);
         let heard = self.hearing(now, None);
@@ -783,8 +802,43 @@ impl Store {
         }))
     }
 
-    /// The mark of whoever has this id, if there is one.
+    /// A line for which a closed server heard a name that it does not know. The stop log can have what
+    /// they said no to, so the line gets the name when anything here is about them.
+    pub(crate) fn name_that_waits(&self, person: &str, session: &str, party: usize) -> Act {
+        let lines = vec![(session.to_owned(), party)];
+        Act::Mark {
+            person: person_code(&self.keys, person),
+            mark: Mark { lines, name_only: true, ..Mark::default() },
+        }
+    }
+
+    /// The closed server heard two names for these lines, and the first one is somebody whom the stop log
+    /// knows. Nobody can say whose no counts there.
+    pub(super) fn lines_with_another(
+        &self,
+        person: &str,
+        mark: &Mark,
+        now: u64,
+    ) -> Result<Vec<Act>, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM party WHERE session = ?1 AND place = ?2
+            AND person IS NOT NULL AND person != ?3)";
+        let mut acts = Vec::new();
+        for (session, party) in mark.lines.iter().filter(|_| mark.name_only) {
+            if self.db.query_row(sql, params![session, party, person], |row| row.get(0))? {
+                let held = Some(self.act_time(now));
+                acts.push(Act::InDoubt { session: session.clone(), held });
+            }
+        }
+        Ok(acts)
+    }
+
+    /// The mark of whoever has this id, if a release could not do for them what they said no to.
     pub(crate) fn mark_of(&self, person: &str) -> Result<Option<Mark>, Error> {
+        Ok(self.any_mark_of(person)?.filter(|mark| !mark.name_only))
+    }
+
+    /// The same, also if nothing but their name waits.
+    pub(crate) fn any_mark_of(&self, person: &str) -> Result<Option<Mark>, Error> {
         let sql = "SELECT words FROM mark WHERE person = ?1";
         let code = person_code(&self.keys, person);
         let words: Option<String> = self.db.query_row(sql, [code], |row| row.get(0)).optional()?;
@@ -795,7 +849,8 @@ impl Store {
 
     /// Whether somebody with a mark is not on file. Until then a number that nobody has can be theirs.
     pub(crate) fn has_waiting(&self, beside: Option<&str>) -> Result<bool, Error> {
-        let mut statement = self.db.prepare("SELECT person FROM mark")?;
+        let mut statement =
+            self.db.prepare("SELECT person FROM mark WHERE words ->> '$.name_only' IS NULL")?;
         let marks = statement.query_map([], |row| row.get(0))?;
         let mut marks: HashSet<String> = marks.collect::<Result<_, _>>()?;
         if !marks.is_empty() {

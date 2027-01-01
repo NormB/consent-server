@@ -303,6 +303,11 @@ impl Service {
         Err(Refusal { filed, ..Refusal::new(503, "not-ready", why.text()) })
     }
 
+    /// Whether it waits for a release.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.store().closed.is_some()
+    }
+
     pub(crate) fn metrics(&self) -> String {
         let store = self.store();
         let waiting = store.waiting_for_staff();

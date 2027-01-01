@@ -113,7 +113,7 @@ no error: its [reasons](@/docs/errors.md#reasons) are there too.
 
 | Code and status | What it means | What to do |
 |---|---|---|
-| <code id="not-ready">not-ready</code> 503 | The server is [closed](@/docs/glossary.md#closed). A no and a stop count all the same | [One of your staff has to look](@/docs/restore.md). Then send it again |
+| <code id="not-ready">not-ready</code> 503 | The server is [closed](@/docs/glossary.md#closed). A no and a stop count all the same | [One of your staff has to look](@/docs/restore.md). Then send it again. If `detail` says that nothing was kept, a no has to be sent again too |
 | <code id="no-name">no-name</code> 409 | The server has no name, and a recorder could not tell it from a copy | [Start it with `--name`](@/docs/files.md#set-it-up) |
 | <code id="not-closed">not-closed</code> 409 | The server is open, and needs no release | Nothing |
 | <code id="which-database">which-database</code> 409 | A release without a good stop log has to say which database this is | [Read this first](@/docs/restore.md) |

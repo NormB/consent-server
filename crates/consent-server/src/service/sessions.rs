@@ -328,7 +328,8 @@ impl Change<'_> {
 
     /// Whether this person has a mark and is not on file.
     fn waits(&self, person: &str) -> Result<bool, Refusal> {
-        let sql = "SELECT EXISTS (SELECT 1 FROM mark WHERE person = ?1)
+        let sql = "SELECT EXISTS (SELECT 1 FROM mark WHERE person = ?1
+                AND words ->> '$.name_only' IS NULL)
             AND NOT EXISTS (SELECT 1 FROM person WHERE id = ?2)";
         let code = person_code(self.keys, person);
         Ok(self.db.query_row(sql, [code.as_str(), person], |row| row.get(0))?)
@@ -536,6 +537,8 @@ impl Service {
                 waits = true;
                 acts.push(Act::InDoubt { session, held: Some(store.act_time(now)) });
                 acts.extend(store.line_that_waits(&person, id, place)?);
+            } else if store.closed.is_some() {
+                acts.push(store.name_that_waits(&person, id, place));
             }
         }
         let done = store.stop(now, &acts, |change| match &new.wrong {
@@ -588,7 +591,15 @@ impl Service {
                     acts.extend(store.line_that_waits(&person, id, place)?);
                 }
                 not_known = Some(ask_again());
+            } else if store.closed.is_some() {
+                acts.push(store.name_that_waits(&person, id, place));
             }
+        }
+        // It is refused, and the stop log can have taken off the one that is there.
+        let is_other = |name: &String| known.person.as_ref().is_some_and(|known| known != name);
+        if store.closed.is_some() && new.taken_for.as_ref().is_some_and(is_other) {
+            let held = Some(store.act_time(self.clock.now()));
+            acts.push(Act::InDoubt { session: id.to_owned(), held });
         }
         let filed = if acts.is_empty() {
             None

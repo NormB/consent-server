@@ -692,6 +692,7 @@ pub(crate) struct TheirCall {
 /// What waits for a person whom a release took off file, or of whom it could not tell what is
 /// theirs. They said no to each of these purposes, and to those of the rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(clippy::struct_excessive_bools, reason = "each of them is a member in the stop log")]
 pub(crate) struct Mark {
     /// There is an open dispute.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -710,6 +711,10 @@ pub(crate) struct Mark {
     /// The lines that this name was refused for while they were off file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) lines: Vec<(String, usize)>,
+    /// A closed server heard this name for the lines and did not know it. They said no to nothing by
+    /// that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) name_only: bool,
 }
 
 /// Why an act ends each yes for more.

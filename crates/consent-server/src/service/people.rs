@@ -108,7 +108,7 @@ impl Service {
         }
         store.can_remove()?;
         let is_known = store.knows(id)?;
-        let mark = store.mark_of(id)?;
+        let mark = store.any_mark_of(id)?;
         let sql = "SELECT staff FROM person WHERE id = ?1";
         let known_person: Option<bool> =
             store.db().query_row(sql, [id], |row| row.get(0)).optional()?;
@@ -278,7 +278,7 @@ impl Service {
         let mut store = self.store();
         store.can_remove()?;
         // A newer copy can have somebody whom a release took off file.
-        if !store.knows(id)? && store.mark_of(id)?.is_none() {
+        if !store.knows(id)? && store.any_mark_of(id)?.is_none() {
             return Err(Refusal::new(404, "unknown-person", "there is no such person"));
         }
         Self::held_for(&store, id)?;
