@@ -147,6 +147,36 @@ pub(super) struct Before {
     on_hold: BTreeSet<String>,
 }
 
+/// The calls whose hold staff ended before this copy was made, and that nobody put on hold since. In
+/// the copy that end stands, also if the server has the hold again from an older one.
+fn free_in(server: &Server, copy: &Path) -> BTreeSet<String> {
+    let list = std::fs::read_to_string(server.files.place.join("witness")).expect("the list");
+    let mut entries = list.lines().map(|line| {
+        let entry: Value = serde_json::from_str(line).expect("a line");
+        entry
+    });
+    let (mut free, mut is_in_copy) = (BTreeSet::new(), true);
+    while let Some(entry) = entries.next() {
+        is_in_copy &= entry["copy"].as_str().map(Path::new) != Some(copy);
+        let path = entry["path"].as_str().unwrap_or_default();
+        let Some((call, what)) =
+            path.strip_prefix("/v1/sessions/").and_then(|path| path.split_once('/'))
+        else {
+            continue;
+        };
+        if !matches!(what, "hold" | "hold/end") || entries.next().is_none_or(|a| a["status"] != 200)
+        {
+            continue;
+        }
+        if what == "hold" {
+            free.remove(call);
+        } else if is_in_copy {
+            free.insert(call.to_owned());
+        }
+    }
+    free
+}
+
 /// The names that a query finds in a copy.
 fn names_in(place: &Path, sql: &str) -> BTreeSet<String> {
     let database = rusqlite::Connection::open(place.join("consent.sqlite")).expect("the copy");
@@ -2276,7 +2306,9 @@ impl World {
     /// Looks at the server before a copy is put back.
     pub(super) fn look_before(&mut self, server: &mut Server, copy: &Path) {
         let calls = self.calls.clone();
-        let (seen, john, held) = look(server, &calls);
+        let (seen, john, mut held) = look(server, &calls);
+        let free = free_in(server, copy);
+        held.retain(|call| !free.contains(call));
         // Of a call that went before the copy was made there is nothing to hold.
         let in_copy = names_in(copy, "SELECT id FROM session WHERE NOT removed");
         let people = names_in(copy, "SELECT id FROM person");

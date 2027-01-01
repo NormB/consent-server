@@ -317,15 +317,16 @@ impl Yes {
     /// It was said after this, and came after it. Each clock of a switchboard can differ from ours by
     /// ten seconds.
     fn is_after(&self, no: &Moment<'_>) -> bool {
+        let settled = no.settled.filter(|(number, _)| self.number > *number);
         let apart = match no.here {
             // One without a handle is by a code, and has the time of the server.
             Some(_) if self.handle.is_none() => LATE_MS,
             Some(call) if call == self.line.0 => 0,
-            Some(_) => 2 * LATE_MS,
-            None => LATE_MS,
+            // One that was settled has the time of the server too.
+            Some(_) if settled.is_none() => 2 * LATE_MS,
+            _ => LATE_MS,
         };
         let apart = if self.is_old { 0 } else { apart };
-        let settled = no.settled.filter(|(number, _)| self.number > *number);
         let time = settled.map_or(no.time, |(_, time)| time);
         self.number > no.number && self.said > time + apart
     }
@@ -1488,7 +1489,10 @@ impl Told {
         };
         if let Some(call) = asked {
             let is_unknown = answer.as_ref().is_err_and(|(_, code, ..)| code == "unknown-session");
-            let is_held = good.is_some_and(|answer| answer["held"] == true);
+            // Of a call whose data has gone the recording alone can be on hold.
+            let is_held = good.is_some_and(|answer| {
+                answer["held"] == true && answer["state"].as_str() != Some("deleted")
+            });
             self.keeps(number, &call, is_unknown, is_held);
         }
         match (entry.method.as_str(), &path[..]) {
@@ -1973,6 +1977,11 @@ impl Told {
             for (call, began) in &then.began {
                 self.began.entry(call.clone()).or_insert(*began);
             }
+            // What staff closed before the copy was made is closed in it, also where the stop log is
+            // one that never heard of that.
+            for (name, dispute) in &mut self.disputes {
+                dispute.is_open &= then.disputes.get(name).is_none_or(|then| then.is_open);
+            }
         }
         self.kept.clear();
         // Nobody can see here which of these calls the copy has.
@@ -2106,6 +2115,8 @@ impl Told {
             self.clock.1.get_or_insert(entry.number);
             return;
         }
+        // All that the server heard before a release was said before that, by whatever clock.
+        let (began, behind) = if is_release { (0, Some(0)) } else { (began, behind) };
         let Some(behind) = behind else { return };
         let path: Vec<&str> = entry.path.trim_start_matches('/').split('/').collect();
         let call = match path[..] {
@@ -4370,6 +4381,7 @@ impl Told {
             let noes = self.noes.iter().filter(|no| {
                 (no.recipient.is_none() || recipient.is_none() || no.recipient == *recipient)
                     && no.purpose.as_ref().is_none_or(|one| purposes.contains(one))
+                    && (no.from.is_none() || needs_all)
                     && self.is_about_from(no, (call, place, line), None)
                     && !was_somebody_else(no)
             });
@@ -4638,18 +4650,31 @@ impl Told {
         None
     }
 
+    /// Whether the yes of another line is enough for this.
+    fn has_other_yes(&self, asked: &Question, lines: &[Line], place: usize) -> bool {
+        let Question { call, purpose, recipient, is_for_all_of_it } = asked;
+        lines.iter().enumerate().filter(|(other, _)| *other != place).any(|(other, line)| {
+            let spot = (call.as_str(), other, line);
+            self.yeses.iter().any(|yes| {
+                yes.purpose == *purpose
+                    && yes.recipient == *recipient
+                    && self.counted(yes, call, other, line)
+                    && self
+                        .is_too_little(yes, spot, recipient.as_ref(), *is_for_all_of_it, self.now)
+                        .is_none()
+            })
+        })
+    }
+
     /// Why this yes must not go out.
     fn objection(&self, asked: &Question, answer: &Value) -> Option<String> {
         let Question { call, purpose, recipient, .. } = asked;
         let lines = self.calls.get(call)?;
-        if let Some(why) = self.is_over(call) {
+        if let Some(why) = self.is_over(call).or_else(|| self.disputed(call, lines)) {
             return Some(why);
         }
         if self.lacks_somebody.contains(call) {
             return Some("somebody joined who is not in the call".to_owned());
-        }
-        if let Some(why) = self.disputed(call, lines) {
-            return Some(why);
         }
         let mut purposes = vec![purpose.clone()];
         if let Ok(purpose) = purpose.parse() {
@@ -4677,7 +4702,11 @@ impl Told {
             {
                 return Some(format!("line {place}: {why}"));
             }
-            let is_needed = needs_all || !has_basis || !basis.is_empty();
+            // Intervals do not say on whom they rest, so there each line counts that no other one
+            // can stand for.
+            let is_needed = (needs_all && !line.has_left)
+                || !basis.is_empty()
+                || (!has_basis && !self.has_other_yes(asked, lines, place));
             let lost = || self.lost_since(asked, &purposes, spot).filter(|_| is_needed);
             if let Some(why) = self.lacks_source(asked, &basis, spot).or_else(lost) {
                 return Some(format!("line {place}: {why}"));
@@ -4708,8 +4737,10 @@ impl Told {
                 rests_on = Some(yes);
             }
             let noes = self.noes.iter().filter(|no| {
-                // Without a recipient the question is about each of them.
-                no.recipient.is_none() || recipient.is_none() || no.recipient == *recipient
+                // Without a recipient the question is about each of them. What ends a yes for more in
+                // later calls is no word against the others there.
+                (no.recipient.is_none() || recipient.is_none() || no.recipient == *recipient)
+                    && (no.from.is_none() || is_needed)
             });
             for no in noes.filter(|no| self.is_about(no, call, place, line)) {
                 for one in &purposes {

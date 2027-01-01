@@ -1932,7 +1932,7 @@ fn many_noes_to_a_closed_server_leave_few_on_each_other_line() {
     server.advance(MINUTE);
     let older = copy(&mut server);
     let good = close_beside(&mut server, &older);
-    for _ in 0..20 {
+    for _ in 0..60 {
         withdraw(&server, &his, 0);
         server.advance(SECOND);
     }
@@ -1946,6 +1946,30 @@ fn many_noes_to_a_closed_server_leave_few_on_each_other_line() {
     let left = number(&server, &sql);
     assert!((1..=4).contains(&left), "{left}");
     assert!(!server.is_yes(&other, "record"));
+}
+
+/// He says no in one call and then in another one, and goes off file. Ten seconds later a yes in the
+/// second call is surely later than the no of that one alone. The two can be apart by more than that.
+#[test]
+fn a_no_of_another_call_holds_on_a_line_as_long_as_before_when_the_name_goes() {
+    for (pause, is_late) in [(2, false), (2, true), (15, false), (15, true)] {
+        let server = server(&format!("no-elsewhere-{pause}-{is_late}"));
+        let (first, second) = (johns(&server), johns(&server));
+        server.advance(MINUTE);
+        let no = |call: &str| {
+            let mut no = said(&server.time(), 0, "record", false);
+            no["scope"] = "all".into();
+            send(&server, call, &no).expect("filed");
+        };
+        no(&first);
+        server.advance(pause * SECOND);
+        no(&second);
+        erase_john(&server);
+        server.advance(if is_late { 21 } else { 18 - pause } * SECOND);
+        let answer = say(&server, &second, &json!({}));
+        assert_eq!(answer.is_ok(), is_late, "{pause}: {answer:?}");
+        assert_eq!(server.is_yes(&second, "record"), is_late, "{pause}");
+    }
 }
 
 /// Somebody else was on John's line, and agreed to a summary there. The copy is from before that.

@@ -45,6 +45,8 @@ where to read more.
   - Effect: It ends a yes for more to the transcript, and to each purpose with `from`. So does such a yes that is refused.
   - Do: Ask for both again if you need more than a summary.
   - Limit: When staff confirm the clock, such a yes for more can end for all calls. Then ask again.
+- **`consent-server`: each NO from another call holds as long after an erasure as before.**
+  - Effect: A yes on a line without a name has to be later than each of them. Else the answer is 409 `said-before`.
 - **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**
   - Effect: Also if somebody else has the number on file. It is done for each of them who is put on file again.
   - Docs: [Two stories](crates/consent-server/README.md#two-stories)

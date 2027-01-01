@@ -194,14 +194,24 @@ fn no_of_line(
     })
 }
 
+/// Whether one no is about all that the other one is about.
+fn covers(one: &Filed, no: &Filed) -> bool {
+    one.body.purpose == no.body.purpose
+        && (one.body.recipient.is_none() || one.body.recipient == no.body.recipient)
+}
+
+/// With more noes than these of one person, a line does not get each of them.
+const MANY_NOES: usize = 50;
+
 /// The noes that reach a line only through the name on it, as acts that make them noes of this
 /// line. They name nobody, so they stay when the name goes. If it was somebody else, only those
 /// are its own that were said on it or on another line which that finding names.
 ///
-/// Of those to the same purpose the last one is needed, each one that can hold against a yes that was
+/// Of those to the same purpose the last one is needed, each one that holds longer against a yes of some
+/// call than all that are filed after it, each one that can hold against a yes that was
 /// filed later, and after each yes the first one: it says until when that was agreed. A yes can be
 /// lost with a restore and come back with another copy, so each no that was filed again then is needed
-/// too, and the first one after them. Of many with no yes between, as
+/// too, and the first one after them. Of very many with no yes between, as
 /// of somebody who sends one to a closed server again and again, the first and the last are enough. Each has its time, and its place before what was agreed to
 /// later. One that cannot be read is a no, to all recipients.
 pub(crate) fn noes_of_line(
@@ -265,10 +275,7 @@ pub(crate) fn noes_of_line(
     for no in &theirs {
         // One from before it is not enough, also if nobody agreed to anything here since: another
         // copy can have such a yes. What a line says itself is filed after that of its person.
-        let is_same = |one: &&Filed| {
-            one.body.purpose == no.body.purpose
-                && (one.body.recipient.is_none() || one.body.recipient == no.body.recipient)
-        };
+        let is_same = |one: &&Filed| covers(one, no);
         let heard = times_of(no);
         // Said at the same times: it is this one on the line. Done again it has another place.
         let in_log = heard.to_log();
@@ -297,13 +304,17 @@ pub(crate) fn noes_of_line(
             .filter(|one| one.seq > no.seq && one.counts_from() <= now)
             .filter(|one| one.heard.holds_all_of(&no.heard))
             .filter(is_same);
-        let is_between = early.clone().any(is_by_clock) && long.clone().any(is_by_clock)
-            || early.any(is_after_same_yes) && long.any(is_after_same_yes);
+        let is_between = (theirs.len() > MANY_NOES)
+            && (early.clone().any(is_by_clock) && long.clone().any(is_by_clock)
+                || early.any(is_after_same_yes) && long.any(is_after_same_yes));
         if is_there || is_between {
             continue;
         }
-        let has_later = own.iter().copied().filter(is_same).any(|one| one.seq >= no.seq)
-            || theirs.iter().copied().filter(is_same).any(|one| one.seq > no.seq);
+        // A yes can still come that is later than one of them and not surely later than the other.
+        let holds = |one: &Filed| one.heard.holds_all_of(&no.heard);
+        let has_later =
+            own.iter().copied().filter(is_same).any(|one| one.seq >= no.seq && holds(one))
+                || theirs.iter().copied().filter(is_same).any(|one| one.seq > no.seq && holds(one));
         // Before the first yes nothing was agreed that it could end, so there a later one is enough.
         let is_first =
             yeses.iter().chain(gaps.iter().map(|(from, _)| from)).all(|yes| *yes > no.seq);

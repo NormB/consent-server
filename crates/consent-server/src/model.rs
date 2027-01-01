@@ -506,11 +506,35 @@ impl Heard {
         self.first = first.filter(|first| self.unsure || self.apart > Some(*first));
     }
 
-    /// Whether this no holds against each yes against which the other one does.
+    /// Whether this no holds against each yes against which the other one does, whichever call that is
+    /// said in. A no holds for a shorter time in its own call than in another one.
     pub(crate) fn holds_all_of(&self, other: &Self) -> bool {
-        let mut all = self.clone();
-        all.add(other);
-        (all.here == self.here) && (all.apart == self.apart) && (all.unsure == self.unsure)
+        let call = |heard: &'_ Self| heard.here.as_ref().map(|(_, call)| call.clone());
+        // Their own calls, any other one, and a yes without a call.
+        let calls = [call(self), call(other), None, Some(String::new())];
+        (self.unsure || !other.unsure)
+            && calls
+                .iter()
+                .map(Option::as_deref)
+                .all(|call| self.holds_until(call) >= other.holds_until(call))
+    }
+
+    /// The last time at which a yes of this call does not end it, if each time is sure. None is any call
+    /// of which it knows nothing.
+    fn holds_until(&self, call: Option<&str>) -> Option<u64> {
+        let here = self.here.as_ref().map(|(no, other)| {
+            no.saturating_add(Self::apart_from(call.is_some_and(|call| call == other), call))
+        });
+        here.max(self.apart.map(|no| no.saturating_add(Self::APART_MS)))
+    }
+
+    /// How much later a yes of this call has to be than what was said in an answer.
+    fn apart_from(is_same: bool, call: Option<&str>) -> u64 {
+        match call {
+            _ if is_same => 0,
+            Some("") => Self::APART_MS,
+            _ => 2 * Self::APART_MS,
+        }
     }
 
     /// The same, if all of it was said before this time of a clock that was right then.
@@ -529,12 +553,7 @@ impl Heard {
         let is_before = |no: u64, apart: u64| !self.unsure && at > no.saturating_add(apart);
         self.apart.is_none_or(|no| is_before(no, Self::APART_MS))
             && self.here.as_ref().is_none_or(|(no, other)| {
-                let apart = match call {
-                    _ if other == call => 0,
-                    "" => Self::APART_MS,
-                    _ => 2 * Self::APART_MS,
-                };
-                is_before(*no, apart)
+                is_before(*no, Self::apart_from(other == call, Some(call)))
             })
     }
 
