@@ -329,6 +329,9 @@ fn a_server_without_a_name_has_no_list() {
     let path = "/v1/recordings/changes?recorder=relay-2";
     let answer = server.send("files", "GET", path, &Value::Null);
     assert_eq!(answer, refused(403, "not-yours"));
+    // A token for no recorder could not say that a file is gone.
+    let path = "/v1/recordings/changes?recorder=relay-1";
+    assert_eq!(server.send("recorder", "GET", path, &Value::Null), refused(403, "not-yours"));
 }
 
 /// The numbers of before say nothing any more. A deletion of a call that the copy lacks is in the list.

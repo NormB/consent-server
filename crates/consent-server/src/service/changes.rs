@@ -131,8 +131,15 @@ impl Service {
     /// Each call of this recorder that changed after a place, in the order of the last change. One that
     /// changes moves to the end, so it can be there twice, and never not at all.
     pub(crate) fn changes(&self, caller: &Caller, recorder: &str, after: Option<&str>) -> Outcome {
-        if caller.recorder.as_deref().is_some_and(|own| own != recorder) {
-            return Err(Refusal::new(403, "not-yours", "this token is for another recorder"));
+        match caller.recorder.as_deref() {
+            Some(own) if own == recorder => {}
+            Some(_) => {
+                return Err(Refusal::new(403, "not-yours", "this token is for another recorder"));
+            }
+            None => {
+                let text = "this token is for no recorder: make one with --recorder";
+                return Err(Refusal::new(403, "not-yours", text));
+            }
         }
         let server = self.own_name()?;
         let store = self.store();

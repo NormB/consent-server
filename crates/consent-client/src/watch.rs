@@ -336,6 +336,9 @@ impl From<Error> for Failed {
     fn from(error: Error) -> Self {
         match &error {
             Error::Refused { status: 503, .. } | Error::NoAnswer(_) => Self::ForNow(error),
+            Error::Refused { code, .. } if code == "not-found" => Self::ForGood(
+                "the server has no list for recorders: it has to be 0.5 or later".to_owned(),
+            ),
             _ => Self::ForGood(error.to_string()),
         }
     }
