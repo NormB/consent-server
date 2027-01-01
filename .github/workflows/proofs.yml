@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-FileCopyrightText: The consent-server contributors
+name: Proofs
+
+on:
+  push:
+    branches: [try/proofs]
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  sequences:
+    name: sequences ${{ matrix.kind }} ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        kind: [short, long]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run them
+        env:
+          KIND: ${{ matrix.kind }}
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          if [ "$KIND" = short ]; then
+            count=50 first=$((19000 + PART * 50))
+          else
+            count=30 first=$((20000 + PART * 30))
+            export CONSENT_STEPS=90
+          fi
+          mkdir -p target/tmp
+          sudo mount -t tmpfs -o size=6g,mode=1777 tmpfs target/tmp
+          export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32
+          cargo test --release --locked -p consent-server --features witness --test restore --no-run --message-format=json > build.json
+          BIN="$(jq -r 'select(.target.name == "restore" and .executable != null) | .executable' build.json | tail -n 1)"
+          OUT="$RUNNER_TEMP/out"
+          export BIN OUT CONSENT_SEQUENCES=1
+          mkdir -p "$OUT/counts"
+          touch "$OUT/green" "$OUT/red"
+          git rev-parse HEAD > "$OUT/commit"
+          cd crates/consent-server
+          one() {
+            if CONSENT_FIRST="$1" "$BIN" a_restore_allows --nocapture > "$OUT/$1.log" 2>&1; then
+              grep -a ' done .* refused ' "$OUT/$1.log" > "$OUT/counts/$1" || true
+              rm "$OUT/$1.log"
+              echo "$1" >> "$OUT/green"
+            else
+              echo "$1" >> "$OUT/red"
+            fi
+          }
+          export -f one
+          seq "$first" $((first + count - 1)) | xargs -P 4 -I {} bash -c 'one {}'
+          tar czf "$OUT/files.tgz" -C ../../target/tmp .
+          echo "green $(wc -l < "$OUT/green") of $count, red: $(tr '\n' ' ' < "$OUT/red")" | tee "$OUT/result"
+          [ "$(wc -l < "$OUT/green")" = "$count" ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sequences-${{ matrix.kind }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+
+  mutants:
+    name: mutants ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        part: [0, 1]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Change the code and run the tests
+        env:
+          PART: ${{ matrix.part }}
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          scripts/tools.sh "$RUNNER_TEMP/tools" cargo-mutants cargo-nextest
+          export PATH="$RUNNER_TEMP/tools:$PATH"
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/commit"
+          git diff --no-color 4b7d2af -- ':(glob)crates/*/src/**' > "$RUNNER_TEMP/change.diff"
+          status=0
+          cargo mutants --in-diff "$RUNNER_TEMP/change.diff" --no-shuffle \
+            --sharding round-robin --shard "$PART/2" --jobs 2 --output "$out" \
+            --timeout 900 --build-timeout 1200 \
+            -- -E 'not binary(restore) and not binary(stir)' || status=$?
+          # What these tests do not see gets all of them.
+          if [ "$status" = 2 ]; then
+            mapfile -t these < <(jq -Rr 'gsub("(?<c>[][\\\\.*+?^${}()|])"; "\\\(.c)") | "--re=^" + . + "$"' "$out/mutants.out/missed.txt")
+            status=0
+            cargo mutants "${these[@]}" --no-shuffle --jobs 2 --output "$out/all" \
+              --timeout 1500 --build-timeout 1200 || status=$?
+          fi
+          echo "$status" > "$out/status"
+          # 3: the tests of one did not end, which somebody would notice.
+          case "$status" in 0 | 3) ;; *) exit 1 ;; esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-${{ matrix.part }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
