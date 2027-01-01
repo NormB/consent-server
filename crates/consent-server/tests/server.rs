@@ -2773,6 +2773,72 @@ fn a_restore_keeps_who_a_line_was_taken_for() {
     }
 }
 
+/// The copy has the call. It lacks this person, or it has another name on the line that has gone since.
+/// The no of whoever is there is in the stop log alone.
+#[test]
+fn a_name_that_a_closed_server_does_not_know_allows_nothing_in_this_call() {
+    for (name, person, joins, is_erased, had_name) in [
+        ("late-joined", "per_new", true, false, false),
+        ("late-named", "per_new", false, false, false),
+        ("late-erased", "per_new", false, true, false),
+        ("late-other", "per_new", false, false, true),
+        ("late-other-known", JOHN, false, false, true),
+    ] {
+        let mut server = where_one_is_enough(name);
+        let [call, other] = [(); 2].map(|()| server.call(None, JANES_NUMBER));
+        for call in [&call, &other] {
+            server.press(call, 0, &yes()).expect("filed");
+        }
+        if had_name {
+            server.put("per_first", &json!([]));
+            take_for(&server, &call, "per_first");
+        }
+        server.stop();
+        let backup = server.files.back_up();
+        server.restart(|_| ());
+        if had_name {
+            erase(&server, "per_first");
+        }
+        if person != JOHN {
+            server.put(person, &json!([]));
+        }
+        stop(&server, &server.call(Some(person), JANES_NUMBER), 0);
+        if is_erased {
+            erase(&server, person);
+        }
+        let path = server.files.place.join("stop-log").join("stops.log");
+        let good = std::fs::read(&path).expect("the stop log");
+        server.restart(|files| {
+            files.restore(&backup);
+            std::fs::write(&path, "1 - x y\n").expect("written");
+        });
+        let line = format!("/v1/sessions/{call}/parties{}", if joins { "" } else { "/0" });
+        let body = if joins { human(Some(person)) } else { json!({"taken_for": person}) };
+        let answer = server.post("switchboard", &line, &body);
+        let (status, code) = if had_name { (409, "known") } else { (404, "unknown-person") };
+        assert_eq!(answer, Err((status, code.to_owned())), "{name}");
+        // A name that it knows is taken after that.
+        if !had_name {
+            take_for(&server, &call, JOHN);
+        }
+        std::fs::write(&path, &good).expect("written");
+        let release = json!({"by": "A. Clerk", "reason": "looked at it"});
+        let (_, stories) = server.open(&release).expect("released");
+        assert_eq!(stories, Value::Null, "{name}");
+        // For good: not even a new yes counts, and in the older copy neither.
+        for is_new in [false, true] {
+            if is_new {
+                server.advance(MINUTE);
+                _ = server.press(&call, 0, &yes());
+            }
+            assert!(!server.is_yes(&call, "record"), "{name}, a new yes: {is_new}");
+        }
+        server.restart(|files| files.restore(&backup));
+        assert!(!server.is_yes(&call, "record"), "{name}: the copy");
+        assert!(server.is_yes(&other, "record"), "{name}: the other call");
+    }
+}
+
 /// When the stop is said again, nobody knows yet that it concerns the yes.
 #[test]
 fn a_repeated_stop_reaches_a_line_that_is_named_later() {

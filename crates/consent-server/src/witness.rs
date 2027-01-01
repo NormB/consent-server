@@ -856,7 +856,11 @@ impl Told {
                 if answer.as_ref().is_err_and(is_known) {
                     return;
                 }
-                let is_stored = !matches!(answer, Err((404, ..)));
+                // A closed server puts no second name on a line: the call is in doubt instead.
+                let is_second = self.is_closed
+                    && answer.as_ref().is_err_and(|(_, code, ..)| code == "known")
+                    && text(body, "taken_for").is_some();
+                let is_stored = !is_second && !matches!(answer, Err((404, ..)));
                 self.name(number, (call, place), body, is_stored, good.is_some(), asks_again);
             }
             ("POST", ["v1", "sessions", call, "parties", place, "left"]) if good.is_some() => {
@@ -1806,7 +1810,12 @@ impl Told {
                 self.is_away_in(call, body);
                 let Ok(place) = place.parse::<usize>() else { return };
                 let spot = ((*call).to_owned(), place);
-                if !is_good && is_child && name.is_some() {
+                // A closed server can put the call in doubt instead, and does not say which it was.
+                let is_unsure = self.is_closed
+                    && answer.as_ref().is_err_and(|(_, code, ..)| {
+                        matches!(code.as_str(), "unknown-person" | "known")
+                    });
+                if !is_good && name.is_some() && (is_child || is_unsure) {
                     self.files.vague.insert(spot);
                     return;
                 }

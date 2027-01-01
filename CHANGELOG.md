@@ -45,6 +45,17 @@ where to read more.
   - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
   - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
 
+## [consent-server 0.4.3] - 2027-01-01
+
+This release contains security fixes. Install it.
+
+### Fixed
+
+- **`consent-server`: a closed server lets no call go on with a name it lacks.**
+  - Effect: If it hears the name of somebody unknown there, or another name than the line has, each answer about this call is no.
+  - Do: End the hold `two-stories` that `GET /v1/holds` names. Until then the call keeps its data, and nobody in it can be erased.
+  - Docs: [Restore](https://consent-server.com/docs/restore/)
+
 ## [consent-server 0.4.2] - 2027-01-01
 
 This release contains security fixes. Install it.

@@ -503,6 +503,9 @@ impl Service {
             } else if store.mark_of(&person)?.is_some() {
                 waits = true;
                 acts.push(Act::InDoubt { session, held: Some(store.act_time(now)) });
+            } else if store.closed.is_some() {
+                // The stop log can know them, and what they said no to.
+                acts.push(Act::InDoubt { session, held: Some(store.act_time(now)) });
             }
         }
         let done = store.stop(now, &acts, |change| match &new.wrong {
@@ -548,11 +551,23 @@ impl Service {
             if store.knows(&person)? {
                 let again = known.person.is_some();
                 acts.push(Act::TakenFor { session, party: place, person, again });
-            } else if store.mark_of(&person)?.is_some() {
-                let held = Some(store.act_time(self.clock.now()));
-                acts.push(Act::InDoubt { session, held });
-                not_known = Some(ask_again());
+            } else {
+                let has_mark = store.mark_of(&person)?.is_some();
+                if has_mark {
+                    not_known = Some(ask_again());
+                }
+                // The stop log can know somebody whom this copy lacks, and what they said no to.
+                if has_mark || store.closed.is_some() {
+                    let held = Some(store.act_time(self.clock.now()));
+                    acts.push(Act::InDoubt { session, held });
+                }
             }
+        }
+        // It is refused, and the stop log can have taken off the one that is there.
+        let is_other = |name: &String| known.person.as_ref().is_some_and(|known| known != name);
+        if store.closed.is_some() && new.taken_for.as_ref().is_some_and(is_other) {
+            let held = Some(store.act_time(self.clock.now()));
+            acts.push(Act::InDoubt { session: id.to_owned(), held });
         }
         let filed = if acts.is_empty() {
             None
