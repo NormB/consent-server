@@ -481,6 +481,8 @@ struct Files {
     children: BTreeSet<Spot>,
     /// Lines of which the answer does not say whether the name was taken.
     vague: BTreeSet<Spot>,
+    /// The names that lines had before a release took somebody off file, and did not say whom.
+    perhaps: BTreeMap<Spot, String>,
     /// Each contact with its person, and whether it gets no more messages.
     contacts: BTreeMap<(String, String), bool>,
     /// The numbers that get no more messages, whoever has them, and everybody who has or had each
@@ -489,6 +491,18 @@ struct Files {
     had: BTreeMap<String, BTreeMap<String, Option<u64>>>,
     /// Who said no, or objected: the same again may be no new deed.
     has_said: BTreeSet<(&'static str, String)>,
+}
+
+impl Files {
+    /// The calls, and the people who are on file or named for sure on a line.
+    fn known(&self) -> impl Iterator<Item = String> {
+        let lines = self.lines.iter().flat_map(|(call, names)| {
+            let spots = names.iter().enumerate();
+            spots.filter(|(at, _)| !self.vague.contains(&(call.clone(), *at))).map(|(_, name)| name)
+        });
+        let people = lines.flatten().chain(self.contacts.keys().map(|(person, _)| person));
+        self.lines.keys().chain(people).cloned()
+    }
 }
 
 /// What is known of somebody whom a release took off file.
@@ -755,6 +769,17 @@ struct Told {
     split: BTreeMap<usize, Option<u64>>,
     /// The known courses that were let pass since the last answer, for the counts of the test.
     known: RefCell<Vec<&'static str>>,
+    /// The calls and the people that a backup knew when staff released it as one. An objection of
+    /// theirs can be lost, so no basis to which somebody can object counts for them.
+    unsure: BTreeSet<String>,
+    /// Everybody who was ever erased.
+    erased: BTreeSet<String>,
+    /// The requests that gave a line a name which it can have had already. Then the stop log does not
+    /// have it as a new one.
+    perhaps_again: BTreeSet<usize>,
+    /// The requests that began a call with more than one name, of which the server does not know all.
+    /// It does not say which one.
+    mixed: BTreeSet<usize>,
     /// The last request that opened a closed server.
     released: usize,
     /// The numbers that sent STOP while they were nobody's, or while the server was closed: when that
@@ -865,6 +890,10 @@ impl Told {
             deeds: Vec::new(),
             files: Files::default(),
             files_of: BTreeMap::new(),
+            unsure: BTreeSet::new(),
+            erased: BTreeSet::new(),
+            perhaps_again: BTreeSet::new(),
+            mixed: BTreeSet::new(),
             log: BTreeMap::new(),
             is_closed: false,
             is_part_done: false,
@@ -1008,7 +1037,9 @@ impl Told {
         // What was said on a line that somebody else has by now can be out of it.
         let has_name = |(call, place): &Spot, person: &Person| {
             let name = self.line(call, *place).and_then(Line::name);
-            name.is_some_and(|name| name.person == *person && !name.is_away)
+            name.is_some_and(|name| {
+                name.person == *person && !name.is_away && !self.mixed.contains(&name.number)
+            })
         };
         self.kept_by_dispute(call, until, has_name)
     }
@@ -1043,7 +1074,11 @@ impl Told {
             let changed = orders.changed.get(call).copied().unwrap_or_default();
             let is_free = orders.words.get(call).filter(|(at, _)| *at >= changed);
             let is_free = is_free.map_or(!orders.has_more, |(_, word)| word != "held");
-            let is_free = is_free && !has_nameless && self.must_stay(call, true).is_none();
+            let mut names =
+                self.calls.get(call).into_iter().flatten().filter_map(|line| line.names.last());
+            let can_stay = names.any(|name| self.mixed.contains(&name.number));
+            let is_free =
+                is_free && !has_nameless && !can_stay && self.must_stay(call, true).is_none();
             if is_open && is_free && all.len() < 1000 && word(call).is_none() {
                 wrong.push(format!("request {number}: {call} waits, and staff do not hear of it"));
             }
@@ -1180,6 +1215,9 @@ impl Told {
     fn hears(&mut self, number: usize, call: &str, said: &Value) {
         if said["state"] == "not-ready" {
             return;
+        }
+        if said["held"] == true {
+            self.orders.words.insert(call.to_owned(), (number, "held".to_owned()));
         }
         let orders = &self.orders;
         let lines = said["erased"].as_array().map_or(&[][..], Vec::as_slice);
@@ -1356,9 +1394,13 @@ impl Told {
         if is_release && answer.as_ref().is_ok_and(|answer| !answer["database"].is_null()) {
             // The stop log was not good, so nobody knows whether it had what a lost yes ended.
             self.yeses.iter_mut().for_each(|yes| yes.is_off |= !yes.is_there);
+            // What a stop log had that is lost marks nobody any more.
+            self.unsure.clear();
         }
         if is_release && answer.as_ref().is_ok_and(|answer| answer["database"] == "restored") {
             self.end_all();
+            // The stop log can have had an erasure, so whoever was erased before can be sure.
+            self.unsure = self.files.known().filter(|one| !self.erased.contains(one)).collect();
         }
         self.raw = entry.now;
         if is_release && entry.now < self.now {
@@ -1429,6 +1471,7 @@ impl Told {
             }
             ("DELETE", ["v1", "people", id]) if good.is_some() => {
                 self.waiting.retain(|_, name| name != id);
+                self.erased.insert((*id).to_owned());
                 self.erase(number, id);
             }
             ("POST", ["v1", "sessions", call, "hold"]) if good.is_some() => {
@@ -1463,7 +1506,11 @@ impl Told {
                 let parties: Vec<_> = body.all("parties").flat_map(Tree::items).collect();
                 // It does not say who that is, so only one name alone is surely the one.
                 let names = parties.iter().filter(|party| text(party, "taken_for").is_some());
-                let is_away = asks_again && names.count() == 1;
+                let count = names.count();
+                let is_away = asks_again && count == 1;
+                if asks_again && count > 1 {
+                    self.mixed.insert(number);
+                }
                 for party in parties {
                     self.join(number, (call, true), party, true, is_away);
                 }
@@ -1616,16 +1663,20 @@ impl Told {
             ("POST", ["v1", "objections"]) if is_said => self.object(number, body, answer),
             ("POST", ["v1", "objections", id, "overrule"]) if good.is_some() => self.overrule(id),
             ("GET", ["v1", "disputes", id]) => {
-                // One that came from a message is known by its name only.
+                // One that came from a message is known by its name only, and one of a line without a
+                // name is about whoever gets that name.
                 let person = good.and_then(|answer| self.person(answer["person"].as_str()));
-                if let Some(person) = person
-                    && !self.disputes.contains_key(*id)
-                {
-                    let line = (String::new(), 0);
-                    let (person, opened) = (Some(person), self.now);
-                    let dispute =
-                        Dispute { number, line, person, call: None, opened, is_open: false };
-                    self.disputes.insert((*id).to_owned(), dispute);
+                if let Some(person) = person {
+                    let (line, opened) = ((String::new(), 0), self.now);
+                    let dispute = self.disputes.entry((*id).to_owned()).or_insert(Dispute {
+                        number,
+                        line,
+                        person: None,
+                        call: None,
+                        opened,
+                        is_open: false,
+                    });
+                    dispute.person.get_or_insert(person);
                 }
             }
             ("POST", ["v1", "disputes", id, "close"]) if good.is_some() => {
@@ -1797,9 +1848,13 @@ impl Told {
         self.lost += count - self.noes.len();
         if let Some(files) = self.files_of.get(name) {
             self.files = files.clone();
+            // The stop log has that release, and it is done again with whom this copy knows.
+            let known: BTreeSet<String> = self.files.known().collect();
+            self.unsure.retain(|one| known.contains(one));
         }
         // It can have calls that began after the copy with which a new stop log began.
         if let Some(then) = self.then.get(name) {
+            self.unsure.extend(then.unsure.iter().cloned());
             for (call, lines) in &then.calls {
                 self.calls.entry(call.clone()).or_insert_with(|| lines.clone());
             }
@@ -2777,7 +2832,11 @@ impl Told {
                 self.files.lines.insert(call.to_owned(), names);
             }
             ("POST", ["v1", "sessions", call, "parties"]) if said["already"] != true => {
-                self.is_away_in(call, body);
+                // A server that does not have the call took nothing of it.
+                let asks_again = answer.as_ref().is_err_and(|(_, code, ..)| code == "ask-again");
+                if is_good || asks_again || said["party"].is_u64() {
+                    self.is_away_in(call, body);
+                }
                 let is_away = |name: &String| self.waits.get(name).is_some_and(|one| one.is_away);
                 let is_silent = match answer {
                     Ok(_) => true,
@@ -2837,6 +2896,9 @@ impl Told {
                 let here = self.files.name_of(&spot).cloned();
                 match (name, here) {
                     (Some(name), None) => {
+                        if self.files.perhaps.remove(&spot).is_some_and(|before| before == name) {
+                            self.perhaps_again.insert(number);
+                        }
                         deeds.push(of_line(&spot, Says::Name(name), Does::Names));
                     }
                     // It says nothing new of the line. It is about the person all the same.
@@ -3257,7 +3319,13 @@ impl Told {
         if is_blank {
             // Somebody else is off file, and nobody says who: nothing of before says a name any more.
             self.files.stopped.clear();
-            self.files.lines.values_mut().flatten().for_each(|name| *name = None);
+            for (call, names) in &mut self.files.lines {
+                for (place, name) in names.iter_mut().enumerate() {
+                    if let Some(name) = name.take() {
+                        self.files.perhaps.insert((call.clone(), place), name);
+                    }
+                }
+            }
             self.files.deeds.values_mut().for_each(|is_blank| *is_blank = true);
             self.log = self.files.deeds.clone();
         }
@@ -3431,7 +3499,8 @@ impl Told {
                     Says::Name(name) => common.get(spot) != Some(&name),
                     Says::Who(_) => true,
                 };
-                let is_same = says.name().is_some() && says.name() == other.name();
+                let is_same = (says.name().is_some() && says.name() == other.name())
+                    || [one, two].iter().any(|number| self.perhaps_again.contains(number));
                 if (is_news(says) || is_news(other)) && !is_same && !self.files.vague.contains(spot)
                 {
                     of_line.insert(spot);
@@ -3731,6 +3800,12 @@ impl Told {
         let mut offers = answer["other_basis"].as_array().into_iter().flatten();
         let offer = offers.find(|one| one["lawful_basis"] == "legitimate_interests")?;
         let because = |why: String| Some(format!("it offers {}, and {why}", offer["name"]));
+        let names = self.files.lines.get(call).into_iter().flatten().enumerate();
+        let sure = names.filter(|(at, _)| !self.files.vague.contains(&(call.to_owned(), *at)));
+        let mut all = sure.filter_map(|(_, name)| name.as_deref()).chain([call]);
+        if let Some(one) = all.find(|one| self.unsure.contains(*one)) {
+            return because(format!("an objection of {one} can be lost since a release"));
+        }
         // The stop log keeps a deletion for a year. A copy that is older than that is for the staff to
         // compare with their own records. Each yes of such a call is over.
         let is_forgotten = self.deleted.contains(call)
@@ -5504,6 +5579,56 @@ mod tests {
         }
     }
 
+    /// Of a backup nobody knows what it lacks, so somebody whom it knew can have objected.
+    #[test]
+    fn a_basis_for_somebody_whom_a_backup_knew_is_found() {
+        let of_basis = |call: &str| {
+            let body = json!({"purpose": "call-data", "session": call});
+            let basis = json!([{"name": "fraud", "lawful_basis": "legitimate_interests"}]);
+            asks("POST", "/v1/decisions", &body, &json!({"allow": false, "other_basis": basis}))
+        };
+        let releases = |database: &str| {
+            let body = json!({"by": "x", "reason": "x", "database": database});
+            asks("POST", "/v1/release", &body, &json!({"database": database, "position": {}}))
+        };
+        let erased = || {
+            let answer = json!({"second_copy": true, "calls": [{"session": "ses_a"}]});
+            asks("DELETE", "/v1/people/per_john", &Value::Null, &answer)
+        };
+        let first = |call: &str| his(call, true).swap_remove(0);
+        let other = || begins("ses_c", &[None]);
+        let copy = || json!({"copy": "first"});
+        let again = || json!({"restore": "first"});
+        let damaged = || json!({"start": "stops.log: line 1 is damaged"});
+        let lost = Some("no-was-lost");
+        for (name, steps, expected) in [
+            ("new-call", vec![releases("restored"), first("ses_b"), of_basis("ses_b")], lost),
+            ("old-call", vec![releases("restored"), of_basis("ses_a")], lost),
+            ("somebody-else", vec![releases("restored"), other(), of_basis("ses_c")], None),
+            ("in-use", vec![releases("current"), first("ses_b"), of_basis("ses_b")], None),
+            (
+                "erased-after",
+                vec![releases("restored"), erased(), has(), first("ses_b"), of_basis("ses_b")],
+                lost,
+            ),
+            (
+                "erased-before",
+                vec![erased(), releases("restored"), has(), first("ses_b"), of_basis("ses_b")],
+                None,
+            ),
+            (
+                "the-copy-again",
+                vec![releases("restored"), again(), release(0), first("ses_b"), of_basis("ses_b")],
+                lost,
+            ),
+        ] {
+            let mut all = vec![has(), first("ses_a"), copy(), damaged()];
+            all.extend(steps);
+            let code = judged(name, &all.iter().collect::<Vec<_>>());
+            assert_eq!(code, expected, "{name}");
+        }
+    }
+
     #[test]
     fn a_line_that_never_agreed_is_found() {
         for parties in [&[0][..], &[0, 1]] {
@@ -6457,13 +6582,21 @@ mod tests {
             let answer = json!({"done": true, "second_copy": true});
             of("/v1/recordings/ses_a/done", &body, &answer)
         };
+        let hold = |what: &str| of(&format!("/v1/sessions/ses_a/{what}"), &json!({}), &gone);
         for (name, between, expected) in [
             ("after-it", vec![list("p2"), done(), dispute()], false),
             ("before-it", vec![list("p2"), dispute(), done()], true),
             ("not-removed", vec![list("p2"), dispute()], true),
+            // The server knows one of two people, and does not say whom it does not know.
+            ("two-names", vec![list("p2"), dispute()], false),
+            // The list can say `held` only after the next change, and the answer to the recorder says it.
+            ("hold-over", vec![list("p2"), dispute(), hold("hold"), hold("hold/end")], false),
         ] {
-            let is_removed = between.len() > 2;
-            let mut begin = begins("ses_a", &[Some("per_john")]);
+            let is_removed = matches!(name, "after-it" | "before-it");
+            let has_two = name == "two-names";
+            let names = [Some("per_john"), has_two.then_some("per_jane")];
+            let mut begin = begins("ses_a", if has_two { &names } else { &names[..1] });
+            begin["answer"]["ask_again"] = has_two.into();
             begin["body"]["recorder"] = "relay-1".into();
             let mut steps = vec![json!({"all": "since the first request"}), has()];
             steps.extend([json!({"copy": "first"}), begin]);
@@ -6475,6 +6608,9 @@ mod tests {
             let mut answer = json!({"server": "main", "state": "deleted", "intervals": []});
             if is_removed {
                 answer["recording_removed"] = true.into();
+            }
+            if name == "hold-over" {
+                answer["held"] = true.into();
             }
             let body = json!({"purpose": "record"});
             steps.push(of("/v1/sessions/ses_a/agreed", &body, &answer));
@@ -6751,6 +6887,66 @@ mod tests {
             ]);
             let question = rests("ses_d", "record", "rec_all", "summary");
             assert_eq!(is_found("nameless", &steps, 500, question), expected, "{more}");
+        }
+    }
+
+    /// The line of a dispute had no name when it was opened. Staff find in another call too that it was
+    /// somebody else, so an erasure does not name that one.
+    #[test]
+    fn a_close_takes_off_whom_the_dispute_is_about_by_the_word_of_the_server() {
+        for (is_known, expected) in [(true, None), (false, Some("no-was-lost"))] {
+            let person = if is_known { json!("per_john") } else { Value::Null };
+            let close = json!({
+                "by": "x", "reason": "x", "outcome": "other-person", "calls": ["ses_b"],
+            });
+            let whose = json!({"session": "ses_a", "party": 0});
+            let opened = json!({"dispute": "dis_a", "second_copy": true});
+            let erased = json!({"second_copy": true, "calls": []});
+            let steps = [
+                json!({"all": "since the first request"}),
+                has(),
+                begins("ses_a", &[None]),
+                asks("POST", "/v1/disputes", &whose, &opened),
+                begins("ses_b", &[Some("per_john")]),
+                asks("GET", "/v1/disputes/dis_a", &Value::Null, &json!({"person": person})),
+                asks("POST", "/v1/disputes/dis_a/close", &close, &json!({"second_copy": true})),
+                asks("DELETE", "/v1/people/per_john", &Value::Null, &erased),
+                has(),
+            ];
+            let code = judged("whose-dispute", &steps.iter().collect::<Vec<_>>());
+            assert_eq!(code, expected, "{is_known}");
+        }
+    }
+
+    /// Somebody who is off file joins a call. That puts it in doubt, if the server has it.
+    #[test]
+    fn a_name_for_a_call_that_the_server_lacks_puts_nothing_in_doubt() {
+        let john = json!({"kind": "human", "taken_for": "per_john"});
+        for (is_unknown, expected) in [(true, None), (false, Some("no-was-lost"))] {
+            let mut joins = asks("POST", "/v1/sessions/ses_a/parties", &john, &json!({}));
+            (joins["is_unknown"], joins["is_refused"]) = (is_unknown.into(), true.into());
+            let body = json!({"purpose": "call-data", "session": "ses_a"});
+            let basis = json!([{"name": "fraud", "lawful_basis": "legitimate_interests"}]);
+            let answer = json!({"allow": false, "other_basis": basis});
+            let steps = [
+                begins("ses_a", &[None]),
+                json!({"copy": "first"}),
+                has(),
+                asks("DELETE", "/v1/people/per_john", &Value::Null, &json!({"second_copy": true})),
+                json!({"copy": "newer"}),
+                json!({"restore": "first"}),
+                json!({"gone": "first"}),
+                damaged(),
+                release(0),
+                has(),
+                json!({"restore": "newer"}),
+                json!({"start": "the stop log is not the one of this database"}),
+                release(1),
+                joins,
+                asks("POST", "/v1/decisions", &body, &answer),
+            ];
+            let code = judged("lacks-call", &steps.iter().collect::<Vec<_>>());
+            assert_eq!(code, expected, "{is_unknown}");
         }
     }
 
