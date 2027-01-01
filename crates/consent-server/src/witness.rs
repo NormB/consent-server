@@ -575,6 +575,8 @@ struct Orders {
     changed: BTreeMap<String, usize>,
     /// The request in which each place of the list was first given.
     places: BTreeMap<String, usize>,
+    /// The lines on which a yes was refused. That can have left a no.
+    refused: BTreeSet<Spot>,
     /// The latest time that the server believed. What was too old then is gone.
     latest: u64,
     /// Something else can keep a call or name a line as erased: a release, or what a restore lost.
@@ -1057,6 +1059,13 @@ impl Told {
             self.orders.places.clear();
             return;
         }
+        let call = entry.path.strip_prefix("/v1/sessions/");
+        if let Some(call) = call.and_then(|rest| rest.strip_suffix("/evidence"))
+            && let Some(Err(_)) = entry.answer
+            && let Some(line) = place(&entry.body)
+        {
+            self.orders.refused.insert((call.to_owned(), line));
+        }
         let is_word =
             matches!(entry.path.as_str(), "/v1/withdrawals" | "/v1/objections" | "/v1/disputes")
                 || entry.path.ends_with("/evidence");
@@ -1064,7 +1073,37 @@ impl Told {
             // Of a call that is deleted nothing more is filed as soon as its data is gone.
             let new = self.deeds[before..].iter().flat_map(|deed| &deed.lines);
             let new = new.filter(|((call, _), _)| !self.orders.gone.contains_key(call));
-            self.orders.changed.extend(new.map(|((call, _), _)| (call.clone(), entry.number)));
+            let new = new.filter(|(line, _)| !self.is_said_again(entry, line));
+            let new: Vec<_> = new.map(|((call, _), _)| (call.clone(), entry.number)).collect();
+            self.orders.changed.extend(new);
+        }
+    }
+
+    /// Whether this can have been filed on the line before. The same again changes nothing.
+    fn is_said_again(&self, entry: &Entry, line: &Spot) -> bool {
+        if entry
+            .answer
+            .as_ref()
+            .is_some_and(|said| said.as_ref().is_ok_and(|said| said["already"] == true))
+        {
+            return true;
+        }
+        // An erasure leaves each no and each objection of the name on the line.
+        let names = self.line(&line.0, line.1).map(|line| &line.names[..]).unwrap_or_default();
+        let has_had = |person: &Person| names.iter().any(|name| name.person == *person);
+        match entry.path.as_str() {
+            "/v1/withdrawals" => {
+                self.orders.refused.contains(line)
+                    || self.noes.iter().any(|no| {
+                        no.number < entry.number
+                            && (no.line == *line || no.reach.person().is_some_and(has_had))
+                    })
+            }
+            "/v1/objections" => self.objections.iter().any(|one| {
+                one.number < entry.number
+                    && (one.line == *line || one.person.as_ref().is_some_and(has_had))
+            }),
+            _ => false,
         }
     }
 
@@ -6201,6 +6240,22 @@ mod tests {
             let body = json!({"by": "x", "reason": "x", "outcome": "same-person"});
             asks("POST", "/v1/disputes/dis_a/close", &body, &json!({"second_copy": true}))
         };
+        let no = |purpose: &str| {
+            let body = json!({"session": "ses_a", "party": 1, "purpose": purpose});
+            asks("POST", "/v1/withdrawals", &body, &json!({"done": true, "second_copy": true}))
+        };
+        let objection = || {
+            let mut objection = objects();
+            objection["answer"]["objection"] = "obj_a".into();
+            objection
+        };
+        // A yes that is refused can leave a no.
+        let refused = || {
+            let body = json!({"party": 1, "answers": {"record": true}});
+            let mut refused = asks("POST", "/v1/sessions/ses_a/evidence", &body, &json!({}));
+            refused["is_refused"] = true.into();
+            refused
+        };
         let all = |word: &str| list("", &[("ses_a", word, "p2")], "p2");
         let none = || list("", &[], "p3");
         let since = |words: &[(&str, &str, &str)]| list("&after=p1", words, "p3");
@@ -6307,6 +6362,12 @@ mod tests {
             ("no-news", vec![first(), since(&[])], false),
             ("news", vec![first(), held(), since(&[("ses_a", "held", "p3")])], false),
             ("news-lost", vec![first(), held(), since(&[])], true),
+            ("no-lost", vec![first(), no("train"), since(&[])], true),
+            ("no-again", vec![no("train"), first(), no("train"), since(&[])], false),
+            ("no-refused", vec![refused(), first(), no("record"), since(&[])], false),
+            ("objection", vec![first(), objection(), since(&[("ses_a", "check", "p3")])], false),
+            ("objection-lost", vec![no("train"), first(), objection(), since(&[])], true),
+            ("objection-again", vec![objection(), first(), objection(), since(&[])], false),
             ("end-lost", vec![held(), all("held"), free(), list("&after=p2", &[], "p3")], true),
             ("old-place", vec![first(), deleted(), says("deleted", "p1")], true),
             (
