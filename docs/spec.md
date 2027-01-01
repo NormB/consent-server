@@ -392,7 +392,7 @@ decision that got a no before.
 | SRV-392 | A deletion MUST stay in the list until its recorder has confirmed it, also when the call is gone and after a restore. Only a token for that recorder, or staff, can confirm it. | `a_deletion_stays_in_the_list_until_its_recorder_has_confirmed_it` |
 | SRV-393 | A hold or a dispute MUST go before a deletion and an erasure in the list and in `/agreed`, and a confirmation MUST count only for the last entry of the call. | `a_hold_goes_before_a_deletion_in_the_list` |
 | SRV-394 | An erasure MUST have a word of its own, with the lines in `/agreed`, and MUST NOT be confirmed by an entry from before a later change. | `an_erasure_has_its_own_word_and_a_second_one_is_not_covered` |
-| SRV-395 | A server without a name MUST NOT give the list, and a token for one recorder MUST NOT get that of another one. | `a_server_without_a_name_has_no_list` |
+| SRV-395 | A server without a name MUST NOT give the list, and a token for another recorder or for none MUST NOT get it. | `a_server_without_a_name_has_no_list` |
 | SRV-396 | A place from before a restore MUST get the list from its beginning, with the deletion of a call that the copy lacks. | `after_a_restore_the_list_begins_again` |
 | SRV-397 | A page of the list MUST be able to end between two calls with one number, and no call may be left out. | `a_page_can_end_between_two_calls_with_one_number` |
 | SRV-398 | A confirmed deletion MUST stay for `record_days`, and for 90 days at least. One that nobody has confirmed MUST stay. | `a_confirmed_deletion_goes_by_age_and_no_other_one` |
