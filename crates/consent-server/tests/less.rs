@@ -323,6 +323,8 @@ fn a_yes_for_less_to_a_source_reaches_what_is_made_from_it_after_a_restore_too()
         server.restart(|files| files.restore(&older));
         server.advance(2 * DAY);
         assert!(!is_yes(&server, &call, purpose, None, "full"), "{purpose} {less}: restored");
+        let why = if less.get("scope").is_some() { "no-record" } else { "withdrawn" };
+        assert_eq!(server.why(&call, purpose), [why], "{purpose} {less}");
         assert!(is_yes(&server, &before, purpose, None, "full"), "{purpose} {less}: before it");
     }
 }
@@ -344,6 +346,7 @@ fn a_refused_yes_for_less_to_a_source_ends_what_is_made_from_it() {
         let less = json!({"detail": "summary", "at": at, "scope": scope});
         assert_eq!(refused(&server, &call, "record", &less)["code"], "late");
         assert!(!is_yes(&server, &call, "train", None, "full"), "{scope}");
+        assert_eq!(server.why(&call, "train"), ["source-withdrawn"], "{scope}");
         assert!(is_yes(&server, &before, "train", None, "full"), "{scope}: before it");
         server.advance(HOUR);
         let later = johns(&server);
@@ -524,6 +527,9 @@ fn a_yes_for_less_by_a_clock_that_was_ahead_lets_nothing_go_on() {
             server.advance(MINUTE);
             let soon = johns(&server);
             assert_eq!(is_yes(&server, &soon, more, to, "full"), !is_less, "{name}: soon");
+            if is_less && to.is_none() {
+                assert_eq!(server.why(&soon, more), ["no-record"], "{name}");
+            }
             server.advance(5 * HOUR);
             if is_restored {
                 server.restart(|files| files.restore(&older));

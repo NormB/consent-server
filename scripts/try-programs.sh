@@ -183,13 +183,14 @@ image() {
   fi
 }
 
-# The last version whose database has the format before this one, as it was published.
-older=0.4.2
+# The last versions whose database has the format before this one, as they were published.
+older=(consent-server:0.4.3 consent-client:0.4.2)
 older_packages() {
-  local program
-  for program in consent-server consent-client; do
+  local one program version
+  for one in "${older[@]}"; do
+    program="${one%:*}" version="${one#*:}"
     curl --fail --silent --show-error --location --remote-name --output-dir "$tmp" \
-      "https://github.com/NormB/consent-server/releases/download/$program-v$older/${program}_$older-1_$arch.deb"
+      "https://github.com/NormB/consent-server/releases/download/$program-v$version/${program}_$version-1_$arch.deb"
   done
 }
 
@@ -250,7 +251,7 @@ debian() {
   systemd-analyze verify consent-server.service 2>&1 | tee "$tmp/verify"
   if grep consent-server "$tmp/verify"; then fail "systemd-analyze verify complains about the unit"; fi
   wait_for 20 curl --fail --silent http://127.0.0.1:9095/metrics
-  sudo journalctl -u consent-server --no-pager -o cat | grep 'has the new format now' || fail "the database of $older was not taken over"
+  sudo journalctl -u consent-server --no-pager -o cat | grep 'has the new format now' || fail "the database of ${older[0]} was not taken over"
   systemd-analyze security --no-pager --threshold=20 consent-server | tail -n 1
   play consent-client https://localhost:8445
   (umask 077 && "${as_consent[@]}" token create --tokens /etc/consent-server/tokens.toml --name files \

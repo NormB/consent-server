@@ -102,6 +102,7 @@ This release contains security fixes. Install it.
   - Effect: If it is for all calls, it limits what the line agreed to before, also when it was refused.
 - **`consent-server`: with `record_days`, a copy without a yes for less keeps its call.**
   - Effect: If the stop log has that yes, the call ends there on the same day as in use, and then gets 404.
+  - Limit: The call can end earlier if the yes is missing there, as one for a single call can be, or if staff found somebody else.
 - **`consent-server`: an act leaves the stop log by the day it was filed.**
   - Effect: With `record_days`, that is these days and a year later. What came with a restore, a release or the update stays longer.
 - **`consent-server`: an erasure leaves a line alone on which staff found somebody else.**

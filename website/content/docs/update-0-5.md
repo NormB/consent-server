@@ -166,7 +166,9 @@ A program that takes every error for a no is safe with all of this, but it can d
 |---|---|---|
 | `source-missing` in `reasons` | A transcript, and nobody said yes to the recording | Ask for both |
 | `503 not-ready` in the place of a `404` | The server is closed, and it does not have the call of this no. It kept nothing | Send it again after the release |
-| A yes for less is refused, for example with `late` | It ends the yes for more all the same | Ask again. After `late`, wait more than 10 seconds |
+| A yes for less is refused, for example with `late` | It ends the yes for more all the same. A refused one to the recording also ends the yes to the transcript: `source-withdrawn` | Ask again. After `late`, wait more than 10 seconds |
+| `not-covered`, and after a restore `no-record` or `withdrawn` | A yes for less to the recording also limits the transcript, and all else that is made from it | Ask for both again if you need more |
+| `no-record` for somebody who had agreed | Your staff confirmed the clock, and this person had also agreed to less | Ask this person again |
 | `started`, `not-stopped` | Somebody sent START | Nothing |
 | `can-be-lost` at a hold | A release lost something, and the call was deleted since then, or its recorder has not confirmed an erasure | [Look at the call](@/docs/two-stories.md) |
 
@@ -182,8 +184,13 @@ whom the backup knew, that holds from the next such release.
 
 ## The way back
 
-Only if you cannot go on with 0.5. **What people took back since the update is not in the copies.** So first write down each stop, each
-deletion and each erasure since then, from your own records.
+Only if you cannot go on with 0.5. **What people took back since the update is not in the copies.** So first write down, from your own
+records, everything since then that took something back or keeps something:
+
+- each no, each stop, each objection, and each yes for less, such as "a summary only"
+- each ["that was not me"](@/docs/disputes.md), and what your staff decided about it
+- each hold
+- each deletion and each erasure
 
 <!-- docs-test: skip it changes the machine -->
 ```sh
@@ -199,15 +206,17 @@ sudo cp -a /root/before-0.5/etc/tokens.toml /etc/consent-server/tokens.toml
 
 **All three, never one alone.** With the old database and the new stop log, 0.4 answers no to everything. Then:
 
-1. Put the program of 0.4 back. With the package: `sudo apt install --allow-downgrades ./` and the name of the old package.
-2. If you gave the server `--name`, take it out of the unit again. 0.4 does not know it.
+1. Put the program that you had back. With the package: `sudo apt install --allow-downgrades ./` and the name of the old package.
+2. If you gave the server `--name`, take it out of the unit again. 0.4 does not know it. Your other machines need the old `consent-client` and the old
+   reports too: 0.4 refuses a report with `key`, and then no new call is known.
 3. Start the server. **Let no recorder ask yet.**
 4. Send again what you wrote down.
 5. Now let the recorders ask.
 
 ## When all is well
 
-After some days, delete the copies in `/root/before-0.5`. They still have the calls and people that were deleted since.
+After some days, delete the copies in `/root/before-0.5`. They still have the calls and people that were deleted since. If you went back, the data of 0.5
+are in `/root/from-0.5`, with your keys. Only they have the yeses that were given in the meantime. Delete them too when you need them no more.
 
 ## If it does not work
 
