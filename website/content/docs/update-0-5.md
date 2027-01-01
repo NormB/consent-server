@@ -177,6 +177,9 @@ New, if you want it:
 - [Have the files deleted after the call](@/docs/files.md). It needs `--name` at the server and `recorder` in each report. **If you do not use it,
   each deletion waits for your staff,** as in step 6.
 
+If an earlier version released a backup with `restored`, each `legitimate_interests` ended then for whoever had a file. For a new file of somebody
+whom the backup knew, that holds from the next such release.
+
 ## The way back
 
 Only if you cannot go on with 0.5. **What people took back since the update is not in the copies.** So first write down each stop, each

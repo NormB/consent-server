@@ -730,6 +730,18 @@ fn a_use_can_need_a_yes_to_its_source() {
         let before = judge(&[sound(1, -50, 100), no]);
         assert_eq!(before, Err(vec![Code::SourceMissing]), "{purpose}: the yes was before the no");
     }
+    assert_eq!(Code::SourceMissing.as_str(), "source-missing");
+    // One for this recipient that is over was there. One for somebody else was not.
+    let [acme, other] = ["acme", "other"].map(Recipient::new);
+    for (to, expected) in [(&acme, Code::SourceExpired), (&other, Code::SourceMissing)] {
+        let mut records = [said(1, 0, "record", -50, -1), said(5, 0, "transcribe", -30, 100)];
+        (records[0].recipient, records[1].recipient) = (Some(to.clone()), Some(acme.clone()));
+        let purpose = word("transcribe");
+        let mut question = Question::new(&purpose, &one);
+        question.recipient = Some(&acme);
+        let decision = may_i(&all, &question, &records, Time::from_unix(NOW));
+        assert_eq!(codes(&decision), [expected]);
+    }
     // Where one is enough, whoever has no yes to the source stops nobody else.
     let two = call(vec![somebody(), somebody()]);
     let one = rules(Parties::One);
