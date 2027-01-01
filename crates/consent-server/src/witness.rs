@@ -1669,9 +1669,9 @@ impl Told {
         };
         let (Ok(said) | Err((_, _, _, said))) = answer;
         let filed = said["party"].as_u64().and_then(|place| usize::try_from(place).ok());
-        let (call, place, is_new) = match path[..] {
-            ["v1", "sessions", call, "parties"] => (call, filed, true),
-            ["v1", "sessions", call, "parties", place] => (call, place.parse().ok(), false),
+        let (call, place) = match path[..] {
+            ["v1", "sessions", call, "parties"] => (call, filed),
+            ["v1", "sessions", call, "parties", place] => (call, place.parse().ok()),
             _ => return,
         };
         let Some(place) = place.filter(|_| self.is_closed && entry.method == "POST") else {
@@ -1683,17 +1683,9 @@ impl Told {
             Err((_, code, ..)) if code == "unknown-person" && filed.is_some() => {
                 self.heard.push((spot, name, false));
             }
-            Err((_, code, ..)) if code == "known" && !is_new => {
-                // A kind that was said before has the same answer, and a child is filed beside it.
-                let has_more =
-                    ["kind", "child"].iter().any(|one| entry.body.all(one).next().is_some());
-                let has_other = |one: Option<&String>| one.is_some_and(|one| *one != name);
-                let by_line = self.line(call, place).and_then(Line::name).map(|one| &one.person.0);
-                let is_other = filed.is_some() && !has_more
-                    || !self.is_part_done
-                        && has_other(by_line)
-                        && has_other(self.files.name_of(&spot));
-                if is_other && !self.doubt.contains_key(call) {
+            // A closed server takes no kind, so this is about the name.
+            Err((_, code, ..)) if code == "known" => {
+                if !self.doubt.contains_key(call) {
                     self.only_here.insert(call.to_owned());
                     self.doubt(call, format!("a closed server heard {name} for a line of another"));
                 }
@@ -2798,14 +2790,6 @@ impl Told {
                 }
                 let waits = self.waits.get(name.as_deref().unwrap_or_default());
                 if is_refused || waits.is_some_and(|waits| waits.is_away) {
-                    return;
-                }
-                // It waits for the release, and is no act about the person.
-                let has_other = self.is_closed && self.files.name_of(&spot) != name.as_ref();
-                if answer.as_ref().is_err_and(|(_, code, ..)| {
-                    code == "unknown-person" || code == "known" && name.is_some() && has_other
-                }) {
-                    self.files.vague.insert(spot);
                     return;
                 }
                 if is_child && (self.files.children.insert(spot.clone()) || self.is_closed) {
@@ -5989,7 +5973,7 @@ mod tests {
         );
         let hers = begins("ses_j", &[Some("per_jane")]);
         let more = |second: &str, code: &str, more: &Value| vec![named(second, code, more)];
-        let (none, kind) = (json!({}), json!({"kind": "human"}));
+        let (none, child) = (json!({}), json!({"child": true}));
         for (name, first, before, told, after, expected) in [
             ("no", None, vec![his("ses_b"), no("ses_b")], vec![john()], vec![], true),
             ("nobody", None, vec![his("ses_b")], vec![john()], vec![], false),
@@ -6025,14 +6009,7 @@ mod tests {
                 true,
             ),
             ("same", Some("per_jane"), vec![], more("per_jane", "", &none), vec![], false),
-            (
-                "same-kind",
-                Some("per_jane"),
-                vec![],
-                more("per_jane", "known", &kind),
-                vec![],
-                false,
-            ),
+            ("child", Some("per_jane"), vec![], more("per_john", "known", &child), vec![], true),
         ] {
             for is_lost in [false, true] {
                 let closes = || {
@@ -6059,7 +6036,7 @@ mod tests {
                 if !is_lost || !expected {
                     let expected = expected.then_some("no-was-lost");
                     assert_eq!(found, expected, "{name} {is_lost}");
-                } else if ["other", "plain"].contains(&name) {
+                } else if ["other", "plain", "child"].contains(&name) {
                     assert_eq!(found, None, "{name}, and it is lost");
                 }
             }
