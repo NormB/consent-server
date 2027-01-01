@@ -215,6 +215,11 @@ counts for them in all calls, also without a login. Everything that could help a
 a hold. Send it again after the release. If you use [logins of staff or signed numbers](@/docs/glossary.md), report these again too: they show nothing
 if they are from before the release.
 
+**A name can put a call in doubt while the server is closed.** The switchboard names somebody whom this database does not know, or another person
+than the line has. The answer is `404 unknown-person` or `409 known`, as always. From then on each answer about this call is no, also after the
+release: the stop log can have a no of theirs. Look for these calls in `GET /v1/holds`, with the reason `two-stories`. No release names them in
+`in_doubt`, and one whose data are gone is on no hold. Begin a new call and ask again. As long as that hold is there, the call keeps its data, and nobody in it can be erased.
+
 ### First look for a good copy
 
 Perhaps the disk was only not mounted. Then stop the server, put the right directory back, and start:

@@ -52,16 +52,16 @@ a unit in `/etc/systemd/system`, from an installation by hand, go before those o
 
 ```bash
 arch=$(dpkg --print-architecture)
-gh release download consent-server-v0.4.2 --repo NormB/consent-server
+gh release download consent-server-v0.4.3 --repo NormB/consent-server
 sha256sum -c --ignore-missing SHA256SUMS
-sudo apt install "./consent-server_0.4.2-1_$arch.deb"
+sudo apt install "./consent-server_0.4.3-1_$arch.deb"
 ```
 
 **The archive** also has the unit, the licenses of everything in the program, and beside it a
 list of its crates (SBOM, CycloneDX):
 
 ```bash
-name=consent-server-0.4.2-$(uname -m)-unknown-linux-musl
+name=consent-server-0.4.3-$(uname -m)-unknown-linux-musl
 tar -xzf "$name.tar.gz"
 sudo install "$name/consent-server" /usr/local/bin/
 ```
@@ -853,6 +853,14 @@ do not put the release off, and do not lose this database before it.
 login of staff and a signed number show nothing then, nor does a number that was signed before the
 release: report the login again, and send a new token. A deletion of a call counts as a no at once, and its data go after
 the release. What is too old stays until then too. All else that somebody takes back, and a hold, is taken.
+
+**A name can put a call in doubt while the server is closed.** The switchboard names somebody whom this database
+does not know, or another person than the line has. The answer is 404 `unknown-person` or 409 `known`, as
+always, and from then on each answer about this call is no, also after the release: the stop log can have a no
+of theirs. Look for these calls in `GET /v1/holds`, with the `reason` `two-stories`. No release names them in
+`in_doubt`, and one whose data are gone is on no hold. Begin a new call and ask again. As long as that hold is
+there, the call keeps its data, and nobody in it can be erased.
+
 **While the server is closed, send each dispute as always, and once more with `about` and the same call.** The database can
 have another name on that line than the stop log: then the dispute is open for both after the release. If the line has no
 name here, the second one gets 404 `unknown-party`, and the first one is filed. A no of the line counts for the other name
