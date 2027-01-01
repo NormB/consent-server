@@ -780,6 +780,8 @@ struct Told {
     /// The requests that began a call with more than one name, of which the server does not know all.
     /// It does not say which one.
     mixed: BTreeSet<usize>,
+    /// A release took somebody off file, and did not say whom.
+    has_blank: bool,
     /// The last request that opened a closed server.
     released: usize,
     /// The numbers that sent STOP while they were nobody's, or while the server was closed: when that
@@ -894,6 +896,7 @@ impl Told {
             erased: BTreeSet::new(),
             perhaps_again: BTreeSet::new(),
             mixed: BTreeSet::new(),
+            has_blank: false,
             log: BTreeMap::new(),
             is_closed: false,
             is_part_done: false,
@@ -1681,6 +1684,20 @@ impl Told {
             }
             ("POST", ["v1", "disputes", id, "close"]) if good.is_some() => {
                 self.close(number, id, body);
+            }
+            // A release took somebody off file without a word of who it was. Then the line can have had
+            // no name when it was disputed, and the dispute is about this line alone.
+            ("GET", ["v1", "holds"]) if self.has_blank => {
+                let holds = good.and_then(|answer| answer["holds"].as_array());
+                for one in holds.into_iter().flatten().filter(|one| one["session"].is_string()) {
+                    let id = one["dispute"].as_str().unwrap_or_default();
+                    if let Some(dispute) = self.disputes.get_mut(id)
+                        && dispute.call.is_none()
+                        && one["session"] == dispute.line.0
+                    {
+                        dispute.person = None;
+                    }
+                }
             }
             _ => {}
         }
@@ -3317,6 +3334,7 @@ impl Told {
             }
         }
         if is_blank {
+            self.has_blank = true;
             // Somebody else is off file, and nobody says who: nothing of before says a name any more.
             self.files.stopped.clear();
             for (call, names) in &mut self.files.lines {
