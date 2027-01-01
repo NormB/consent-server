@@ -241,10 +241,11 @@ it with `same-person`: `other-person` needs a name. After that, one opens once m
 - **Whoever sent STOP gets no messages under this id any more.** If they want some again, they send START from the number.
 - **Until all are on file again,** a STOP or a NO is also kept for whoever is put on file with this number next. From an
   unknown number the answer is `kept`.
-- **A hold with the reason `can-be-lost` is about a call that was deleted.** The release gave up a part of the stop log,
+- **A hold with the reason `can-be-lost` is about a call of which something has to go.** The release gave up a part of the stop log,
   or opened the server with a backup, and a hold of this call can have been in the lost part. If its recording has to be
   kept, leave this hold on: a call whose data is gone gets no other one. If not, end it with `"reason": "can-be-lost"`. If `record_days` is set, and no
-  recorder has said that a recording is gone, this can also be a call that was deleted long ago.
+  recorder has said that a recording is gone, this can also be a call that was deleted long ago. It can also be a call from which somebody
+  was erased, as long as its recorder has not confirmed that.
 - **A hold with the reason `two-stories` can also come from the clock.** [The clock](@/docs/service.md#clock) says when.
 
 ## Afterwards: a new backup

@@ -53,7 +53,7 @@ where to read more.
   - Limit: If you close one without a name while they are off file, it opens once more. Then close it for good.
   - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
 - **`consent-server`: after `restored`, a new file is as unsure as an old one.**
-  - Effect: Somebody whom the backup knew gets no basis to which they can object, also after an erasure.
+  - Effect: Somebody whom the backup knew gets no basis to which they can object, also after an erasure. Their calls get none after it either.
   - Docs: [Restore](https://consent-server.com/docs/restore/)
 - **`consent-server`: a no at the time of a yes stays when a name goes.**
   - Effect: No interval begins with that yes after an erasure or the close of a dispute.
@@ -73,7 +73,7 @@ where to read more.
   - Limit: If two names came for one line, the call can be no for good, and `GET /v1/holds` has it.
   - Docs: [Restore](https://consent-server.com/docs/restore/)
 - **`consent-server`: after a release that loses acts, calls deleted since then are on hold.**
-  - Effect: `GET /v1/holds` has them with the reason `can-be-lost`. That also happens when a backup opens the server.
+  - Effect: `GET /v1/holds` has them with the reason `can-be-lost`, and calls with an erasure that no recorder confirmed. Also after a backup.
   - Do: Look at each. Leave the hold on if the recording has to be kept, and end it with this reason if not.
   - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
 - **`consent-server`: the first start changes the format of the database, and 0.4 cannot open it.**

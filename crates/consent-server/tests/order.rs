@@ -3472,6 +3472,57 @@ fn without_a_good_stop_log_staff_say_which_database_it_is() {
     }
 }
 
+/// Since the release an objection of John can be lost. A call has his name only until he is erased. Jane
+/// was in one with him, and the backup knew nothing of her.
+#[test]
+fn a_call_gets_no_basis_by_the_erasure_of_somebody_who_can_have_objected() {
+    for way in ["once", "named-again", "named-in-an-old-call"] {
+        let mut server = Server::plain(&format!("unsure-erased-{way}"), &with_basis());
+        let offers = |server: &Server, call: &str| {
+            server.ask(call, "call-data")["other_basis"].to_string().contains("fraud")
+        };
+        let number = json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]);
+        server.put(JOHN, &number);
+        let old = server.call(None, JANES_NUMBER);
+        let log = log(&server);
+        server.restart(|_| {
+            let good = std::fs::read(&log).expect("the stop log");
+            std::fs::write(&log, [&good[..], b"1 - x y\n"].concat()).expect("written");
+        });
+        let release = json!({"by": "A. Clerk", "reason": "looked at it", "database": "restored"});
+        server.open(&release).expect("released");
+        server.put("per_jane", &json!([]));
+        let his = server.call(Some(JOHN), JOHNS_NUMBER);
+        let line = format!("/v1/sessions/{his}/parties");
+        let jane = json!({"kind": "human", "taken_for": "per_jane"});
+        server.post("switchboard", &line, &jane).expect("she came too");
+        let hers = server.call(Some("per_jane"), JANES_NUMBER);
+        assert!(!offers(&server, &his) && offers(&server, &hers), "{way}");
+        if way == "named-in-an-old-call" {
+            // Somebody new, and only that call says that there can have been an objection.
+            server.put("per_joan", &json!([]));
+            let line = format!("/v1/sessions/{old}/parties/0");
+            server.post("switchboard", &line, &json!({"taken_for": "per_joan"})).expect("named");
+            let joans = server.call(Some("per_joan"), JANES_NUMBER);
+            assert!(!offers(&server, &joans));
+            let joan = "/v1/people/per_joan";
+            server.send("customers", "DELETE", joan, &Value::Null).expect("erased");
+            assert!(!offers(&server, &joans), "{way}");
+        }
+        erase_john(&server);
+        assert!(!offers(&server, &his) && offers(&server, &hers), "{way}: after his erasure");
+        if way == "named-again" {
+            // He is somebody new, of whom only the code of the name says it.
+            server.put(JOHN, &number);
+            let later = server.call(Some(JOHN), JOHNS_NUMBER);
+            erase_john(&server);
+            assert!(!offers(&server, &later));
+        }
+        server.send("customers", "DELETE", "/v1/people/per_jane", &Value::Null).expect("erased");
+        assert!(!offers(&server, &his) && offers(&server, &hers), "{way}: after hers");
+    }
+}
+
 /// An objection since the backup can be lost. John went off file at that release or a later
 /// one, staff erased him, or the backup had nothing of him but what the stop log said. So his file is a new one. Jane was not known then.
 #[test]

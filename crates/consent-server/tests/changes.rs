@@ -296,6 +296,76 @@ fn nothing_keeps_a_file_that_is_gone() {
     assert_eq!(word(&server, &gone), None);
 }
 
+/// Somebody else of the call was erased, and the copy lacks it. Whether the dispute of John or the
+/// erasure comes first, the file stays until it is closed.
+/// One about this call alone keeps it by itself, and the two about all calls by what the erasure or the
+/// dispute looks for.
+#[test]
+fn a_dispute_keeps_a_file_from_an_erasure_when_the_copy_lacks_the_call() {
+    for (way, about_all) in [("first", false), ("first", true), ("later", true)] {
+        let mut server = start(&format!("changes-lacks-erased-{way}-{about_all}"));
+        server.put("per_jane", &json!([]));
+        server.stop();
+        let backup = server.files.back_up();
+        server.restart(|_| ());
+        let his = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.john_confirms(&his, &json!({"party": 0, "link": true}));
+        let body = json!({
+            "call_ids": ["a@pbx"], "recorder": "relay-1",
+            "parties": [{"kind": "human", "taken_for": JOHN, "number": JOHNS_NUMBER},
+                {"kind": "human", "taken_for": "per_jane"}],
+        });
+        let begun = server.post("switchboard", "/v1/sessions", &body).expect("begun");
+        let call = begun["session"].as_str().expect("a name").to_owned();
+        server.post("switchboard", &format!("/v1/sessions/{call}/end"), &json!({})).expect("over");
+        let dispute = |server: &Server| {
+            let one = if about_all { &his } else { &call };
+            let whose = json!({"session": one, "party": 0});
+            server.post("website", "/v1/disputes", &whose).expect("opened")
+        };
+        let erase_jane = |server: &Server| {
+            server.send("customers", "DELETE", "/v1/people/per_jane", &Value::Null).expect("erased")
+        };
+        let opened = if way == "first" {
+            let opened = dispute(&server);
+            erase_jane(&server);
+            opened
+        } else {
+            erase_jane(&server);
+            dispute(&server)
+        };
+        server.restart(|files| files.restore(&backup));
+        assert_eq!(word(&server, &call).as_deref(), Some("held"), "{way} {about_all}");
+        let path = format!("/v1/disputes/{}/close", opened["dispute"].as_str().expect("a name"));
+        let body = json!({"by": "Ann", "reason": "x", "outcome": "same-person"});
+        server.post("staff", &path, &body).expect("closed");
+        assert_eq!(word(&server, &call).as_deref(), Some("erased"), "{way} {about_all}");
+    }
+}
+
+/// A backup opens the server, and what came after it can have been a hold.
+#[test]
+fn an_erasure_waits_after_a_release_that_can_have_lost_a_hold() {
+    let mut server = start("changes-erased-lost");
+    let done_before = call(&server, "b@pbx", Some("relay-1"));
+    let call = call(&server, "a@pbx", Some("relay-1"));
+    erase(&server);
+    assert_eq!(word(&server, &call).as_deref(), Some("erased"));
+    done(&server, &done_before, "erased", &place(&server, &done_before)).expect("taken");
+    let log = server.files.place.join("stop-log").join("stops.log");
+    server.restart(|_| {
+        let good = std::fs::read(&log).expect("the stop log");
+        std::fs::write(&log, [&good[..], b"1 - x y\n"].concat()).expect("written");
+    });
+    let release = json!({"by": "Ann", "reason": "looked at it", "database": "restored"});
+    server.open(&release).expect("released");
+    assert_eq!(word(&server, &call).as_deref(), Some("held"));
+    assert_ne!(word(&server, &done_before).as_deref(), Some("held"), "nothing waits there");
+    let end = json!({"by": "Ann", "reason": "can-be-lost"});
+    server.post("staff", &format!("/v1/sessions/{call}/hold/end"), &end).expect("ended");
+    assert_eq!(word(&server, &call).as_deref(), Some("erased"));
+}
+
 /// The word is another one than for a deletion, and what the other party says later comes too.
 #[test]
 fn an_erasure_has_its_own_word_and_a_second_one_is_not_covered() {

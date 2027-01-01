@@ -168,7 +168,7 @@ A program that takes every error for a no is safe with all of this, but it can d
 | `503 not-ready` in the place of a `404` | The server is closed, and it does not have the call of this no. It kept nothing | Send it again after the release |
 | A yes for less is refused, for example with `late` | It ends the yes for more all the same | Ask again. After `late`, wait more than 10 seconds |
 | `started`, `not-stopped` | Somebody sent START | Nothing |
-| `can-be-lost` at a hold | A release lost something, and the call was deleted since then | [Look at the call](@/docs/two-stories.md) |
+| `can-be-lost` at a hold | A release lost something, and the call was deleted since then, or its recorder has not confirmed an erasure | [Look at the call](@/docs/two-stories.md) |
 
 New, if you want it:
 

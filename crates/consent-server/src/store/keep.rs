@@ -195,7 +195,8 @@ impl Store {
 
     /// A hold for each call whose recording can still be there and whose data went after the first act
     /// which is lost, or is still here: that act can have been a hold of it. Only a call whose data is
-    /// gone gets no hold any more. Staff end it like any other one.
+    /// gone gets no hold any more. One of which a person was erased is there, so it can get one at any
+    /// time. Staff end it like any other one.
     pub(super) fn can_be_held(&self, lost: &LostPart) -> Result<Vec<Act>, Error> {
         let mut gone: HashMap<String, Option<u64>> = HashMap::new();
         self.see_acts(|number, act| {
@@ -208,11 +209,12 @@ impl Store {
             }
             true
         })?;
-        let sql = "SELECT session FROM recording
-            WHERE deleted AND confirmed IS NULL AND can_be_lost IS NULL ORDER BY session";
+        let sql = "SELECT session, deleted FROM recording
+            WHERE ((deleted AND confirmed IS NULL) OR erased) AND can_be_lost IS NULL ORDER BY session";
         let mut statement = self.db.prepare(sql)?;
-        let calls: Vec<String> =
-            statement.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        let calls: Vec<(String, bool)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
         // The deletion that the stop log no longer has can only be one that was here.
         let is_after = |call: &String| match gone.get(call) {
             Some(number) => number.is_none_or(|number| number >= lost.first),
@@ -222,7 +224,8 @@ impl Store {
             let (reason, since) = (HoldWord::CanBeLost, Some(lost.since));
             Act::Hold { session, reason, since }
         };
-        Ok(calls.into_iter().filter(is_after).map(hold).collect())
+        let can_be = calls.into_iter().filter(|(call, deleted)| !deleted || is_after(call));
+        Ok(can_be.map(|(call, _)| hold(call)).collect())
     }
 
     /// The program that records this conversation, also when its data is gone.
@@ -478,10 +481,10 @@ impl Change<'_> {
         found.iter().try_for_each(|id| self.hold_recording(id, DISPUTE, false))
     }
 
-    /// The same for each call that is not here and has to go: a dispute is about all calls of somebody.
+    /// The same for each call that is not here and of which something has to go: a dispute is about all calls of somebody.
     pub(super) fn keep_all_disputed(&self) -> Result<(), Refusal> {
-        let sql = "SELECT session FROM recording WHERE deleted AND confirmed IS NULL
-            AND NOT EXISTS (SELECT 1 FROM session WHERE id = recording.session)";
+        let sql = "SELECT session FROM recording
+            WHERE ((deleted AND confirmed IS NULL) OR erased) AND NOT EXISTS (SELECT 1 FROM session WHERE id = recording.session)";
         let mut statement = self.db.prepare_cached(sql)?;
         let found =
             statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
@@ -501,6 +504,7 @@ impl Change<'_> {
                     UNION SELECT value FROM json_each(?2) ORDER BY value))
             WHERE session = ?1";
         self.db.execute(sql, params![id, json!(lines).to_string()])?;
+        self.keep_disputed(id)?;
         self.touch(Some(id), None)
     }
 

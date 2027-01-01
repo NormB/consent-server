@@ -305,11 +305,13 @@ const FORMAT_5: &str = "
     -- of the recorder said so, and the name is lost.
     ALTER TABLE session ADD COLUMN codes_only INTEGER NOT NULL DEFAULT 0;
     UPDATE session SET codes_only = 1, recorder = NULL WHERE recorder = '';
+    -- Whoever was on it is erased, and an objection of theirs can be lost since a release.
+    ALTER TABLE party ADD COLUMN unsure INTEGER NOT NULL DEFAULT 0;
     -- What the recorder of a call has to hear, or staff if nobody knows who recorded it: that the
     -- recording has to go (deleted), or that somebody in it was erased and on which lines. It stays when
     -- the call is gone, and can be about one that this copy never had. The number is that of its
     -- last change, as in session. The bits of held: 1 a hold, 2 two stories, 4 a dispute. can_be_lost is since when
-    -- a hold of a deleted call can be lost.
+    -- a hold of it can be lost.
     CREATE TABLE recording (
         session TEXT PRIMARY KEY, recorder TEXT, number INTEGER NOT NULL, day INTEGER NOT NULL,
         deleted INTEGER NOT NULL DEFAULT 0, confirmed INTEGER,
@@ -2423,8 +2425,8 @@ impl Store {
         let sql = "SELECT EXISTS (SELECT 1 FROM objection WHERE overruled IS NULL
                 AND (session = ?1 OR person IN (SELECT person FROM party WHERE session = ?1)))
             OR EXISTS (SELECT 1 FROM session WHERE id = ?1 AND (unsure OR doubt))
-            OR EXISTS (SELECT 1 FROM party p WHERE p.session = ?1 AND (
-                EXISTS (SELECT 1 FROM person WHERE id = p.person AND unsure)
+            OR EXISTS (SELECT 1 FROM party p WHERE p.session = ?1 AND (p.unsure
+                OR EXISTS (SELECT 1 FROM person WHERE id = p.person AND unsure)
                 OR EXISTS (SELECT 1 FROM party o JOIN session s ON s.id = o.session
                     WHERE o.person = p.person AND s.unsure)))";
         if self.db.query_row(sql, [session], |row| row.get(0))? {
@@ -3407,6 +3409,7 @@ impl Change<'_> {
                     self.mark(person, &Mark::unsure())?;
                 }
                 self.keep_noes(&id, lines, noes, *objects)?;
+                self.keep_unsure(&id, person)?;
                 self.erase(&id, *keep)?;
                 for (session, place) in lines {
                     self.await_erasure(session, &[*place], None)?;
@@ -3716,6 +3719,18 @@ impl Change<'_> {
         let sql = "UPDATE party SET person = NULL, link = '[]', lost = 1
             WHERE session = ?1 AND place = ?2";
         self.db.execute(sql, params![session, place])?;
+        Ok(())
+    }
+
+    /// An objection of this person can be lost since a release. Each line of theirs says so itself from
+    /// now on, because nothing leads from it to the person any more. `code` is that of their name.
+    fn keep_unsure(&self, person: &str, code: &str) -> Result<(), Refusal> {
+        let sql = "UPDATE party SET unsure = 1 WHERE person = ?1
+            AND (EXISTS (SELECT 1 FROM person WHERE id = ?1 AND unsure)
+                OR EXISTS (SELECT 1 FROM mark WHERE person = ?2 AND words ->> '$.unsure')
+                OR EXISTS (SELECT 1 FROM party p JOIN session s ON s.id = p.session
+                    WHERE p.person = ?1 AND s.unsure))";
+        self.db.execute(sql, [person, code])?;
         Ok(())
     }
 

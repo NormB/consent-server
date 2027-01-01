@@ -1146,16 +1146,17 @@ impl Told {
         let has_had = |person: &Person| names.iter().any(|name| name.person == *person);
         let erased = self.orders.erased.get(&line.0);
         let is_erased = erased.is_some_and(|order| order.lines.contains(&line.1));
+        let has_no = || {
+            self.orders.refused.contains(line)
+                || self.noes.iter().any(|no| {
+                    no.number < entry.number
+                        && (no.line == *line || no.reach.person().is_some_and(has_had))
+                })
+        };
         match entry.path.as_str() {
-            // Nothing of an erased line may be in a recording any more, so a no there changes nothing.
-            path if path.ends_with("/evidence") => is_erased,
-            "/v1/withdrawals" => {
-                self.orders.refused.contains(line)
-                    || self.noes.iter().any(|no| {
-                        no.number < entry.number
-                            && (no.line == *line || no.reach.person().is_some_and(has_had))
-                    })
-            }
+            // The erasure put each no of this line where the same no is found again.
+            path if path.ends_with("/evidence") => is_erased && has_no(),
+            "/v1/withdrawals" => has_no(),
             // That of somebody who waited for their name can come to a line by the erasure alone.
             "/v1/objections" => self.objections.iter().any(|one| {
                 one.number < entry.number
@@ -2769,6 +2770,7 @@ impl Told {
                     || matches!(&deed.does, Does::Starts(number)
                         if self.is_stopped_after(at, number));
                 if !is_over {
+                    self.unsure.extend(self.leaves_unsure(deed));
                     self.files.apply(deed);
                     self.files.has_said.extend(deed.said.clone());
                 }
@@ -2785,9 +2787,48 @@ impl Told {
         }
     }
 
+    /// The stop log has acts that this copy does not have, and nobody can tell which of them are done.
+    /// So a name that one of them takes off a line can be gone.
+    fn forget_names(&mut self) {
+        let missing = self.log.keys().filter(|at| !self.files.deeds.contains_key(at));
+        for at in missing.copied().collect::<Vec<_>>() {
+            let deed = &self.deeds[at];
+            let names = self.files.lines.iter().flat_map(|(call, names)| {
+                names.iter().enumerate().map(move |(at, name)| ((call, at), name))
+            });
+            let gone: Vec<Spot> = match deed.does {
+                Does::Unnames => deed.lines.iter().map(|(spot, _)| spot.clone()).collect(),
+                Does::Erases => {
+                    let theirs = names.filter(|(_, name)| name.is_some() && **name == deed.person);
+                    theirs.map(|((call, at), _)| (call.clone(), at)).collect()
+                }
+                _ => continue,
+            };
+            self.unsure.extend(self.leaves_unsure(deed));
+            self.files.vague.extend(gone);
+        }
+    }
+
+    /// The calls of somebody who is erased while an objection of theirs can be lost. It can still be
+    /// lost when their name is gone from the line.
+    fn leaves_unsure(&self, deed: &Deed) -> Vec<String> {
+        let person = deed.person.as_ref().filter(|id| self.unsure.contains(*id));
+        let Some(person) = person.filter(|_| matches!(deed.does, Does::Erases)) else {
+            return Vec::new();
+        };
+        let has_them = |call: &String, names: &[Option<String>]| {
+            names.iter().enumerate().any(|(at, name)| {
+                name.as_ref() == Some(person) && !self.files.vague.contains(&(call.clone(), at))
+            })
+        };
+        let calls = self.files.lines.iter().filter(|(call, names)| has_them(call, names));
+        calls.map(|(call, _)| call.clone()).collect()
+    }
+
     /// Writes one deed down where the server has to write it: in the stop log only if it is open.
     fn does(&mut self, deed: Deed, is_copied: bool) {
         let at = self.deeds.len();
+        self.unsure.extend(self.leaves_unsure(&deed));
         self.files.apply(&deed);
         let is_gone = |other: &Deed| match &deed.does {
             Does::Erases => other.is_named && other.person == deed.person,
@@ -3340,6 +3381,7 @@ impl Told {
         self.forget_stops();
         let stories = if std::mem::take(&mut self.is_part_done) {
             // Nobody knows what is on which side.
+            self.forget_names();
             self.log.values_mut().for_each(|is_blank| *is_blank = true);
             Stories::default()
         } else {
