@@ -509,9 +509,9 @@ impl World {
                 server.post("switchboard", &path, &json!({"child": true}))
             }
         };
-        // It says so if its copy lacks the call.
+        // It says so if its copy lacks the line. Nothing is left of one whose data was removed.
         let is_taken = match &answer {
-            Err((503, code)) => code == "not-ready" && !has_call(server, call),
+            Err((503, code)) => code == "not-ready" && !has_line(server, call),
             Err((status, _)) => *status < 500,
             Ok(_) => true,
         };
@@ -1709,11 +1709,11 @@ fn release_shortened(server: &mut Server, random: &mut Random, world: &mut World
     assert_eq!(answer, Err((409, "which-database".to_owned())), "{:#?}", world.log);
 }
 
-/// Whether the database of this server has the call.
-fn has_call(server: &Server, call: &str) -> bool {
+/// Whether the database of this server has the first line of the call.
+fn has_line(server: &Server, call: &str) -> bool {
     let path = server.files.place.join("data").join("consent.sqlite");
     let database = rusqlite::Connection::open(path).expect("the database");
-    let sql = "SELECT EXISTS (SELECT 1 FROM session WHERE id = ?1)";
+    let sql = "SELECT EXISTS (SELECT 1 FROM party WHERE session = ?1 AND place = 0)";
     database.query_row(sql, [call], |row| row.get(0)).expect("an answer")
 }
 

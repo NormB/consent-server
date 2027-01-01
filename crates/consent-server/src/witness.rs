@@ -6250,8 +6250,8 @@ mod tests {
             objection
         };
         // A yes that is refused can leave a no.
-        let refused = || {
-            let body = json!({"party": 1, "answers": {"record": true}});
+        let refused = |party: usize| {
+            let body = json!({"party": party, "answers": {"record": true}});
             let mut refused = asks("POST", "/v1/sessions/ses_a/evidence", &body, &json!({}));
             refused["is_refused"] = true.into();
             refused
@@ -6364,7 +6364,8 @@ mod tests {
             ("news-lost", vec![first(), held(), since(&[])], true),
             ("no-lost", vec![first(), no("train"), since(&[])], true),
             ("no-again", vec![no("train"), first(), no("train"), since(&[])], false),
-            ("no-refused", vec![refused(), first(), no("record"), since(&[])], false),
+            ("no-refused", vec![refused(1), first(), no("record"), since(&[])], false),
+            ("other-refused", vec![refused(0), first(), no("record"), since(&[])], true),
             ("objection", vec![first(), objection(), since(&[("ses_a", "check", "p3")])], false),
             ("objection-lost", vec![no("train"), first(), objection(), since(&[])], true),
             ("objection-again", vec![objection(), first(), objection(), since(&[])], false),
