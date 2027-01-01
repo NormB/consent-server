@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-FileCopyrightText: The consent-server contributors
+name: Mutants
+
+on:
+  push:
+    branches: [try/mutants]
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  mutants:
+    name: mutants ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Change the code and run the tests
+        env:
+          PART: ${{ matrix.part }}
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          scripts/tools.sh "$RUNNER_TEMP/tools" cargo-mutants cargo-nextest
+          export PATH="$RUNNER_TEMP/tools:$PATH"
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/commit"
+          # The tests of restore and stir are in it too.
+          mapfile -t these < <(jq -Rr 'gsub("(?<c>[][\\\\.*+?^${}()|])"; "\\\(.c)") | "--re=^" + . + "$"' .github/mutants.txt)
+          status=0
+          cargo mutants "${these[@]}" --no-shuffle \
+            --sharding round-robin --shard "$PART/12" --jobs 2 --output "$out" \
+            --timeout 1500 --build-timeout 1200 || status=$?
+          echo "$status" > "$out/status"
+          # 2 and 3: some are left, and the lists say which.
+          case "$status" in 0 | 2 | 3) ;; *) exit 1 ;; esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-${{ matrix.part }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
