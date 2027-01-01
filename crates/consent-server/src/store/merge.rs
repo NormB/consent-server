@@ -302,6 +302,7 @@ impl Mark {
         self.dispute |= other.dispute;
         self.objection |= other.objection;
         self.stopped |= other.stopped;
+        self.unsure |= other.unsure;
         for purpose in &other.purposes {
             self.says_no_to(purpose, other.heard.get(purpose));
         }
@@ -469,7 +470,7 @@ impl Store {
                 }
             }
         }
-        self.add_known(sides, &had, &merge.torn, &mut marks)?;
+        self.add_known(sides, (&had, &closed), &merge.torn, &mut marks)?;
         merge.marks = marks;
         Ok(())
     }
@@ -478,7 +479,7 @@ impl Store {
     fn add_known(
         &self,
         sides: &Sides<'_>,
-        had: &BTreeSet<(Spot, String)>,
+        (had, closed): (&BTreeSet<(Spot, String)>, &HashSet<&String>),
         torn: &BTreeSet<String>,
         marks: &mut BTreeMap<String, Mark>,
     ) -> Result<(), Error> {
@@ -518,8 +519,10 @@ impl Store {
             }
             Ok(())
         })?;
-        see("SELECT person, session, party FROM dispute WHERE closed IS NULL", &|mark, _, _| {
-            mark.dispute = true;
+        // A copy can have one open that staff closed since.
+        let sql = "SELECT person, session, party, id FROM dispute WHERE closed IS NULL";
+        see(sql, &|mark, _, row| {
+            mark.dispute |= !closed.contains(&row.get::<_, String>(3)?);
             Ok(())
         })?;
         see("SELECT person, session, party FROM objection", &|mark, _, _| {

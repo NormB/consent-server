@@ -1,3 +1,4 @@
 {"act":"dispute-closed","id":"dis_a","time":1843000000000,"outcome":"same-person","calls":[],"person":null,"lines":null}
 {"act":"dispute-closed","id":"dis_b","time":1843000000000,"outcome":"same-person","calls":[],"person":null,"lines":null,"ends_mark":"q9SpCode"}
 {"act":"dispute-closed","id":"dis_c","time":1843000000000,"outcome":"other-person","calls":["ses_a"],"person":"q9SpCode","lines":[["ses_a",0]],"ends_mark":"q9SpCode"}
+{"act":"mark","person":"q9SpCode","purposes":[],"lines":[["ses_a",0]],"name_only":true}

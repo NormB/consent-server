@@ -10,7 +10,7 @@ homepage.workspace = true
 readme = "README.md"
 keywords = ["consent", "privacy", "vcon", "telephony"]
 categories = ["command-line-utilities", "authentication"]
-include = ["/src/**/*.rs", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+include = ["/src/**/*.rs", "/tests/acts-of-format-5.jsonl", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
 [features]
 # For tests only: a list of all that is said to the server, with names and numbers of people, that

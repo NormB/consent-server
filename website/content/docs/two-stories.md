@@ -230,7 +230,7 @@ backup can be open again. Close it again.
 
 **A dispute can also be left without a name.** If somebody with an open dispute goes off file, the dispute stays, and nobody is named in it. It keeps
 the recordings that it can be about. If it was about all calls, that is each deleted call that this server no longer has. So look at it, and close
-it with `same-person`: `other-person` needs a name.
+it with `same-person`: `other-person` needs a name. After that, one opens once more when the person is on file again. If you close that one, none of them comes back.
 
 ## What you should know
 

@@ -715,6 +715,16 @@ pub(crate) struct Mark {
     /// that.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) name_only: bool,
+    /// An objection of theirs can be lost since a backup that was put back (SRV-267).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unsure: bool,
+}
+
+impl Mark {
+    /// Nothing of them waits, and an objection can be lost.
+    pub(crate) fn unsure() -> Self {
+        Self { name_only: true, unsure: true, ..Self::default() }
+    }
 }
 
 /// Why an act ends each yes for more.

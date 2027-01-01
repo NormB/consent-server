@@ -498,9 +498,9 @@ fn tell_of_files(db: &Connection) -> Result<(), Error> {
     let count: u64 = db.query_row(&sql, [], |row| row.get(0))?;
     if count > 0 {
         eprintln!(
-            "consent-server: {count} calls were deleted before the update, and nothing says who \
-             recorded them, so no recorder hears of them. Look for their files, and confirm each \
-             call: GET /v1/holds has them in unconfirmed"
+            "consent-server: calls deleted before the update: {count}. Nothing says who recorded \
+             them, so no recorder hears of them. Look for their files, and confirm each call: GET \
+             /v1/holds has them in unconfirmed"
         );
     }
     Ok(())
@@ -2427,7 +2427,18 @@ impl Store {
                 EXISTS (SELECT 1 FROM person WHERE id = p.person AND unsure)
                 OR EXISTS (SELECT 1 FROM party o JOIN session s ON s.id = o.session
                     WHERE o.person = p.person AND s.unsure)))";
-        Ok(self.db.query_row(sql, [session], |row| row.get(0))?)
+        if self.db.query_row(sql, [session], |row| row.get(0))? {
+            return Ok(true);
+        }
+        let sql = "SELECT person FROM party WHERE session = ?1 AND person IS NOT NULL
+            AND person NOT IN (SELECT id FROM person)";
+        let mut statement = self.db.prepare_cached(sql)?;
+        for person in statement.query_map([session], |row| row.get::<_, String>(0))? {
+            if self.any_mark_of(&person?)?.is_some_and(|mark| mark.unsure) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -3224,6 +3235,19 @@ impl Change<'_> {
         ] {
             self.db.execute(sql, [])?;
         }
+        // Whoever has no file here gets one that is as unsure.
+        let without_file: Vec<String> = {
+            let sql =
+                "SELECT person FROM (SELECT person FROM contact UNION SELECT person FROM party
+                    UNION SELECT person FROM record UNION SELECT person FROM objection
+                    UNION SELECT person FROM dispute)
+                WHERE person IS NOT NULL AND person NOT IN (SELECT id FROM person)";
+            let mut statement = self.db.prepare(sql)?;
+            statement.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?
+        };
+        for person in without_file {
+            self.mark(&person_code(self.keys, &person), &Mark::unsure())?;
+        }
         self.event("restored", &json!({}))?;
         self.touch_all()
     }
@@ -3377,6 +3401,9 @@ impl Change<'_> {
                     return Ok(());
                 }
                 let id = id.unwrap_or_else(|| person.clone());
+                if self.exists("SELECT 1 FROM person WHERE id = ?1 AND unsure", &id)? {
+                    self.mark(person, &Mark::unsure())?;
+                }
                 self.keep_noes(&id, lines, noes, *objects)?;
                 self.erase(&id, *keep)?;
                 for (session, place) in lines {

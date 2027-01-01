@@ -50,7 +50,11 @@ where to read more.
   - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
 - **`consent-server`: after two stories, a dispute that staff closed stays closed.**
   - Effect: `PUT /v1/people/ID` opens one again only if one about everything that this person said was still open.
+  - Limit: If you close one without a name while they are off file, it opens once more. Then close it for good.
   - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
+- **`consent-server`: after `restored`, a new file is as unsure as an old one.**
+  - Effect: Somebody whom the backup knew gets no basis to which they can object, also after an erasure.
+  - Docs: [Restore](https://consent-server.com/docs/restore/)
 - **`consent-server`: a closed server says if it kept nothing of a no.**
   - Effect: If it lacks the call, the line or the reference, the answer is 503 `not-ready`, and not 404.
   - Do: Send the request again after the release. For a call that began since the backup, say it on another line of that person.

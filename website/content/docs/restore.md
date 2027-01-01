@@ -354,7 +354,7 @@ What you have to do now:
    nothing.
 4. **Do you keep [call data without a yes](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#call-data-without-a-yes)?**
    What you keep as `legitimate_interests` has ended for the people and calls that are on file now, because somebody can have objected since the
-   backup. `contract` and `legal_obligation` stay.
+   backup. `contract` and `legal_obligation` stay. For these people `legitimate_interests` stays ended also when they get a new file, and after an erasure.
 
 ## The two words once more
 

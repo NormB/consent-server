@@ -109,6 +109,7 @@ impl Service {
         store.can_remove()?;
         let is_known = store.knows(id)?;
         let mark = store.any_mark_of(id)?;
+        let unsure = mark.as_ref().is_some_and(|mark| mark.unsure);
         let sql = "SELECT staff FROM person WHERE id = ?1";
         let known_person: Option<bool> =
             store.db().query_row(sql, [id], |row| row.get(0)).optional()?;
@@ -194,8 +195,8 @@ impl Service {
         let (notices, copied) = store.stop(now, &acts, |change| {
             if known_person.is_none() {
                 let key = seal(&change.keys.fields, "person", &random::<32>()?)?;
-                let sql = "INSERT INTO person (id, staff, key) VALUES (?1, ?2, ?3)";
-                change.db.execute(sql, params![id, new.staff, key])?;
+                let sql = "INSERT INTO person (id, staff, key, unsure) VALUES (?1, ?2, ?3, ?4)";
+                change.db.execute(sql, params![id, new.staff, key, unsure])?;
             }
             change
                 .db

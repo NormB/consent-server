@@ -1479,6 +1479,16 @@ fn a_dispute_that_staff_closed_stays_closed_when_somebody_is_on_file_again() {
                 erase_john(&server);
             }
         }
+        if leaves_one {
+            continue;
+        }
+        // The copy has them open, and a closed server hears of him what the stop log cannot have.
+        let good = close_beside(&mut server, &back);
+        assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+        std::fs::write(log(&server), &good).expect("written");
+        assert_eq!(release_told(&server).1["off_file"], 1);
+        server.put(JOHN, &known);
+        assert!(open(&server).is_empty(), "a release with two stories");
     }
 }
 
@@ -3112,6 +3122,70 @@ fn without_a_good_stop_log_staff_say_which_database_it_is() {
         server.john_confirms(&later, &share());
         server.press(&later, 0, &json!({"record": true})).expect("filed");
         assert!(server.is_yes(&later, "record"));
+    }
+}
+
+/// An objection since the backup can be lost. John went off file at that release or a later
+/// one, staff erased him, or the backup had nothing of him but what the stop log said. So his file is a new one. Jane was not known then.
+#[test]
+fn a_new_file_of_somebody_whom_a_backup_knew_gets_no_basis_to_which_they_can_object() {
+    for way in ["off-file", "off-file-before", "off-file-and-erased", "erased", "without-a-file"] {
+        let mut server = Server::plain(&format!("unsure-again-{way}"), &with_basis());
+        let known = json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]);
+        let before = copy(&mut server);
+        server.put(JOHN, &known);
+        let damage = |server: &mut Server, good: Option<&[u8]>| {
+            let log = log(server);
+            let good = good.map_or_else(|| std::fs::read(&log).expect("the stop log"), Vec::from);
+            server.restart(|_| {
+                std::fs::write(&log, [&good[..], b"1 - x y\n"].concat()).expect("written");
+            });
+            assert!(!is_ready(server));
+            let release =
+                json!({"by": "A. Clerk", "reason": "looked at it", "database": "restored"});
+            server.open(&release).expect("released");
+        };
+        if way == "without-a-file" {
+            server.restart(|files| files.restore(&before));
+            assert_eq!(number(&server, "SELECT count(*) FROM person"), 0);
+            damage(&mut server, None);
+            // Also before he is on file again.
+            let call = server.call(None, JANES_NUMBER);
+            let line = format!("/v1/sessions/{call}/parties/0");
+            let answer = server.post("switchboard", &line, &json!({"taken_for": JOHN}));
+            assert_eq!(answer, refused(404, "unknown-person"));
+            let kept = server.ask(&call, "call-data")["other_basis"].to_string();
+            assert!(!kept.contains("fraud"), "{kept}");
+        } else if way == "erased" {
+            damage(&mut server, None);
+            erase_john(&server);
+        } else {
+            if way == "off-file-before" {
+                damage(&mut server, None);
+            }
+            let older = copy(&mut server);
+            erase_john(&server);
+            server.put(JOHN, &json!([]));
+            let good = close_beside(&mut server, &older);
+            assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+            if way == "off-file" {
+                damage(&mut server, Some(&good));
+            } else {
+                release_with(&server, &good);
+            }
+            if way == "off-file-and-erased" {
+                server.put(JOHN, &json!([]));
+                damage(&mut server, None);
+                erase_john(&server);
+            }
+        }
+        for is_new in [true, false] {
+            let person = if is_new { "per_jane" } else { JOHN };
+            server.put(person, &json!([]));
+            let call = server.call(Some(person), JANES_NUMBER);
+            let kept = server.ask(&call, "call-data")["other_basis"].to_string();
+            assert_eq!(kept.contains("fraud"), is_new, "{way} {person}: {kept}");
+        }
     }
 }
 

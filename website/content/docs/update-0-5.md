@@ -116,7 +116,7 @@ at this start, and only if they concern you.** Keep them:
 |---|---|---|
 | `STOP holds for a number now` | STOP came from a number, and somebody else has it too. None of them gets messages now | Only START from that number ends it. Ask these people in another way |
 | `people agreed to a transcript of all their calls and not to the recording` | It is enough for their old calls, and not for new ones | Ask them for both in their next call |
-| `calls were deleted before the update` | Nobody knows who recorded them | [Step 6](#6-look-for-the-files-of-old-deletions) |
+| `calls deleted before the update` | Nobody knows who recorded them | [Step 6](#6-look-for-the-files-of-old-deletions) |
 
 Ask the server once more: `{"ready":true}`. **Update `consent-client` on the other machines after the server,** and not before: 0.4 refuses what is
 new in 0.5, such as `key` in the report of a call.

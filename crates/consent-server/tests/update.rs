@@ -264,7 +264,7 @@ fn an_update_that_is_cut_off_leaves_the_database_as_it_was() {
         // The recorder of a deleted call is not known from before, so staff have to hear of it.
         if version == "0.4.1" {
             let log = String::from_utf8_lossy(&ended.stderr);
-            assert!(log.contains(": 1 calls were deleted before the update"), "{log}");
+            assert!(log.contains("calls deleted before the update: 1."), "{log}");
         }
         assert_eq!(format(&files), before, "{version}");
         // The next start does all of it.
