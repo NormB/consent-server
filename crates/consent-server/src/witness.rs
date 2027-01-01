@@ -56,6 +56,10 @@ const YOUNG_MS: u64 = 4 * DAY_MS;
 /// A contact that is out of use, and never got a STOP, can be gone by its age after this.
 const CONTACT_MS: u64 = 9 * DAY_MS;
 
+/// The data of a call is gone so long after its last yes or no ended. The rules of the tests keep records
+/// for 10 days.
+const GONE_MS: u64 = 11 * DAY_MS;
+
 /// What is about one call goes out of the stop log when that is older than the longest yes and the days
 /// for records. No copy has a yes from then that still counts, so nobody needs it. The days between
 /// here and there are nobody's: a deed of them is not looked at.
@@ -686,6 +690,9 @@ struct Told {
     has_end: bool,
     /// The time of the request that is read.
     raw: u64,
+    /// The request with which the clock of this server began, and the first one since at which it was
+    /// earlier than the last entry.
+    clock: (usize, Option<usize>),
     /// The time of the request that is read, as the server takes it: a clock that is a week later
     /// than the last request is not believed until somebody says so.
     now: u64,
@@ -868,6 +875,7 @@ impl Told {
             count: 0,
             has_end,
             raw: 0,
+            clock: (0, None),
             now: 0,
             call_ids: BTreeMap::new(),
             ended: BTreeMap::new(),
@@ -1412,7 +1420,12 @@ impl Told {
         match entry.method.as_str() {
             "copy" => return self.copy(&entry.path),
             "restore" => return self.restore(&entry.path),
-            "start" => return self.sweep(entry.number),
+            "start" => {
+                if self.clock.1.is_none() {
+                    self.clock.0 = entry.number;
+                }
+                return self.sweep(entry.number);
+            }
             _ => {}
         }
         let Some(answer) = &entry.answer else {
@@ -1446,6 +1459,7 @@ impl Told {
         if is_release && entry.now < self.now {
             self.set_back(number, entry.now);
         }
+        self.settles(entry, is_release);
         // An entry of the server can be some milliseconds later than its request.
         let is_near = entry.now <= self.now + 7 * DAY_MS + 1000;
         if is_release || self.now == 0 || !self.has_end || is_near {
@@ -1907,8 +1921,14 @@ impl Told {
 
     /// The server looks for data that has to go.
     fn sweep(&mut self, number: usize) {
-        for first in self.swept.values_mut() {
-            first.get_or_insert(number);
+        // What is on hold or disputed does not go.
+        let is_kept = |call: &String| {
+            self.held.contains(call)
+                || self.kept_by_dispute(call, usize::MAX, |_, _| true).is_some()
+        };
+        let gone = self.swept.iter().filter(|(call, first)| first.is_none() && !is_kept(call));
+        for call in gone.map(|(call, _)| call.clone()).collect::<Vec<_>>() {
+            self.swept.insert(call, Some(number));
         }
     }
 
@@ -2075,6 +2095,39 @@ impl Told {
         self.asked.retain(|asked| asked.time <= now);
         self.unnamed.retain(|less| less.time <= now);
         self.now = now;
+    }
+
+    /// The clock was earlier than the last entry when somebody said no, and now it is right. The first
+    /// request after that for which such a no counts, or the release, settles it: it was said before this
+    /// moment (SRV-300). So was each other no by the same clock, also one with a time still to come.
+    fn settles(&mut self, entry: &Entry, is_release: bool) {
+        let (began, behind) = self.clock;
+        if self.raw + LATE_MS < self.now {
+            self.clock.1.get_or_insert(entry.number);
+            return;
+        }
+        let Some(behind) = behind else { return };
+        let path: Vec<&str> = entry.path.trim_start_matches('/').split('/').collect();
+        let call = match path[..] {
+            ["v1", "sessions", call, "agreed" | "evidence"] => Some(call.to_owned()),
+            ["v1", "withdrawals"] => text(&entry.body, "session"),
+            _ => None,
+        };
+        let names = call.as_ref().and_then(|call| self.calls.get(call)).into_iter().flatten();
+        let names: Vec<_> = names.filter_map(Line::name).map(|name| &name.person).collect();
+        let counts = |no: &No| {
+            let is_theirs = no.reach.person().is_some_and(|person| names.contains(&person));
+            is_release || Some(&no.line.0) == call.as_ref() || is_theirs
+        };
+        if !self.noes.iter().any(|no| no.number >= behind && counts(no)) {
+            return;
+        }
+        let (number, now) = (entry.number, self.raw);
+        for no in self.noes.iter_mut().filter(|no| no.number >= began && no.time > now) {
+            // A yes in this same request comes after it.
+            no.settled.get_or_insert((number - 1, now));
+        }
+        self.clock = (number, None);
     }
 
     /// Each name of each line, with its place.
@@ -2553,6 +2606,8 @@ impl Told {
             self.deleted.insert(line.0.clone());
             if is_removed {
                 self.removed.entry(line.0.clone()).or_insert(number);
+            } else if said["own_data"]["state"] == "held" {
+                self.swept.entry(line.0.clone()).or_insert(None);
             }
         }
         let (purpose, recipient) = (word(body, "purpose"), word(body, "recipient"));
@@ -3577,6 +3632,14 @@ impl Told {
         }
     }
 
+    /// Whether the data of this call went by its age. Then nothing of it can be two stories.
+    fn has_gone(&self, call: &String) -> bool {
+        let yeses = self.yeses.iter().filter(|yes| yes.line.0 == *call).map(|yes| yes.ends);
+        let noes = self.noes.iter().filter(|no| no.line.0 == *call).map(|no| no.time);
+        let last = yeses.chain(noes).chain(self.began.get(call).copied()).max();
+        last.is_some_and(|last| last.saturating_add(GONE_MS) < self.now)
+    }
+
     /// What both sides say. It is the rule of the release, and nothing of it is asked of the server.
     fn stories(&self) -> Stories {
         let is_old = |call: &String| self.began.get(call).is_some_and(|at| at + AGED_MS < self.now);
@@ -3643,8 +3706,8 @@ impl Told {
                 };
                 let is_same = (says.name().is_some() && says.name() == other.name())
                     || [one, two].iter().any(|number| self.perhaps_again.contains(number));
-                if (is_news(says) || is_news(other)) && !is_same && !self.files.vague.contains(spot)
-                {
+                let is_unsure = self.files.vague.contains(spot) || self.has_gone(&spot.0);
+                if (is_news(says) || is_news(other)) && !is_same && !is_unsure {
                     of_line.insert(spot);
                     calls.entry(spot.0.clone()).or_insert_with(|| {
                         format!("requests {one} and {two} both say who is on line {}", spot.1)
@@ -3719,19 +3782,41 @@ impl Told {
                 None | Some((_, End::NotStored | End::Erased)) => true,
                 // It stays if the same somebody else said it, on this line or on another one that
                 // had the name. What the person said is not about this line, if anybody can tell
-                // that it was the person: not on a line that lost the name too since this one got it,
-                // or of a call that is gone.
+                // that it was the person: not on a line that lost the name too, or of a call that is
+                // gone. If that line lost it before this one got it, and the person has said the same
+                // on a line that is still theirs, the no is that of the person.
                 Some((end, End::Closed)) => {
                     let is_gone = || {
-                        let mut since = self.closed.range(name.number.min(end)..end);
+                        let lost = |range: std::ops::Range<usize>| {
+                            self.closed.range(range).any(|(_, taken)| taken.contains(&no.line))
+                        };
+                        let got = name.number.min(end);
                         self.removed.get(&no.line.0).is_some_and(|gone| *gone < end)
-                            || since.any(|(_, taken)| taken.contains(&no.line))
+                            || lost(got..end)
+                            || (lost(0..got) && !self.has_said_too(no, person, end))
                     };
                     self.closed[&end].contains(&no.line)
                         || (matches!(no.reach, Reach::All(_)) && is_gone())
                 }
             }),
         }
+    }
+
+    /// Whether the person said the same as this no for all calls, before the request `end`, on a line that
+    /// had their name then and had never lost one.
+    fn has_said_too(&self, no: &No, person: &Person, end: usize) -> bool {
+        self.noes.iter().any(|one| {
+            one.number < end
+                && matches!(&one.reach, Reach::All(whom) if whom == person)
+                && (one.purpose.is_none() || one.purpose == no.purpose)
+                && (one.recipient.is_none() || one.recipient == no.recipient)
+                && !self.closed.range(..=end).any(|(_, taken)| taken.contains(&one.line))
+                && self.line(&one.line.0, one.line.1).is_some_and(|line| {
+                    line.names.iter().any(|name| {
+                        name.person == *person && name.end.as_ref().is_none_or(|(at, _)| *at > end)
+                    })
+                })
+        })
     }
 
     /// Whether what this yes says of how much and for how long is said of this line. It is as with a no:
@@ -4494,7 +4579,8 @@ impl Told {
         None
     }
 
-    /// Why this line has none: a restore took its yes for less away, and it said nothing since.
+    /// Why this line has none: a restore took its yes for less away, and it said nothing since. Where it is
+    /// enough that one line agrees, that is nothing against the yes of another one.
     fn lost_since(
         &self,
         asked: &Question,
@@ -4591,8 +4677,9 @@ impl Told {
             {
                 return Some(format!("line {place}: {why}"));
             }
-            let lacks = self.lacks_source(asked, &basis, spot);
-            if let Some(why) = lacks.or_else(|| self.lost_since(asked, &purposes, spot)) {
+            let is_needed = needs_all || !has_basis || !basis.is_empty();
+            let lost = || self.lost_since(asked, &purposes, spot).filter(|_| is_needed);
+            if let Some(why) = self.lacks_source(asked, &basis, spot).or_else(lost) {
                 return Some(format!("line {place}: {why}"));
             }
             let mut rests_on = None;

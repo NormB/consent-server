@@ -1398,7 +1398,7 @@ impl Store {
         })?;
         for act in ended {
             let act = act?;
-            self.end_made_from(&act, made, acts)?;
+            self.end_limited(&act, made, acts)?;
             acts.push(act);
         }
         for act in opened {
@@ -1407,24 +1407,41 @@ impl Store {
         Ok(calls)
     }
 
-    /// What is made from the purpose of this yes for less can have been limited by it alone. Nobody can
-    /// tell which call began later than it was said, so each yes for more to that ends for all calls.
-    fn end_made_from(
+    /// A yes for more to another recipient, and one to what is made from the purpose of this yes for less,
+    /// can have been limited by it alone. Nobody can tell which call began later than it was said, so each
+    /// of them ends for all calls.
+    fn end_limited(
         &self,
         act: &Act,
         made: &[(String, Vec<String>)],
         acts: &mut Vec<Act>,
     ) -> Result<(), Error> {
-        let Act::CutDown { purpose: source, until: 1.., .. } = act else { return Ok(()) };
-        let all = made.iter().filter(|(purpose, _)| purpose == source).flat_map(|(_, made)| made);
-        for other in all {
-            let mut less = act.clone();
-            if let Act::CutDown { purpose, since, .. } = &mut less {
-                purpose.clone_from(other);
-                *since = 0;
-            }
-            if self.has_yes_for_more(&less)? {
-                acts.push(less);
+        let Act::CutDown { about, purpose: source, recipient: to, until: 1.., .. } = act else {
+            return Ok(());
+        };
+        let sql = "SELECT DISTINCT e.body ->> '$.record.recipient' AS recipient
+            FROM record r JOIN event e USING (seq)
+            WHERE r.person = ?1 AND r.session IS NULL AND r.purpose = ?2
+                AND e.body ->> '$.record.answer' = 'given'
+                AND (?3 IS NULL OR recipient IS NULL OR recipient = ?3)";
+        let mut statement = self.db.prepare_cached(sql)?;
+        let made = made.iter().filter(|(purpose, _)| purpose == source).flat_map(|(_, made)| made);
+        for one in std::iter::once(source).chain(made) {
+            let found = statement.query_map(params![about.person(), one, to], |row| row.get(0))?;
+            for other in found.collect::<Result<Vec<Option<String>>, _>>()? {
+                // These end already.
+                if one == source && other == *to {
+                    continue;
+                }
+                let mut less = act.clone();
+                if let Act::CutDown { purpose, recipient, since, .. } = &mut less {
+                    purpose.clone_from(one);
+                    *recipient = other;
+                    *since = 0;
+                }
+                if self.has_yes_for_more(&less)? {
+                    acts.push(less);
+                }
             }
         }
         Ok(())

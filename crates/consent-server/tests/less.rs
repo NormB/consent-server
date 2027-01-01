@@ -392,41 +392,51 @@ fn a_refused_yes_for_less_of_a_program_reaches_what_is_made_from_its_purpose() {
     assert!(!is_yes(&server, &call, "train", None, "full"));
 }
 
-/// The clock was ahead when he agreed to a recording for a summary. Staff confirm the right one, and
-/// what that yes limited does not go on. Without such a yes it does.
+/// The clock was ahead when he agreed to less. Staff confirm the right one, and what that yes limited
+/// does not go on: what is made from its purpose, and the same for one recipient. Without it that does.
 #[test]
-fn a_yes_for_less_to_a_source_by_a_clock_that_was_ahead_lets_nothing_go_on() {
-    let rules = RULES.replace("[purpose.train]", "[purpose.train]\nfrom = 'record'");
-    for (is_less, is_restored) in [(false, false), (true, false), (true, true)] {
-        let mut server =
-            Server::plain(&format!("less-source-ahead-{is_less}-{is_restored}"), &rules);
-        server.john_is_known();
-        say(&server, &johns(&server), "train", &json!({"scope": "all"}));
-        server.advance(3 * HOUR);
-        server.put(JOHN, &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
-        server.stop();
-        let older = server.files.back_up();
-        server.restart(|_| ());
-        let call = johns(&server);
-        if is_less {
-            say(&server, &call, "record", &json!({"scope": "all", "detail": "summary"}));
+fn a_yes_for_less_by_a_clock_that_was_ahead_lets_nothing_go_on() {
+    let from = |purpose: &str| format!("[purpose.{purpose}]\nfrom = 'record'");
+    let rules = RULES.replace("[purpose.train]", &from("train"));
+    let rules = rules.replace("[purpose.share]", &from("share"));
+    for (less, more, to) in [
+        ("record", "train", None),
+        ("record", "share", Some("acme")),
+        ("share", "share", Some("acme")),
+    ] {
+        for (is_less, is_restored) in [(false, false), (true, false), (true, true)] {
+            let name = format!("less-ahead-{less}-{more}-{is_less}-{is_restored}");
+            let mut server = Server::plain(&name, &rules);
+            server.john_is_known();
+            let mut whole = json!({"scope": "all"});
+            if let Some(to) = to {
+                whole["recipient"] = to.into();
+            }
+            say(&server, &johns(&server), more, &whole);
+            server.advance(3 * HOUR);
+            server.put(JOHN, &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
+            server.stop();
+            let older = server.files.back_up();
+            server.restart(|_| ());
+            let call = johns(&server);
+            if is_less {
+                say(&server, &call, less, &json!({"scope": "all", "detail": "summary"}));
+            }
+            server.advance(MINUTE - 3 * HOUR);
+            assert!(!server.is_ready());
+            let body = json!({"by": "A. Clerk", "reason": "the clock is right"});
+            server.post("staff", "/v1/release", &body).expect("the server opens");
+            // This call began later than that yes was said, and by the clock of then it did not.
+            server.advance(MINUTE);
+            let soon = johns(&server);
+            assert_eq!(is_yes(&server, &soon, more, to, "full"), !is_less, "{name}: soon");
+            server.advance(5 * HOUR);
+            if is_restored {
+                server.restart(|files| files.restore(&older));
+            }
+            let next = johns(&server);
+            assert_eq!(is_yes(&server, &next, more, to, "full"), !is_less, "{name}");
         }
-        server.advance(MINUTE - 3 * HOUR);
-        assert!(!server.is_ready());
-        let body = json!({"by": "A. Clerk", "reason": "the clock is right"});
-        server.post("staff", "/v1/release", &body).expect("the server opens");
-        // This call began later than that yes was said, and by the clock of then it did not.
-        server.advance(MINUTE);
-        let soon = johns(&server);
-        let is_whole = is_yes(&server, &soon, "train", None, "full");
-        assert_eq!(is_whole, !is_less, "{is_less} {is_restored}: soon");
-        server.advance(5 * HOUR);
-        if is_restored {
-            server.restart(|files| files.restore(&older));
-        }
-        let next = johns(&server);
-        let is_whole = is_yes(&server, &next, "train", None, "full");
-        assert_eq!(is_whole, !is_less, "{is_less} {is_restored}");
     }
 }
 

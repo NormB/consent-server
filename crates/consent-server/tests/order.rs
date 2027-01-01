@@ -3515,6 +3515,8 @@ fn a_call_gets_no_basis_by_the_erasure_of_somebody_who_can_have_objected() {
             // He is somebody new, of whom only the code of the name says it.
             server.put(JOHN, &number);
             let later = server.call(Some(JOHN), JOHNS_NUMBER);
+            // That says nothing of a no to a purpose.
+            assert_eq!(server.ask(&later, "share")["reasons"][0]["code"], "no-record");
             erase_john(&server);
             assert!(!offers(&server, &later));
         }

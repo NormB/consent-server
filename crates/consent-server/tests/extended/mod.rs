@@ -54,6 +54,15 @@ pub(super) fn hold(random: &mut Random, old: &'static str) -> Value {
     json!({"by": "x", "reason": reason})
 }
 
+/// Whether an open dispute is all that there is about this call. A closed server that did not know of a
+/// deletion can have opened it. An older copy gets that alone, and it keeps the recording.
+fn has_only_a_dispute(server: &Server, call: &str) -> bool {
+    let open = "SELECT session FROM dispute WHERE closed IS NULL AND session IS NOT NULL
+        EXCEPT SELECT session FROM party EXCEPT SELECT session FROM objection
+        EXCEPT SELECT session FROM record";
+    names(server, open).iter().any(|one| one == call)
+}
+
 /// Whether a dispute is open that keeps this call: one that was opened before the call was too old, or
 /// with `is_any` at any time, as for one that waits for its deletion.
 fn has_dispute(server: &Server, call: &str, is_any: bool) -> bool {
@@ -207,7 +216,7 @@ impl World {
 
     /// One of the steps that the old generator does not have.
     pub(super) fn new_step(&mut self, server: &mut Server, random: &mut Random) {
-        let what = random.below(40);
+        let what = random.below(42);
         self.log.push(format!("new step {what}"));
         let done = match what {
             0..=5 => self.intervals(server, random),
@@ -234,6 +243,7 @@ impl World {
             30..=34 => self.recorder_works(server, random),
             36 | 37 => self.name_to_closed(server, random),
             38 | 39 => self.less_of_a_source(server, random),
+            40 | 41 => self.less_while_ahead(server, random),
             _ => self.clerk_agrees(server, random),
         };
         if let Err((status, code)) = done {
@@ -889,6 +899,107 @@ impl World {
         let more: Vec<_> = allowed(server).difference(&before).cloned().collect();
         assert!(!is_open || more.is_empty(), "after a yes for less: {more:?} {:#?}", self.log);
         ask_for(server, &first, to);
+        self.ahead_copies.push(copy);
+        Ok(Value::Null)
+    }
+
+    /// John calls a program, and shows that it is him.
+    fn johns_call(&mut self, server: &Server) -> Result<String, (u16, String)> {
+        let parties = json!([
+            {"kind": "human", "taken_for": JOHN, "number": JOHNS_NUMBER}, {"kind": "machine"},
+        ]);
+        let answer = server.post("switchboard", "/v1/sessions", &json!({"parties": parties}))?;
+        let call = answer["session"].as_str().expect("a name").to_owned();
+        self.lines
+            .insert(call.clone(), vec![super::Line { name: Some(JOHN) }, super::Line::default()]);
+        self.calls.push(call.clone());
+        self.john_confirms(server, &call);
+        Ok(call)
+    }
+
+    /// John agrees for all calls, and then to less, while the clock is ahead. Staff say that the clock is
+    /// right again, and he calls soon after that, and once more when a copy of before it is back. In no
+    /// such call his yes to all of it goes on: not for one recipient, and not for what is made from it.
+    fn less_while_ahead(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        if !server.is_ready() {
+            return Ok(Value::Null);
+        }
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        let rules = std::fs::read_to_string(server.files.place.join("rules.toml"));
+        let is_made = rules.expect("the rules").contains("[purpose.train]\nfrom = 'record'");
+        let (less, more, to) = *random
+            .one_of(&[
+                ("record", "record", Some("acme")),
+                ("record", "transcribe", None),
+                ("record", "transcribe", Some("acme")),
+                ("transcribe", "transcribe", Some("acme")),
+                ("record", "train", None),
+                ("record", "train", Some("acme")),
+            ])
+            .expect("what he says");
+        let more = if more == "train" && !is_made { "transcribe" } else { more };
+        let says = |world: &Self, server: &Server, call: &str, what: &str, to: Option<&str>| {
+            let answers = json!({what: true});
+            server.wait_before(&answers);
+            let mut body = json!({
+                "party": 0, "answers": answers, "by": "key-press", "at": world.time(server, call),
+                "days": 60, "scope": "all", "prompt": {"id": "p", "version": 1, "language": "en"},
+            });
+            if let Some(to) = to {
+                body["recipient"] = to.into();
+            }
+            body
+        };
+        (self.is_hasty, self.is_untimed) = (false, false);
+        // He can get three messages in an hour.
+        server.advance(HOUR + MINUTE);
+        let first = self.johns_call(server)?;
+        let body = says(self, server, &first, more, to);
+        server.post("switchboard", &format!("/v1/sessions/{first}/evidence"), &body)?;
+
+        let ahead = HOUR * i64::try_from(2 + random.below(20)).expect("a number");
+        server.advance(ahead);
+        Self::is_confirmed(server);
+        let call = self.johns_call(server)?;
+        let copy = Copy::make(server, self, None);
+        let mut body = says(self, server, &call, less, None);
+        body["detail"] = "summary".into();
+        let path = format!("/v1/sessions/{call}/evidence");
+        let done = server.post("switchboard", &path, &body);
+        let word = done.as_ref().map_or_else(|error| error.1.clone(), |_| "taken".to_owned());
+        self.made(&format!("a yes for less while the clock is ahead: {word}"));
+        server.advance(MINUTE - ahead);
+        Self::is_confirmed(server);
+        // Whoever was asked by the wrong clock counts as asked now.
+        self.asked.values_mut().for_each(|at| *at = server.now().min(*at));
+        if done.is_err() {
+            return Ok(Value::Null);
+        }
+
+        for is_restored in [false, true] {
+            if is_restored {
+                server.advance(ahead + HOUR);
+                self.lose(server, &copy, "");
+                self.look_before(server, &copy.place);
+                server.restart(|files| files.restore(&copy.place));
+                super::open_again(server, random, self, false);
+            } else {
+                server.advance(MINUTE);
+            }
+            let Ok(next) = self.johns_call(server) else { break };
+            let mut body = json!({"purpose": more, "session": next, "used_by": "x"});
+            if let Some(to) = to {
+                body["recipient"] = to.into();
+            }
+            let said = server.post("recorder", "/v1/decisions", &body).unwrap_or_default();
+            assert!(
+                said["allow"] != true,
+                "after a yes for less to {less} by a clock that was ahead, restored: {is_restored}: \
+                 {more} to {to:?}, {said} {:#?}",
+                self.log
+            );
+            ask_for(server, &next, to);
+        }
         self.ahead_copies.push(copy);
         Ok(Value::Null)
     }
@@ -2198,6 +2309,8 @@ impl World {
                 assert!(now.allowed.is_empty(), "deleted, and allowed: {what}");
                 if kept.contains(call) {
                     self.made("deleted, and there again as long as something keeps it");
+                } else if has_only_a_dispute(server, call) {
+                    self.made("deleted, and only a dispute about it is there");
                 } else {
                     let is_old = past.contains(call) && has_dispute(server, call, false);
                     // Whoever put it on hold since then kept its data. After the end of that hold an open
