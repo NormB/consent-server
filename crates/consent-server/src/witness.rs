@@ -1144,7 +1144,11 @@ impl Told {
         // An erasure leaves each no and each objection of the name on the line.
         let names = self.line(&line.0, line.1).map(|line| &line.names[..]).unwrap_or_default();
         let has_had = |person: &Person| names.iter().any(|name| name.person == *person);
+        let erased = self.orders.erased.get(&line.0);
+        let is_erased = erased.is_some_and(|order| order.lines.contains(&line.1));
         match entry.path.as_str() {
+            // Nothing of an erased line may be in a recording any more, so a no there changes nothing.
+            path if path.ends_with("/evidence") => is_erased,
             "/v1/withdrawals" => {
                 self.orders.refused.contains(line)
                     || self.noes.iter().any(|no| {
@@ -1153,16 +1157,10 @@ impl Told {
                     })
             }
             // That of somebody who waited for their name can come to a line by the erasure alone.
-            "/v1/objections" => {
-                let erased = self.orders.erased.get(&line.0);
-                let is_erased = erased.is_some_and(|order| order.lines.contains(&line.1));
-                self.objections.iter().any(|one| {
-                    one.number < entry.number
-                        && (is_erased
-                            || one.line == *line
-                            || one.person.as_ref().is_some_and(has_had))
-                })
-            }
+            "/v1/objections" => self.objections.iter().any(|one| {
+                one.number < entry.number
+                    && (is_erased || one.line == *line || one.person.as_ref().is_some_and(has_had))
+            }),
             _ => false,
         }
     }
@@ -1183,8 +1181,11 @@ impl Told {
     fn is_erased(&mut self, number: usize, id: &str, said: &Value, order: &Order) {
         let is_young =
             |call: &String| self.began.get(call).is_some_and(|at| at + YOUNG_MS > order.time);
+        // The data of a call whose deletion was asked for before can have gone with a start.
+        let is_swept = |call: &String| self.swept.get(call).is_some_and(Option::is_some);
         let mut theirs: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-        for (call, names) in self.files.lines.iter().filter(|(call, _)| is_young(call)) {
+        let calls = self.files.lines.iter();
+        for (call, names) in calls.filter(|(call, _)| is_young(call) && !is_swept(call)) {
             for (place, name) in names.iter().enumerate() {
                 let spot = (call.clone(), place);
                 if name.as_deref() == Some(id) && !self.files.vague.contains(&spot) {
@@ -1782,12 +1783,13 @@ impl Told {
 
     /// Somebody is on file again after a release. Each of their noes counts from when they said it last,
     /// and only where they said none it counts from now. Which ones those are is not seen here, so it
-    /// is the last no to anything. A yes from before this request ends none of them in any case.
+    /// is the last no to anything. What waits for a name keeps its time through an erasure, so the name
+    /// alone counts. A yes from before this request ends none of them in any case.
     fn says_no_as_before(&mut self, number: usize, person: &Person) {
-        let before = self
-            .noes
-            .iter()
-            .filter(|no| matches!(no.reach, Reach::All(_)) && no.reach.person() == Some(person));
+        let before = self.noes.iter().filter(|no| {
+            matches!(no.reach, Reach::All(_))
+                && no.reach.person().is_some_and(|(id, _)| *id == person.0)
+        });
         let last = before.map(|no| no.settled.map_or(no.time, |(_, time)| time)).max();
         self.says_no_to_all(number, person);
         if let (Some(last), Some(no)) = (last, self.noes.last_mut()) {
