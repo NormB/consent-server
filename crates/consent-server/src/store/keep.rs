@@ -526,10 +526,6 @@ impl Change<'_> {
         let sql = "UPDATE recording SET held = iif(?3, held | ?2, held & ~?2), number = ?4
             WHERE session = ?1";
         self.db.execute(sql, params![id, bit, is_held, self.head.seq])?;
-        if bit == HOLD && !is_held {
-            // It can have hidden that there is a dispute too.
-            self.keep_disputed(id)?;
-        }
         let sql = "DELETE FROM recording
             WHERE session = ?1 AND NOT (deleted OR erased OR held) AND lines = '[]'
                 AND can_be_lost IS NULL";
@@ -606,6 +602,22 @@ impl Change<'_> {
             self.keep_receipts(id)?;
             self.remove_call(id)?;
             self.event("removed", &json!({}))?;
+        }
+        Ok(())
+    }
+
+    /// A call that this copy lacks was deleted. Of its data only what the stop log has of disputes is here.
+    pub(super) fn remove_closed_disputes(&self, call: &str) -> Result<(), Refusal> {
+        const CLOSED: &str = "SELECT +id FROM dispute WHERE session = ?1 AND closed IS NOT NULL";
+        for sql in [
+            format!(
+                "UPDATE event SET salt = NULL, body = NULL, signed = NULL, time = time - time % 86400000
+                WHERE coalesce(body ->> '$.decision', body ->> '$.dispute') IN ({CLOSED})"
+            ),
+            format!("DELETE FROM disputed WHERE dispute IN ({CLOSED})"),
+            format!("DELETE FROM dispute WHERE id IN ({CLOSED})"),
+        ] {
+            self.db.execute(&sql, [call])?;
         }
         Ok(())
     }

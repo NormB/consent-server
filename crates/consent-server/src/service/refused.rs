@@ -57,7 +57,9 @@ impl RefusedYes<'_> {
         if store.has_record(&first)? {
             return Ok((Vec::new(), vec![first]));
         }
-        if self.is_overtaken(store)? {
+        // One that was cut off after its first no goes on.
+        let is_begun = store.has_record(&self.handle(store, &self.session.id, "person")?)?;
+        if !is_begun && self.is_overtaken(store)? {
             return nothing();
         }
         let less = |about: About, since| Act::CutDown {
@@ -108,6 +110,11 @@ impl RefusedYes<'_> {
             for about in of_person.iter().chain(&of_line) {
                 is_needed |= store.takes_away(&less(about.clone(), began))?;
             }
+            // One that was cut off after its first no goes on.
+            if let Some(about) = &of_person {
+                let handle = self.handle(store, about.session().unwrap_or_default(), "person")?;
+                is_needed |= store.has_record(&handle)?;
+            }
             if let (Some(about), None) = (&of_line, person) {
                 // Whoever gets the name of this line later can have agreed to more. On the line of a
                 // program it can mean each other line, and somebody did there.
@@ -122,7 +129,9 @@ impl RefusedYes<'_> {
                     if is_here {
                         handles.push(handle.clone());
                     }
-                    acts.push(self.no(handle, about, filed));
+                    if !store.has_record(&handle)? {
+                        acts.push(self.no(handle, about, filed));
+                    }
                 } else if can_lack {
                     acts.push(less(about, began));
                 }
@@ -134,6 +143,11 @@ impl RefusedYes<'_> {
                 acts.push(act);
             }
         }
+        // The no of this line says that all of it is filed.
+        let (last, mut acts): (Vec<_>, Vec<_>) = acts
+            .into_iter()
+            .partition(|act| matches!(act, Act::No { handle, .. } if *handle == first));
+        acts.extend(last);
         Ok((acts, handles))
     }
 

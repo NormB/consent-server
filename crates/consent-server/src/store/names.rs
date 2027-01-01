@@ -156,14 +156,25 @@ fn times_of(no: &Filed) -> Hearings {
     no.hearings.clone()
 }
 
+/// Whether this no can hold against a yes that was filed after it, because that was not surely said
+/// later. How sure that is depends on whose clock heard each no, so another one need not hold against it.
+/// A yes that was lost in one of the `gaps` cannot be asked.
+fn can_hold_on(no: &Filed, records: &[Filed], gaps: &[(u64, u64)]) -> bool {
+    let is_about = |yes: &&Filed| is_yes(yes.body.answer) && meets(&no.body, &yes.body);
+    let later = || records.iter().filter(is_about).filter(|yes| yes.seq >= no.seq);
+    later().any(|yes| yes.body.handle != no.body.handle && !yes.is_said_after(no))
+        || gaps.iter().any(|(from, _)| *from > no.seq && later().all(|yes| yes.seq >= *from))
+}
+
 /// The noes that reach a line only through the name on it, as acts that make them noes of this
 /// line. They name nobody, so they stay when the name goes. If it was somebody else, only those
 /// are its own that were said on it or on another line which that finding names.
 ///
-/// Of those to the same purpose the last one is needed, and after each yes the first one: it says
-/// until when that was agreed. A yes can be lost with a restore and come back with another copy, so
-/// each no that was filed again then is needed too, and the first one after them. Each has its time,
-/// and its place before what was agreed to later. One that cannot be read is a no, to all recipients.
+/// Of those to the same purpose the last one is needed, each one that can hold against a yes that was
+/// filed later, and after each yes the first one: it says until when that was agreed. A yes can be
+/// lost with a restore and come back with another copy, so each no that was filed again then is needed
+/// too, and the first one after them. Each has its time, and its place before what was agreed to
+/// later. One that cannot be read is a no, to all recipients.
 pub(crate) fn noes_of_line(
     view: &View<'_>,
     session: &Session,
@@ -258,7 +269,7 @@ pub(crate) fn noes_of_line(
         // the one that the line has is enough: a no that is really said again has other times.
         let is_there =
             own.iter().copied().filter(is_same).any(|one| is_copy(one) && is_after_same_yes(one));
-        if is_there || (has_later && has_time) {
+        if is_there || (has_later && has_time && !can_hold_on(no, &records, &gaps)) {
             continue;
         }
         own.push(*no);

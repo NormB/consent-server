@@ -55,6 +55,12 @@ where to read more.
 - **`consent-server`: after `restored`, a new file is as unsure as an old one.**
   - Effect: Somebody whom the backup knew gets no basis to which they can object, also after an erasure.
   - Docs: [Restore](https://consent-server.com/docs/restore/)
+- **`consent-server`: a no at the time of a yes stays when a name goes.**
+  - Effect: No interval begins with that yes after an erasure or the close of a dispute.
+- **`consent-server`: a request sent again after a power cut does all of it.**
+  - Effect: This holds for a file of a person, the close of a dispute, and a yes for less.
+  - Do: If a request got no answer, send the same one again.
+  - Limit: Who closed a dispute, and the message about an old contact, can be missing.
 - **`consent-server`: a closed server says if it kept nothing of a no.**
   - Effect: If it lacks the call, the line or the reference, the answer is 503 `not-ready`, and not 404.
   - Do: Send the request again after the release. For a call that began since the backup, say it on another line of that person.

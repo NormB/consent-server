@@ -235,13 +235,14 @@ impl Watch<'_> {
                 // A later server can know more. Nothing goes for a word that is not known here.
                 other => Err(format!("the word {other:?} is not known")),
             };
-            match done {
-                Ok(true) => _ = self.state.waiting.remove(&session),
-                Ok(false) => _ = self.later.insert(session, now + AGAIN),
-                Err(why) => {
-                    log(&format!("{session}: {why}. It is tried again"));
-                    self.later.insert(session, now + AGAIN);
-                }
+            let is_done = done.unwrap_or_else(|why| {
+                log(&format!("{session}: {why}. It is tried again"));
+                false
+            });
+            if is_done {
+                self.state.waiting.remove(&session);
+            } else {
+                self.later.insert(session, now + AGAIN);
             }
             self.state.write(&self.options.state).map_err(Failed::ForGood)?;
         }

@@ -3356,6 +3356,8 @@ impl Change<'_> {
                     .map_or_else(|| self.recorder_of(session), |it| Ok(Some(it)))?;
                 if self.has_session(session)? {
                     self.delete(session, gone)?;
+                } else if gone {
+                    self.remove_closed_disputes(session)?;
                 }
                 self.await_deletion(session, recorder.as_deref())
             }

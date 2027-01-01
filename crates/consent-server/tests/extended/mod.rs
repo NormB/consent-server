@@ -222,6 +222,7 @@ impl World {
             }
             14 => self.a_year(server, random),
             15 => self.old_number(server, random),
+            16 if random.below(2) == 0 => self.beside_a_no(server, random),
             16 => self.same_time(server, random),
             17 => self.of_a_summary(server, random),
             18..=23 => self.for_less(server, random),
@@ -682,6 +683,65 @@ impl World {
         server.advance(DAY + MINUTE);
         ask_about(server, &call);
         ask_agreed(server, &call);
+        Ok(Value::Null)
+    }
+
+    /// John says no for all calls. Later he says it again in one call, and a line without a name agrees
+    /// within seconds of that. He says it once more, and only then that line gets his name. When the
+    /// name goes, the no from beside the yes has to stay with the line: no time was agreed to.
+    fn beside_a_no(&mut self, server: &mut Server, random: &mut Random) -> Outcome {
+        (self.is_hasty, self.days) = (false, 60);
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        let one = self.call_of(server, random, Some(JOHN))?;
+        let other = self.call_of(server, random, None)?;
+        self.others_agree(server, &other, None);
+        if random.below(4) > 0 {
+            // Then the first no ends something too.
+            let yes = json!({"record": true, "transcribe": true});
+            self.say(server, &other, 0, &yes, "key-press", false);
+        }
+        server.advance(MINUTE);
+        withdraw(server, &one, 0, None)?;
+        server.advance(MINUTE * i64::try_from(1 + random.below(60)).expect("a number"));
+        withdraw(server, &one, 0, None)?;
+        server.advance(SECOND * i64::try_from(random.below(9)).expect("a number"));
+        let body = json!({
+            "party": 0, "answers": {"record": true, "transcribe": true}, "by": "key-press",
+            "at": text(server.now()), "days": 60,
+            "prompt": {"id": "p", "version": 1, "language": "en"},
+        });
+        let path = format!("/v1/sessions/{other}/evidence");
+        server.post("switchboard", &path, &body)?;
+        ask_agreed(server, &other);
+        server.advance(MINUTE * i64::try_from(1 + random.below(60)).expect("a number"));
+        withdraw(server, &one, 0, None)?;
+        let path = format!("/v1/sessions/{other}/parties/0");
+        server.post("switchboard", &path, &json!({"taken_for": JOHN}))?;
+        if let Some(line) = self.line(&other, 0) {
+            line.name = Some(JOHN);
+        }
+        ask_agreed(server, &other);
+        if random.below(2) == 0 {
+            let about = json!({"session": one, "party": 0});
+            let opened = server.post("website", "/v1/disputes", &about)?;
+            let id = opened["dispute"].as_str().expect("a name");
+            let body = json!({
+                "by": "x", "reason": "x", "outcome": "other-person", "calls": [one, other],
+                "lines": [{"session": one, "party": 0}, {"session": other, "party": 0}],
+            });
+            server.post("staff", &format!("/v1/disputes/{id}/close"), &body)?;
+            for call in [&one, &other] {
+                if let Some(line) = self.line(call, 0) {
+                    line.name = None;
+                }
+            }
+            self.made("a no beside a yes of another line, and the name was wrong");
+        } else {
+            self.erase(server, JOHN)?;
+            self.made("a no beside a yes of another line, and the name is erased");
+        }
+        ask_about(server, &other);
+        ask_agreed(server, &other);
         Ok(Value::Null)
     }
 

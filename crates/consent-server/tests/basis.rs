@@ -116,9 +116,9 @@ fn a_transcript_needs_a_yes_to_the_recording_that_holds() {
     let agreed = format!("/v1/sessions/{call}/agreed");
     let agreed = server.post("recorder", &agreed, &json!({"purpose": "transcribe"}));
     let agreed = agreed.expect("told");
-    // The texts of two times are in their order.
-    let begins = agreed["intervals"][0]["from"].as_str().expect("a time");
-    assert!(begins >= from.as_str() && agreed["intervals"][1].is_null(), "{agreed}");
+    let begins = common::ms(&agreed["intervals"][0]["from"]);
+    assert!(begins >= common::ms(&json!(from)), "{agreed}");
+    assert_eq!(agreed["intervals"][1], Value::Null, "{agreed}");
 }
 
 /// Nothing that is there vanishes by the update: a yes from before it in a call from before it means what

@@ -1651,6 +1651,26 @@ fn what_is_too_old_ends_and_no_yes_comes_back() {
     verify(&data, Some(&stop_log), None).expect("a good journal");
 }
 
+#[test]
+fn the_journal_says_that_the_names_of_a_call_without_a_number_went() {
+    let rules = format!("{RULES}[keep]\ncall_days = 7\nrecord_days = 20\n");
+    let mut server = Server::with_rules("age-no-number", &rules);
+    let begins = json!({"call_ids": ["a@pbx"], "parties": [{"kind": "human"}]});
+    let call = server.post("switchboard", "/v1/sessions", &begins).expect("begun");
+    end(&server, call["session"].as_str().expect("a name"));
+    server.advance(8 * DAY);
+    server.restart(|_| ());
+    server.confirm_time();
+    server.stop();
+    let database = rusqlite::Connection::open(server.files.place.join("data/consent.sqlite"));
+    let sql = "SELECT (SELECT count(*) FROM event WHERE body ->> '$.event' = 'aged'),
+        (SELECT count(*) FROM session WHERE calls IS NULL)";
+    let counts = database
+        .expect("the database")
+        .query_row(sql, [], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)));
+    assert_eq!(counts.expect("two numbers"), (1, 1));
+}
+
 /// A yes of John for all calls from this one on, on a line that he confirmed. Returns the call.
 fn standing_yes(server: &Server, days: u64) -> String {
     let call = server.call(Some(JOHN), JOHNS_NUMBER);

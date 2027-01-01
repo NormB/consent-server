@@ -98,7 +98,7 @@ impl Store {
                 detail: if is_whole { DetailWord::Full } else { DetailWord::Summary },
                 until: row.get(3)?,
                 since: session.began,
-                why: LessWord::Filed,
+                why: LessWord::NameGoes,
                 heard: None,
             })
         })?;
@@ -237,6 +237,7 @@ impl Change<'_> {
         }
         // Whoever gets the name of this line has said it too.
         let is_without_name = match about.party() {
+            Some(_) if *why == LessWord::NameGoes => true,
             Some(party) => name_of(&self.db, session, party)?.is_none(),
             None => false,
         };

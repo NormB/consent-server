@@ -772,16 +772,20 @@ struct Told {
     /// The calls and the people that a backup knew when staff released it as one. An objection of
     /// theirs can be lost, so no basis to which somebody can object counts for them.
     unsure: BTreeSet<String>,
-    /// Everybody who was ever erased.
+    /// Everybody who was erased since the database in use had their file, so the stop log says it.
     erased: BTreeSet<String>,
+    /// The calls whose data was to go later, and the first start or release since.
+    swept: BTreeMap<String, Option<usize>>,
+    /// The last erasure of each person.
+    erasures: BTreeMap<String, usize>,
+    /// The database in use came from a copy since the last release that took it for a backup.
+    is_from_copy: bool,
     /// The requests that gave a line a name which it can have had already. Then the stop log does not
     /// have it as a new one.
     perhaps_again: BTreeSet<usize>,
     /// The requests that began a call with more than one name, of which the server does not know all.
     /// It does not say which one.
     mixed: BTreeSet<usize>,
-    /// A release took somebody off file, and did not say whom.
-    has_blank: bool,
     /// The last request that opened a closed server.
     released: usize,
     /// The numbers that sent STOP while they were nobody's, or while the server was closed: when that
@@ -894,9 +898,11 @@ impl Told {
             files_of: BTreeMap::new(),
             unsure: BTreeSet::new(),
             erased: BTreeSet::new(),
+            swept: BTreeMap::new(),
+            erasures: BTreeMap::new(),
+            is_from_copy: false,
             perhaps_again: BTreeSet::new(),
             mixed: BTreeSet::new(),
-            has_blank: false,
             log: BTreeMap::new(),
             is_closed: false,
             is_part_done: false,
@@ -1037,6 +1043,9 @@ impl Told {
         let lacks = !self.files.lines.contains_key(call);
         let done = self.orders.gone.get(call).filter(|_| lacks).and_then(|order| order.done);
         let until = done.map_or(until, |done| done.min(until));
+        // Its data can have gone with a start, before somebody disputed something.
+        let swept = self.swept.get(call).filter(|_| is_deleted).copied().flatten();
+        let until = swept.map_or(until, |swept| swept.min(until));
         // What was said on a line that somebody else has by now can be out of it.
         let has_name = |(call, place): &Spot, person: &Person| {
             let name = self.line(call, *place).and_then(Line::name);
@@ -1137,10 +1146,17 @@ impl Told {
                             && (no.line == *line || no.reach.person().is_some_and(has_had))
                     })
             }
-            "/v1/objections" => self.objections.iter().any(|one| {
-                one.number < entry.number
-                    && (one.line == *line || one.person.as_ref().is_some_and(has_had))
-            }),
+            // That of somebody who waited for their name can come to a line by the erasure alone.
+            "/v1/objections" => {
+                let erased = self.orders.erased.get(&line.0);
+                let is_erased = erased.is_some_and(|order| order.lines.contains(&line.1));
+                self.objections.iter().any(|one| {
+                    one.number < entry.number
+                        && (is_erased
+                            || one.line == *line
+                            || one.person.as_ref().is_some_and(has_had))
+                })
+            }
             _ => false,
         }
     }
@@ -1385,6 +1401,7 @@ impl Told {
         match entry.method.as_str() {
             "copy" => return self.copy(&entry.path),
             "restore" => return self.restore(&entry.path),
+            "start" => return self.sweep(entry.number),
             _ => {}
         }
         let Some(answer) = &entry.answer else {
@@ -1394,16 +1411,22 @@ impl Told {
         };
         let (number, body) = (entry.number, &entry.body);
         let is_release = entry.path == "/v1/release" && answer.is_ok();
+        if is_release {
+            self.sweep(number);
+        }
         if is_release && answer.as_ref().is_ok_and(|answer| !answer["database"].is_null()) {
             // The stop log was not good, so nobody knows whether it had what a lost yes ended.
             self.yeses.iter_mut().for_each(|yes| yes.is_off |= !yes.is_there);
-            // What a stop log had that is lost marks nobody any more.
-            self.unsure.clear();
+            // What a stop log had that is lost marks nobody any more, if the database is another one.
+            if self.is_from_copy {
+                self.unsure.clear();
+            }
         }
         if is_release && answer.as_ref().is_ok_and(|answer| answer["database"] == "restored") {
             self.end_all();
             // The stop log can have had an erasure, so whoever was erased before can be sure.
-            self.unsure = self.files.known().filter(|one| !self.erased.contains(one)).collect();
+            self.unsure.extend(self.files.known().filter(|one| !self.erased.contains(one)));
+            self.is_from_copy = false;
         }
         self.raw = entry.now;
         if is_release && entry.now < self.now {
@@ -1442,6 +1465,7 @@ impl Told {
         }
         match (entry.method.as_str(), &path[..]) {
             ("PUT", ["v1", "people", id]) if good.is_some() => {
+                self.erased.remove(*id);
                 let is_staff = one(body, "staff") == Ok(Some(&Value::Bool(true)));
                 let born = self.people.get(*id).map_or(number, |(born, _)| *born);
                 let is_asked_again = good.is_some_and(|answer| answer["ask_again"] == true);
@@ -1475,6 +1499,7 @@ impl Told {
             ("DELETE", ["v1", "people", id]) if good.is_some() => {
                 self.waiting.retain(|_, name| name != id);
                 self.erased.insert((*id).to_owned());
+                self.erasures.insert((*id).to_owned(), number);
                 self.erase(number, id);
             }
             ("POST", ["v1", "sessions", call, "hold"]) if good.is_some() => {
@@ -1485,8 +1510,11 @@ impl Told {
             }
             ("POST", ["v1", "sessions", call, "delete"]) if good.is_some() => {
                 self.deleted.insert((*call).to_owned());
-                if good.is_some_and(|answer| answer["own_data"]["state"] == "removed") {
+                let state = good.and_then(|answer| answer["own_data"]["state"].as_str());
+                if state == Some("removed") {
                     self.removed.entry((*call).to_owned()).or_insert(number);
+                } else if state == Some("later") {
+                    self.swept.entry((*call).to_owned()).or_insert(None);
                 }
             }
             ("POST", ["v1", "sessions", call, "end"]) if good.is_some() => {
@@ -1685,15 +1713,16 @@ impl Told {
             ("POST", ["v1", "disputes", id, "close"]) if good.is_some() => {
                 self.close(number, id, body);
             }
-            // A release took somebody off file without a word of who it was. Then the line can have had
-            // no name when it was disputed, and the dispute is about this line alone.
-            ("GET", ["v1", "holds"]) if self.has_blank => {
+            // A release took somebody off file without a word of who it was. Then a line that had a name
+            // can have had none when it was disputed, and the dispute is about this line alone.
+            ("GET", ["v1", "holds"]) => {
                 let holds = good.and_then(|answer| answer["holds"].as_array());
                 for one in holds.into_iter().flatten().filter(|one| one["session"].is_string()) {
                     let id = one["dispute"].as_str().unwrap_or_default();
                     if let Some(dispute) = self.disputes.get_mut(id)
                         && dispute.call.is_none()
                         && one["session"] == dispute.line.0
+                        && self.files.perhaps.contains_key(&dispute.line)
                     {
                         dispute.person = None;
                     }
@@ -1846,6 +1875,13 @@ impl Told {
         line.names.push(Name { person, has_login, is_linked, is_away, number, end });
     }
 
+    /// The server looks for data that has to go.
+    fn sweep(&mut self, number: usize) {
+        for first in self.swept.values_mut() {
+            first.get_or_insert(number);
+        }
+    }
+
     fn copy(&mut self, name: &str) {
         let mut then = self.clone();
         then.then.clear();
@@ -1863,6 +1899,7 @@ impl Told {
         let count = self.noes.len();
         self.noes.retain(|no| no.is_kept);
         self.lost += count - self.noes.len();
+        self.is_from_copy = true;
         if let Some(files) = self.files_of.get(name) {
             self.files = files.clone();
             // The stop log has that release, and it is done again with whom this copy knows.
@@ -1872,6 +1909,9 @@ impl Told {
         // It can have calls that began after the copy with which a new stop log began.
         if let Some(then) = self.then.get(name) {
             self.unsure.extend(then.unsure.iter().cloned());
+            let is_since = |(id, at): &(&String, &usize)| then.erasures.get(*id) != Some(*at);
+            let since = self.erasures.iter().filter(is_since).map(|(id, _)| id.clone());
+            self.erased = then.erased.iter().cloned().chain(since).collect();
             for (call, lines) in &then.calls {
                 self.calls.entry(call.clone()).or_insert_with(|| lines.clone());
             }
@@ -3242,8 +3282,8 @@ impl Told {
     /// somebody whom one of them erased while the other one still speaks of them.
     fn release(&mut self, entry: &Entry, said: &Value) {
         let number = entry.number;
-        let named = said["in_doubt"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        let named: BTreeSet<&str> = named.collect();
+        let named: BTreeSet<&str> =
+            said["in_doubt"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         for call in std::mem::take(&mut self.odd) {
             let is_gone = self.deleted.contains(&call) || self.removed.contains_key(&call);
             if !named.contains(call.as_str()) && !is_gone && self.calls.contains_key(&call) {
@@ -3334,19 +3374,22 @@ impl Told {
             }
         }
         if is_blank {
-            self.has_blank = true;
-            // Somebody else is off file, and nobody says who: nothing of before says a name any more.
-            self.files.stopped.clear();
-            for (call, names) in &mut self.files.lines {
-                for (place, name) in names.iter_mut().enumerate() {
-                    if let Some(name) = name.take() {
-                        self.files.perhaps.insert((call.clone(), place), name);
-                    }
+            self.takes_names_away();
+        }
+    }
+
+    /// Somebody else is off file, and nobody says who: nothing of before says a name any more.
+    fn takes_names_away(&mut self) {
+        self.files.stopped.clear();
+        for (call, names) in &mut self.files.lines {
+            for (place, name) in names.iter_mut().enumerate() {
+                if let Some(name) = name.take() {
+                    self.files.perhaps.insert((call.clone(), place), name);
                 }
             }
-            self.files.deeds.values_mut().for_each(|is_blank| *is_blank = true);
-            self.log = self.files.deeds.clone();
         }
+        self.files.deeds.values_mut().for_each(|is_blank| *is_blank = true);
+        self.log = self.files.deeds.clone();
     }
 
     /// A STOP counts for its number, whoever has it by now.
@@ -5633,6 +5676,28 @@ mod tests {
                 "erased-before",
                 vec![erased(), releases("restored"), has(), first("ses_b"), of_basis("ses_b")],
                 None,
+            ),
+            (
+                "erased-before-the-file",
+                vec![erased(), has(), releases("restored"), first("ses_b"), of_basis("ses_b")],
+                lost,
+            ),
+            (
+                "erased-after-the-copy",
+                vec![
+                    erased(),
+                    has(),
+                    again(),
+                    releases("restored"),
+                    first("ses_b"),
+                    of_basis("ses_b"),
+                ],
+                None,
+            ),
+            (
+                "in-use-after-all",
+                vec![releases("restored"), releases("current"), first("ses_b"), of_basis("ses_b")],
+                lost,
             ),
             (
                 "the-copy-again",

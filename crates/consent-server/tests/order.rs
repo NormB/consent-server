@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use common::{
-    DAY, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, MINUTE, Outcome, RULES, SECOND, Server, share,
+    DAY, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, MINUTE, Outcome, RULES, SECOND, Server, ms, share,
 };
 use serde_json::{Value, json};
 
@@ -1654,9 +1654,9 @@ fn a_line_gets_the_name_that_was_refused_when_they_are_on_file_again() {
     server.post("switchboard", &line(&hers), &his).expect("named");
     release_with(&server, &good);
     server.put(JANE, &json!([]));
-    let (one, other) = (server.call(None, JOHNS_NUMBER), server.call(None, JOHNS_NUMBER));
+    let [one, other, third] = [(); 3].map(|()| server.call(None, JOHNS_NUMBER));
     let released = copy(&mut server);
-    for call in [&one, &one, &other] {
+    for call in [&one, &one, &other, &third] {
         let answer = server.post("switchboard", &line(call), &his);
         assert_eq!(answer, refused(409, "ask-again"));
     }
@@ -1672,13 +1672,269 @@ fn a_line_gets_the_name_that_was_refused_when_they_are_on_file_again() {
     server.restart(|files| files.restore(&released));
     let on = |server: &Server, person: &str| {
         let sql = format!(
-            "SELECT count(*) FROM party WHERE person = '{person}' AND session IN ('{one}', '{other}')"
+            "SELECT count(*) FROM party WHERE person = '{person}'
+                AND session IN ('{one}', '{other}', '{third}')"
         );
         number(server, &sql)
     };
     assert_eq!((on(&server, JOHN), on(&server, JANE)), (0, 1));
     server.put(JOHN, &json!([]));
-    assert_eq!((on(&server, JOHN), on(&server, JANE)), (1, 1));
+    assert_eq!((on(&server, JOHN), on(&server, JANE)), (2, 1));
+}
+
+/// The power goes while the acts of this request are written: for each number of them that the stop log
+/// can have then, the server starts with these and gets the request again. What it shows has to be the same as
+/// without that.
+fn cut_off(server: &mut Server, request: impl Fn(&Server), shows: impl Fn(&mut Server) -> Value) {
+    let before = copy(server);
+    server.stop();
+    let (path, folder) = (log(server), server.files.place.join("stop-log"));
+    let kept = server.files.place.join("stop-log-before");
+    common::copy_files(&folder, &kept);
+    server.restart(|_| ());
+    let lines = || std::fs::read_to_string(&path).expect("the stop log");
+    let count = lines().lines().count();
+    request(server);
+    let all = lines();
+    let expected = shows(server);
+    let acts = all.lines().count() - count;
+    assert!(acts > 1, "one act cannot be cut");
+    for number in 1..=acts {
+        let text: String = all.split_inclusive('\n').take(count + number).collect();
+        server.restart(|files| {
+            files.restore(&before);
+            std::fs::remove_dir_all(&folder).expect("removed");
+            common::copy_files(&kept, &folder);
+            std::fs::write(&path, text).expect("written");
+        });
+        assert!(is_ready(server), "{number}: {:?}", server.not_ready());
+        request(server);
+        assert_eq!(shows(server), expected, "{number} of {acts} acts were written");
+    }
+}
+
+/// A release took John off file, and two lines wait for him.
+fn john_waits(name: &str) -> Server {
+    let (mut server, hers) = with_john(name);
+    let older = copy(&mut server);
+    erase_john(&server);
+    server.put(JOHN, &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
+    let good = close_beside(&mut server, &older);
+    let line = |call: &str| format!("/v1/sessions/{call}/parties/0");
+    let his = json!({"taken_for": JOHN});
+    server.post("switchboard", &line(&hers), &his).expect("named");
+    release_with(&server, &good);
+    for _ in 0..2 {
+        let call = server.call(None, JOHNS_NUMBER);
+        let answer = server.post("switchboard", &line(&call), &his);
+        assert_eq!(answer, refused(409, "ask-again"));
+    }
+    server.advance(MINUTE);
+    server
+}
+
+/// Somebody new has the number of John, who waits. It can have been either of them.
+#[test]
+fn a_no_from_a_number_is_kept_as_long_as_somebody_else_waits() {
+    let server = john_waits("no-of-two");
+    assert_eq!(server.reply(JOHNS_NUMBER, "NO"), "kept");
+    let known = json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]);
+    for person in ["per_new", JOHN] {
+        server.put(person, &known);
+        let sql = format!("SELECT count(*) FROM dispute WHERE person = '{person}'");
+        assert_eq!(number(&server, &sql), 1, "{person}");
+    }
+}
+
+/// A NO came from his number too.
+#[test]
+fn whoever_is_put_on_file_twice_has_said_all_that_waited() {
+    let mut server = john_waits("put-cut-off");
+    let known = json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]);
+    assert_eq!(server.reply(JOHNS_NUMBER, "NO"), "kept");
+    cut_off(
+        &mut server,
+        |server| server.put(JOHN, &known),
+        |server| {
+            let count = |sql: &str| number(server, &format!("SELECT count({sql}"));
+            json!([
+                count("*) FROM party WHERE person = 'per_john'"),
+                count(
+                    "DISTINCT purpose) FROM record WHERE person = 'per_john' AND session IS NULL"
+                ),
+                count("*) FROM dispute WHERE person = 'per_john' AND closed IS NULL"),
+            ])
+        },
+    );
+}
+
+/// John agreed to everything for all his calls, and then to less with a report that is refused.
+#[test]
+fn a_refused_yes_for_less_that_comes_twice_ends_all_of_the_one_for_more() {
+    let mut server = Server::plain("less-cut-off", RULES);
+    server.john_is_known();
+    let call = johns(&server);
+    say(&server, &call, &json!({"scope": "all"})).expect("filed");
+    server.advance(HOUR);
+    let call = johns(&server);
+    assert!(server.is_yes(&call, "record"));
+    let mut less = said(&server.time(), 0, "record", true);
+    (less["scope"], less["detail"]) = ("all".into(), "summary".into());
+    less.as_object_mut().expect("one").remove("prompt");
+    cut_off(
+        &mut server,
+        |server| assert_eq!(send(server, &call, &less), refused(400, "bad-request")),
+        |server| {
+            let sql = "SELECT count(*) FROM record WHERE session IS NULL AND ends_for IS NULL";
+            json!([number(server, sql), server.why(&call, "record")])
+        },
+    );
+}
+
+/// His call was deleted and he was erased, and only the act of that has his objection. Then a release takes him off file.
+#[test]
+fn an_objection_of_before_an_erasure_waits_too() {
+    let (mut server, hers) = with_john("erased-objection");
+    let his = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.john_confirms(&his, &json!({"party": 0, "link": true}));
+    let older = copy(&mut server);
+    server.post("website", "/v1/objections", &json!({"session": his, "party": 0})).expect("filed");
+    let theirs = "SELECT count(*) FROM objection WHERE person = 'per_john'";
+    tell(&server, &his, "end");
+    let by = json!({"by": "Ann", "reason": "asked"});
+    server.post("staff", &format!("/v1/sessions/{his}/delete"), &by).expect("deleted");
+    assert_eq!(number(&server, theirs), 1);
+    erase_john(&server);
+    server.put(JOHN, &json!([]));
+    let good = close_beside(&mut server, &older);
+    let line = format!("/v1/sessions/{hers}/parties/0");
+    server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+    release_with(&server, &good);
+    assert_eq!(number(&server, theirs), 0);
+    server.put(JOHN, &json!([]));
+    assert_eq!(number(&server, theirs), 1);
+}
+
+/// John said no for all calls three times, the second time when another line agreed. That line gets his
+/// name and loses it. The second time it can also be a yes for less: then only his erasure is about it.
+/// Or he said it twice, first by the clock of the switchboard, and the line agreed 15 seconds later.
+#[test]
+fn a_no_at_the_time_of_a_yes_stays_when_the_name_goes() {
+    for (is_erased, second) in
+        [(false, "no"), (true, "no"), (true, "less"), (false, "twice"), (true, "twice")]
+    {
+        let server = server(&format!("same-time-{is_erased}-{second}"));
+        server.john_is_known();
+        // The finding looks at the calls in the order of their names.
+        let (his, more, mut other) = (johns(&server), johns(&server), String::new());
+        while other < his || other < more {
+            other = server.call(None, JANES_NUMBER);
+        }
+        say(&server, &other, &json!({})).expect("filed");
+        server.advance(MINUTE);
+        let first = ms(&json!(server.time()));
+        for round in 0..3 {
+            say(&server, &his, &json!({})).expect("filed");
+            server.advance(MINUTE);
+            if round == 1 {
+                let mut yes = said(&server.time(), 0, "record", true);
+                if second == "twice" {
+                    let mut no = said(&server.time(), 0, "record", false);
+                    no["scope"] = "all".into();
+                    send(&server, &his, &no).expect("filed");
+                    withdraw(&server, &more, 0);
+                    server.advance(15 * SECOND);
+                    yes["at"] = server.time().into();
+                } else if second == "less" {
+                    let mut less = yes.clone();
+                    (less["scope"], less["detail"]) = ("all".into(), "summary".into());
+                    send(&server, &his, &less).expect("filed");
+                } else {
+                    withdraw(&server, &his, 0);
+                }
+                send(&server, &other, &yes).expect("filed");
+            } else {
+                withdraw(&server, &his, 0);
+            }
+            server.advance(MINUTE);
+        }
+        let line = format!("/v1/sessions/{other}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        if is_erased {
+            erase_john(&server);
+        } else {
+            let whose = json!({"session": his, "party": 0});
+            let dispute = server.post("website", "/v1/disputes", &whose).expect("opened");
+            let name = dispute["dispute"].as_str().expect("a name");
+            let calls = [&his, &more, &other];
+            let close =
+                json!({"by": "Ann", "reason": "x", "outcome": "other-person", "calls": calls});
+            server.post("staff", &format!("/v1/disputes/{name}/close"), &close).expect("closed");
+        }
+        let path = format!("/v1/sessions/{other}/agreed");
+        let told = server.post("recorder", &path, &json!({"purpose": "record"})).expect("told");
+        // Only what was agreed before all of that.
+        let what = format!("{is_erased} {second}: {told}");
+        assert!(ms(&told["intervals"][0]["until"]) < first + 2 * MINUTE.unsigned_abs(), "{what}");
+        assert_eq!(told["intervals"][1], Value::Null, "{what}");
+    }
+}
+
+/// Somebody else was on John's line, and agreed to a summary there. The copy is from before that.
+#[test]
+fn a_closing_that_comes_twice_leaves_on_the_line_what_was_said_for_less() {
+    let mut server = server("close-cut-off");
+    server.john_is_known();
+    let call = johns(&server);
+    let older = copy(&mut server);
+    say(&server, &call, &json!({"detail": "summary"})).expect("filed");
+    let whose = json!({"session": call, "party": 0});
+    let dispute = server.post("website", "/v1/disputes", &whose).expect("opened");
+    let path = format!("/v1/disputes/{}/close", dispute["dispute"].as_str().expect("a name"));
+    let close = json!({"by": "Ann", "reason": "asked", "outcome": "other-person", "calls": [call]});
+    cut_off(
+        &mut server,
+        |server| {
+            let answer = server.post("staff", &path, &close);
+            assert!(answer.is_ok() || answer == refused(409, "closed"), "{answer:?}");
+        },
+        |server| {
+            server.restart(|files| files.restore(&older));
+            let sql = "SELECT count(*) > 0 FROM record r JOIN event e USING (seq)
+                WHERE r.person IS NULL AND e.body ->> '$.record.by' = 'cut-down'";
+            let named = number(server, "SELECT count(*) FROM party WHERE person = 'per_john'");
+            assert_eq!((number(server, sql), named), (1, 0));
+            Value::Null
+        },
+    );
+}
+
+/// The copy is from before the call. Its stop log has the dispute, the end of it and the deletion.
+#[test]
+fn a_deleted_call_leaves_no_closed_dispute_in_a_copy_that_lacks_it() {
+    let mut server = server("dispute-deleted");
+    server.john_is_known();
+    let older = copy(&mut server);
+    let by = json!({"by": "Ann", "reason": "asked"});
+    let dispute = |call: &str| {
+        let whose = json!({"session": call, "party": 0, "about": call});
+        let opened = server.post("website", "/v1/disputes", &whose).expect("opened");
+        opened["dispute"].as_str().expect("a name").to_owned()
+    };
+    let [deleted, open] = [(); 2].map(|()| server.call(Some(JOHN), JOHNS_NUMBER));
+    let close = json!({"by": "Ann", "reason": "asked", "outcome": "same-person"});
+    let path = format!("/v1/disputes/{}/close", dispute(&deleted));
+    dispute(&open);
+    server.post("staff", &path, &close).expect("closed");
+    tell(&server, &deleted, "end");
+    server.post("staff", &format!("/v1/sessions/{deleted}/delete"), &by).expect("deleted");
+    let count = |server: &Server, which: &str| {
+        number(server, &format!("SELECT count(*) FROM dispute WHERE closed IS {which}"))
+    };
+    assert_eq!((count(&server, "NULL"), count(&server, "NOT NULL")), (1, 0));
+    server.restart(|files| files.restore(&older));
+    assert!(is_ready(&server));
+    assert_eq!((count(&server, "NULL"), count(&server, "NOT NULL")), (1, 0));
 }
 
 /// John and Jane have one number. A release takes John off file, and what comes from the number then
@@ -2881,6 +3137,29 @@ fn a_release_removes_no_data_that_a_dispute_keeps_after_a_withdrawal() {
     assert!(holds.any(|one| one["dispute"] == dispute["dispute"]), "and so is the dispute");
 }
 
+/// The stop log has a line that nobody can read, after all that the database has.
+#[test]
+fn a_release_holds_no_call_that_was_deleted_before_the_lost_part() {
+    let mut server = server("deleted-before");
+    let call = server.call(None, JANES_NUMBER);
+    tell(&server, &call, "end");
+    let by = json!({"by": "Ann", "reason": "asked"});
+    server.post("staff", &format!("/v1/sessions/{call}/delete"), &by).expect("deleted");
+    let path = log(&server);
+    server.restart(|_| {
+        let good = std::fs::read(&path).expect("the stop log");
+        std::fs::write(&path, [&good[..], b"9 - x y\n"].concat()).expect("written");
+    });
+    assert!(!is_ready(&server));
+    release_told(&server);
+    let holds = server.get("staff", "/v1/holds");
+    assert_eq!(
+        (&holds["count"], &holds["unconfirmed"]["count"]),
+        (&json!(0), &json!(1)),
+        "{holds}"
+    );
+}
+
 /// The database has the erasure of John, and lacks the call that he disputes in the stop log. The
 /// recording of it is kept until staff have closed the dispute.
 #[test]
@@ -3185,6 +3464,11 @@ fn a_new_file_of_somebody_whom_a_backup_knew_gets_no_basis_to_which_they_can_obj
             let call = server.call(Some(person), JANES_NUMBER);
             let kept = server.ask(&call, "call-data")["other_basis"].to_string();
             assert_eq!(kept.contains("fraud"), is_new, "{way} {person}: {kept}");
+        }
+        if way == "off-file-and-erased" {
+            // That he can have objected takes away nothing of what waited for him.
+            let sql = "SELECT count(DISTINCT purpose) FROM record WHERE person = 'per_john'";
+            assert_eq!(number(&server, sql), 4);
         }
     }
 }

@@ -683,6 +683,8 @@ impl Service {
             }
             taken = Some(found.lines);
         }
+        // Before the close, so that it is said again if only the first of these acts are written.
+        acts.append(&mut less);
         let of_all = person.as_deref().filter(|_| session.is_none());
         let ends_mark = of_all.map_or(Ok(None), |person| store.mark_without_dispute(person, id))?;
         acts.push(Act::DisputeClosed {
@@ -694,8 +696,6 @@ impl Service {
             lines: taken,
             ends_mark,
         });
-        // Then the line has no name, so whoever gets it has said this too.
-        acts.append(&mut less);
         let ((), copied) = store.stop(now, &acts, |change| {
             let act = json!({"by": close.by, "reason": close.reason});
             change.staff_act(&act, session.as_deref(), about.as_deref())

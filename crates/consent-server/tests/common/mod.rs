@@ -5,6 +5,7 @@
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
 pub mod contract;
+pub mod cut;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, Permissions};
@@ -262,6 +263,10 @@ pub struct Server {
     waited: AtomicUsize,
     /// How many were sent.
     sent: AtomicUsize,
+    /// Cuts each request off, and looks at what is there when it comes again.
+    pub cuts: Option<Mutex<cut::Cuts>>,
+    /// One of the servers that do that. Its list begins in the middle, so nothing judges it.
+    is_beside: bool,
 }
 
 /// The time of a server.
@@ -349,10 +354,26 @@ impl Server {
     }
 
     fn with(files: Files, time: Time, stir: Option<Stir>, is_plain: bool) -> Self {
+        let depth = std::env::var("CONSENT_CUT").ok().and_then(|depth| depth.parse().ok());
+        let mut server = Self::made(files, time, stir, is_plain);
+        server.cuts = depth.map(cut::Cuts::from_so_many);
+        server.run();
+        server
+    }
+
+    /// A server that does a request of another one again.
+    fn beside(files: Files, time: Time, stir: Option<Stir>, is_plain: bool) -> Self {
+        let mut server = Self::made(files, time, stir, is_plain);
+        server.is_beside = true;
+        server.run();
+        server
+    }
+
+    fn made(files: Files, time: Time, stir: Option<Stir>, is_plain: bool) -> Self {
         let list = files.place.join("witness");
         let list = OpenOptions::new().create(true).append(true).read(true).open(list);
         let list = list.expect("the list of the witness");
-        let mut server = Self {
+        Self {
             files,
             url: String::new(),
             metrics: (Ipv4Addr::LOCALHOST, 0).into(),
@@ -368,9 +389,9 @@ impl Server {
             held: Mutex::default(),
             waited: AtomicUsize::new(0),
             sent: AtomicUsize::new(0),
-        };
-        server.run();
-        server
+            cuts: None,
+            is_beside: false,
+        }
     }
 
     fn clock(&self) -> Clock {
@@ -391,7 +412,11 @@ impl Server {
             Err(_) => service,
         };
         // Before each yes it reads all that was said again.
-        let service = service.with_witness(self.files.place.join("witness"));
+        let service = if self.is_beside {
+            service
+        } else {
+            service.with_witness(self.files.place.join("witness"))
+        };
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().expect("a port").port();
         let (options, settings, scheme) = if self.is_plain {
@@ -514,7 +539,16 @@ impl Server {
         }
         self.time.next(self.sent.fetch_add(1, SeqCst));
         let sent = self.count_messages();
+        let is_question = method == "GET" || path == "/v1/decisions" || path.ends_with("/agreed");
+        let cuts = self.cuts.as_ref().filter(|_| !is_question && path != "/v1/release");
+        let mut cuts = cuts.map(|cuts| cuts.lock().expect("the cuts"));
+        if let Some(cuts) = &mut cuts {
+            cuts.before(&self.files);
+        }
         let answer = self.client(role).request(method, path, body);
+        if let Some(mut cuts) = cuts {
+            cuts.after(self, cut::Request { role, method, path, body });
+        }
         self.tell_of_messages(sent);
         let compared = match &answer {
             Ok(good) => contract::compare((method, path, body), (200, good)),

@@ -13,6 +13,10 @@ exclude_re = [
     # Whether a yes is between its two times. If none is, the second judgement has the same records
     # as the first one, so one more of it changes nothing.
     'answers\.rs:.*replace (&& with \|\||< with <=) in Service::agreed$',
+    # Only for a look in the very nanosecond in which the minute or the pause is over.
+    "watch\\.rs:.*replace (> with >= in Watch<'_>::work|< with <= in run)$",
+    # A program has nobody's name in a good report. With one it is a no too many then.
+    "refused\\.rs:.*delete field all from struct Self expression in RefusedYes<'_>::on$",
     # A yes for less that limits itself is for no less than it was.
     'store\.rs:.*replace > with >= in limit$',
     # Up to its own number each yes limits anyway.

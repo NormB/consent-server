@@ -60,6 +60,13 @@ fn person_id(id: &str) -> Result<(), Refusal> {
     Err(Refusal::new(400, "bad-person", text))
 }
 
+/// Whether a dispute about everything that is in their name is open.
+fn has_dispute_about_all(store: &Store, person: &str) -> Result<bool, Refusal> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM dispute WHERE person = ?1 AND session IS NULL
+        AND closed IS NULL)";
+    Ok(store.db().query_row(sql, [person], |row| row.get(0))?)
+}
+
 /// Somebody said NO from a number that nobody had then.
 fn dispute_about_all(person: &str, time: u64) -> Result<Act, Refusal> {
     Ok(Act::Dispute {
@@ -107,7 +114,6 @@ impl Service {
             wanted.push((contact.kind, value, search, confirmed));
         }
         store.can_remove()?;
-        let is_known = store.knows(id)?;
         let mark = store.any_mark_of(id)?;
         let unsure = mark.as_ref().is_some_and(|mark| mark.unsure);
         let sql = "SELECT staff FROM person WHERE id = ?1";
@@ -180,18 +186,24 @@ impl Service {
             });
             acts.extend(stop);
         }
-        if !done.is_empty() {
-            acts.push(Act::Aged { blanks: done });
-        }
         if says_no {
             acts.push(dispute_about_all(id, time)?);
         }
-        // What a release could not do for them.
-        if let Some(mark) = mark.filter(|_| !is_known) {
+        // After what they say, so that it is said again if only the first of these acts are written.
+        if !done.is_empty() {
+            acts.push(Act::Aged { blanks: done });
+        }
+        // What a release could not do for them. The stop log can have a part of it from a request that was
+        // cut off, and no file.
+        let is_new = known_person.is_none();
+        if let Some(mark) = mark.filter(|_| is_new) {
             acts.extend(store.acts_of_mark(id, &mark, &self.settings().rules.purposes(), now)?);
         }
+        if has_dispute_about_all(&store, id)? {
+            acts.retain(|act| !matches!(act, Act::Dispute { .. }));
+        }
 
-        let asked_again = !is_known && store.mark_of(id)?.is_some();
+        let asked_again = is_new && store.mark_of(id)?.is_some();
         let (notices, copied) = store.stop(now, &acts, |change| {
             if known_person.is_none() {
                 let key = seal(&change.keys.fields, "person", &random::<32>()?)?;

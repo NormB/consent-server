@@ -257,20 +257,42 @@ fn an_update_that_is_cut_off_leaves_the_database_as_it_was() {
         let files = files("update-crash", version, "data");
         let before = format(&files);
         assert_eq!(before.0, number);
+        if version == "0.4.1" {
+            // John agreed to a transcript of all his calls and not to the recording.
+            let path = files.place.join("data/consent.sqlite");
+            let database = rusqlite::Connection::open(path).expect("the database");
+            let sql =
+                "UPDATE record SET session = NULL, person = 'per_john', purpose = 'transcribe'
+                WHERE seq = (SELECT min(seq) FROM record)";
+            assert_eq!(database.execute(sql, []).expect("changed"), 1);
+        }
+        // Whoever looks at a copy before the update hears the same.
+        let tells = |files: &Files| {
+            let mut verify = std::process::Command::new(env!("CARGO_BIN_EXE_consent-server"));
+            let looked = verify.arg("verify").arg("--data").arg(files.place.join("data")).output();
+            let looked = looked.expect("the program runs");
+            assert!(looked.status.success(), "{looked:?}");
+            String::from_utf8_lossy(&looked.stderr).contains("1 people agreed to a transcript")
+        };
+        assert_eq!(tells(&files), version == "0.4.1");
         let mut server = files.serve_with(env!("CARGO_BIN_EXE_consent-server"));
         server.env("CONSENT_SERVER_TEST_CRASH", "in-upgrade").stderr(Stdio::piped());
         let ended = server.output().expect("the program runs");
         assert_eq!(ended.status.signal(), Some(6), "{version}: it was to end in the update");
         // The recorder of a deleted call is not known from before, so staff have to hear of it.
+        let log = String::from_utf8_lossy(&ended.stderr);
         if version == "0.4.1" {
-            let log = String::from_utf8_lossy(&ended.stderr);
             assert!(log.contains("calls deleted before the update: 1."), "{log}");
+            assert!(log.contains(" 1 people agreed to a transcript of all their calls"), "{log}");
+        } else {
+            assert!(!log.contains("agreed to a transcript"), "{version}: {log}");
         }
         assert_eq!(format(&files), before, "{version}");
         // The next start does all of it.
         let mut server = Server::on(files, 0);
         server.stop();
         assert_eq!(format(&server.files).0, 5, "{version}");
+        assert!(!tells(&server.files), "{version}: after it there is nothing more to do");
     }
 }
 
@@ -294,6 +316,12 @@ fn a_transcript_agreed_to_before_the_update_counts_in_its_call() {
     let call = |name: &str| made["calls"][name].as_str().expect("a name");
     for restored in ["nothing", "0.5", "0.4"] {
         let files = files(&format!("update-text-{restored}"), "0.4.1-text", "data");
+        let rules = files.place.join("rules.toml");
+        let text = std::fs::read_to_string(&rules)
+            .expect("the rules")
+            .replace("version = 1", "version = 2");
+        let more = "[purpose.analyze]\nabout = 'participant'\nfrom = 'transcribe'\n";
+        std::fs::write(&rules, format!("{text}\n{more}")).expect("written");
         let old = files.back_up();
         let mut server = Server::on(files, ahead);
         server.advance(MINUTE);
@@ -308,6 +336,17 @@ fn a_transcript_agreed_to_before_the_update_counts_in_its_call() {
         };
         check(&server);
         if restored == "nothing" {
+            // The same for what is made from a transcript: a yes to it from before the update.
+            server.press(call("text"), 0, &json!({"analyze": true})).expect("filed");
+            assert_eq!(server.why(call("text"), "analyze"), ["source-missing"]);
+            server.restart(|files| {
+                let database = files.place.join("data/consent.sqlite");
+                let database = rusqlite::Connection::open(database).expect("the database");
+                let sql = "UPDATE head SET old_until = seq";
+                assert!(database.execute(sql, []).expect("changed") > 0);
+            });
+            let answer = server.ask(call("text"), "analyze");
+            assert_eq!((&answer["allow"], &answer["old_rule"]), (&json!(true), &json!(true)));
             continue;
         }
         server.stop();

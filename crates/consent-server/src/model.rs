@@ -736,6 +736,8 @@ pub(crate) enum LessWord {
     Filed,
     /// Somebody said a yes for less that could not be filed.
     Refused,
+    /// The line with a yes for less loses its name next.
+    NameGoes,
 }
 
 /// What a recorder says it did with a recording.
