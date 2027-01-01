@@ -683,6 +683,8 @@ impl Service {
             }
             taken = Some(found.lines);
         }
+        let of_all = person.as_deref().filter(|_| session.is_none());
+        let ends_mark = of_all.map_or(Ok(None), |person| store.mark_without_dispute(person, id))?;
         acts.push(Act::DisputeClosed {
             id: id.to_owned(),
             time: store.act_time(now),
@@ -690,6 +692,7 @@ impl Service {
             calls,
             person: whom.filter(|_| is_other).map(|whom| person_code(&store.keys, &whom)),
             lines: taken,
+            ends_mark,
         });
         // Then the line has no name, so whoever gets it has said this too.
         acts.append(&mut less);

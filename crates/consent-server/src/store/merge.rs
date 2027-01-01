@@ -864,6 +864,22 @@ impl Store {
         words.map(read).transpose()
     }
 
+    /// The code of this person, if their mark says that there is an open dispute and this is the last one
+    /// about all that they said. Another one that is open keeps the word.
+    pub(crate) fn mark_without_dispute(
+        &self,
+        person: &str,
+        dispute: &str,
+    ) -> Result<Option<String>, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM dispute WHERE person = ?1 AND session IS NULL
+            AND closed IS NULL AND id != ?2)";
+        if self.db.query_row(sql, [person, dispute], |row| row.get(0))? {
+            return Ok(None);
+        }
+        let mark = self.mark_of(person)?.filter(|mark| mark.dispute);
+        Ok(mark.map(|_| person_code(&self.keys, person)))
+    }
+
     /// Whether somebody with a mark is not on file. Until then a number that nobody has can be theirs.
     pub(crate) fn has_waiting(&self, beside: Option<&str>) -> Result<bool, Error> {
         let mut statement =

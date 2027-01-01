@@ -3301,9 +3301,10 @@ impl Change<'_> {
                 }
                 Ok(())
             }
-            Act::DisputeClosed { id, time, outcome, calls, person, lines } => {
+            Act::DisputeClosed { id, time, outcome, calls, person, lines, ends_mark } => {
                 let calls = (&calls[..], lines.as_deref());
-                self.close_dispute(id, *time, *outcome, calls, person.as_deref())
+                self.close_dispute(id, *time, *outcome, calls, person.as_deref())?;
+                ends_mark.as_deref().map_or(Ok(()), |code| self.end_marked_dispute(code))
             }
             Act::Delete { session, blanks, gone, recorder } => {
                 self.blank_stops(blanks)?;
@@ -3477,6 +3478,14 @@ impl Change<'_> {
             let sql = "UPDATE mark SET words = ?2 WHERE person = ?1";
             self.db.execute(sql, params![code, json!(mark).to_string()])?;
         }
+        Ok(())
+    }
+
+    /// Staff closed the last dispute about all that whoever has this code said, so none opens when they
+    /// are on file again. One that is open here alone is a row of its own, and stays.
+    fn end_marked_dispute(&self, code: &str) -> Result<(), Refusal> {
+        let sql = "UPDATE mark SET words = json_remove(words, '$.dispute') WHERE person = ?1";
+        self.db.execute(sql, [code])?;
         Ok(())
     }
 
@@ -4210,6 +4219,7 @@ mod tests {
             calls: Vec::new(),
             person: None,
             lines: None,
+            ends_mark: None,
         };
         let over = Act::HoldEnded { session: session.clone(), reason: None };
         for (bit, begins, ends) in [
@@ -4404,6 +4414,7 @@ mod tests {
             calls: Vec::new(),
             person: None,
             lines: None,
+            ends_mark: None,
         };
         let named =
             |act: Act| merge::Named { name: String::new(), filed: None, act, sealed: vec![1] };

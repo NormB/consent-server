@@ -818,6 +818,11 @@ pub(crate) enum Act {
         /// say it, and then they are all.
         #[serde(default)]
         lines: Option<Vec<(String, usize)>>,
+        /// Whose mark says no more that there is an open dispute, as a code like that in `person`. It
+        /// was the last open one about all that somebody said. The act that opened it can be gone with
+        /// an erasure, so a copy that lacks this end could not tell.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends_mark: Option<String>,
     },
     /// Somebody does not want that the operator keeps call data for its own interest: of this
     /// call, or of all calls of a person.
@@ -1208,6 +1213,16 @@ pub(crate) fn from_word<T: for<'a> Deserialize<'a>>(text: &str) -> Result<T, Err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// These lines are in stop logs, and each later version has to read them and write them again.
+    #[test]
+    fn the_acts_of_format_5_keep_their_form() {
+        for line in include_str!("../tests/acts-of-format-5.jsonl").lines() {
+            let act: Act = serde_json::from_str(line).expect(line);
+            let again = serde_json::to_value(&act).expect("an act");
+            assert_eq!(again, serde_json::from_str::<serde_json::Value>(line).expect(line));
+        }
+    }
 
     /// Somebody says a no again and again, by clocks of which some are ahead or say nothing, and each
     /// of those is confirmed later. Copies are made in between, of which some have the form of the

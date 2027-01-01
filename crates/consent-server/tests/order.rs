@@ -1425,6 +1425,63 @@ fn whoever_has_two_stories_goes_off_file_and_their_noes_wait() {
     }
 }
 
+/// What a release could not do for John opens disputes when he is on file again. Staff close all of them,
+/// and then he can be erased and comes back, or all but one. Only that one is open, in each copy too.
+#[test]
+fn a_dispute_that_staff_closed_stays_closed_when_somebody_is_on_file_again() {
+    for leaves_one in [false, true] {
+        let (mut server, _) = with_john(&format!("closed-stays-closed-{leaves_one}"));
+        let known = json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]);
+        let his = server.call(Some(JOHN), JOHNS_NUMBER);
+        let older = copy(&mut server);
+        erase_john(&server);
+        server.put(JOHN, &known);
+        let line = format!("/v1/sessions/{his}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        let good = close_beside(&mut server, &older);
+        withdraw(&server, &his, 0);
+        assert_eq!(server.reply(JOHNS_NUMBER, "NO"), "disputed");
+        std::fs::write(log(&server), &good).expect("written");
+        assert_eq!(release_told(&server).1["off_file"], 1);
+        let open = |server: &Server| -> Vec<String> {
+            let holds = server.get("staff", "/v1/holds");
+            let holds = holds["holds"].as_array().expect("a list");
+            holds.iter().filter_map(|one| Some(one["dispute"].as_str()?.to_owned())).collect()
+        };
+        let close = |server: &Server, disputes: &[String]| {
+            for dispute in disputes {
+                let body = json!({"by": "Ann", "reason": "x", "outcome": "same-person"});
+                let path = format!("/v1/disputes/{dispute}/close");
+                server.post("staff", &path, &body).expect("closed");
+            }
+        };
+        // The one of then has no name any more. It is about him no longer, and changes nothing here.
+        close(&server, &open(&server));
+        server.put(JOHN, &known);
+        let back = copy(&mut server);
+        let disputes = open(&server);
+        assert_eq!(disputes.len(), 2, "what waited for him, and the NO of his number");
+        close(&server, &disputes[usize::from(leaves_one)..]);
+        let waits = "SELECT count(*) FROM mark WHERE words ->> '$.dispute'";
+        assert_eq!(number(&server, waits), u64::from(leaves_one));
+        if !leaves_one {
+            erase_john(&server);
+        }
+        let gone = copy(&mut server);
+        for copy in [None, Some(&older), Some(&back), Some(&gone)] {
+            if let Some(copy) = copy {
+                server.restart(|files| files.restore(copy));
+                assert!(is_ready(&server), "{leaves_one} {copy:?}");
+            }
+            server.put(JOHN, &known);
+            assert_eq!(open(&server).len(), usize::from(leaves_one), "{leaves_one} {copy:?}");
+            if !leaves_one {
+                erase_john(&server);
+            }
+        }
+    }
+}
+
 /// John said no while the server was closed, and before it in the lost part. A line that gets his name
 /// only when he is on file again has agreed to nothing since the first of the two, and to what was
 /// before.
