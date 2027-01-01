@@ -28,14 +28,14 @@ Download both packages, and compare them with their checksums:
 ```sh
 url=https://github.com/NormB/consent-server/releases/download
 arch=$(dpkg --print-architecture)
-curl -fsSLO $url/consent-server-v0.4.2/consent-server_0.4.2-1_$arch.deb
+curl -fsSLO $url/consent-server-v0.4.3/consent-server_0.4.3-1_$arch.deb
 curl -fsSLO $url/consent-client-v0.4.2/consent-client_0.4.2-1_$arch.deb
-curl -fsSL $url/consent-server-v0.4.2/SHA256SUMS $url/consent-client-v0.4.2/SHA256SUMS \
+curl -fsSL $url/consent-server-v0.4.3/SHA256SUMS $url/consent-client-v0.4.2/SHA256SUMS \
   | sha256sum -c --ignore-missing
 ```
 
 ```text
-consent-server_0.4.2-1_<arch>.deb: OK
+consent-server_0.4.3-1_<arch>.deb: OK
 consent-client_0.4.2-1_<arch>.deb: OK
 ```
 
@@ -43,7 +43,7 @@ If a line does not say `OK`, the download is broken: delete the file and get it 
 
 <!-- docs-test: skip it changes the machine -->
 ```sh
-sudo apt install ./consent-server_0.4.2-1_$arch.deb ./consent-client_0.4.2-1_$arch.deb
+sudo apt install ./consent-server_0.4.3-1_$arch.deb ./consent-client_0.4.2-1_$arch.deb
 consent-server --version
 consent-client --version
 ```
@@ -58,14 +58,14 @@ certificate and a second disk first: [run it as a service](@/docs/service.md).
 ```sh
 url=https://github.com/NormB/consent-server/releases/download
 cpu=$(uname -m)-unknown-linux-musl
-curl -fsSLO $url/consent-server-v0.4.2/consent-server-0.4.2-$cpu.tar.gz
+curl -fsSLO $url/consent-server-v0.4.3/consent-server-0.4.3-$cpu.tar.gz
 curl -fsSLO $url/consent-client-v0.4.2/consent-client-0.4.2-$cpu.tar.gz
-curl -fsSL $url/consent-server-v0.4.2/SHA256SUMS $url/consent-client-v0.4.2/SHA256SUMS \
+curl -fsSL $url/consent-server-v0.4.3/SHA256SUMS $url/consent-client-v0.4.2/SHA256SUMS \
   | sha256sum -c --ignore-missing
 ```
 
 ```text
-consent-server-0.4.2-<cpu>-unknown-linux-musl.tar.gz: OK
+consent-server-0.4.3-<cpu>-unknown-linux-musl.tar.gz: OK
 consent-client-0.4.2-<cpu>-unknown-linux-musl.tar.gz: OK
 ```
 
@@ -73,9 +73,9 @@ If both say `OK`, unpack and install them:
 
 <!-- docs-test: skip it changes the machine -->
 ```sh
-tar -xzf consent-server-0.4.2-$cpu.tar.gz
+tar -xzf consent-server-0.4.3-$cpu.tar.gz
 tar -xzf consent-client-0.4.2-$cpu.tar.gz
-sudo install consent-server-0.4.2-$cpu/consent-server \
+sudo install consent-server-0.4.3-$cpu/consent-server \
   consent-client-0.4.2-$cpu/consent-client /usr/local/bin/
 consent-server --version
 consent-client --version
@@ -108,18 +108,18 @@ commit and the workflow that made its files. The [GitHub CLI](https://cli.github
 
 <!-- docs-test: skip it needs an account at GitHub -->
 ```sh
-gh release download consent-server-v0.4.2 --repo NormB/consent-server --dir release
+gh release download consent-server-v0.4.3 --repo NormB/consent-server --dir release
 cd release
 sha256sum -c SHA256SUMS
 for file in *.deb *.tar.gz *.crate; do
   gh attestation verify $file --repo NormB/consent-server \
-    --bundle consent-server-0.4.2.intoto.jsonl \
+    --bundle consent-server-0.4.3.intoto.jsonl \
     --signer-workflow NormB/consent-server/.github/workflows/release.yml
 done
 ```
 
-Each file has to end with `Verification succeeded!`. For the client, put `consent-client` in the place of `consent-server` in the name of the release
-and of the bundle.
+Each file has to end with `Verification succeeded!`. For the client, put `consent-client` in the place of `consent-server`, and
+`0.4.2` in that of `0.4.3`, in the name of the release and of the bundle.
 
 ## Update
 

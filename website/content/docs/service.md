@@ -93,7 +93,7 @@ A unit tells systemd how to run a program. **The package has installed it.** Wit
 
 <!-- docs-test: skip it changes the machine -->
 ```sh
-sudo install -m 644 consent-server-0.4.2-*/systemd/consent-server.service /etc/systemd/system/
+sudo install -m 644 consent-server-0.4.3-*/systemd/consent-server.service /etc/systemd/system/
 ```
 
 If you built with cargo, [download it](https://github.com/NormB/consent-server/blob/main/packaging/systemd/consent-server.service).

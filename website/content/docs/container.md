@@ -25,7 +25,7 @@ cat > in-container <<'END'
 # in-container COMMAND...: runs consent-server once, in the image
 exec docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/data:/var/lib/consent-server" -v "$PWD/stop-log:/var/lib/consent-stop-log" \
-  ghcr.io/normb/consent-server:0.4.2 "$@"
+  ghcr.io/normb/consent-server:0.4.3 "$@"
 END
 chmod +x in-container
 ./in-container cert create --name localhost --dir tls
@@ -68,7 +68,7 @@ docker run -d --name consent --restart on-failure:5 --stop-timeout 30 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/data:/var/lib/consent-server" -v "$PWD/stop-log:/var/lib/consent-stop-log" \
-  -p 127.0.0.1:8445:8445 ghcr.io/normb/consent-server:0.4.2 \
+  -p 127.0.0.1:8445:8445 ghcr.io/normb/consent-server:0.4.3 \
   serve --data data --stop-log /var/lib/consent-stop-log/log \
   --rules rules.toml --tokens tokens.toml --tls-cert tls/cert.pem --tls-key tls/key.pem \
   --listen 0.0.0.0:8445 --metrics 127.0.0.1:9095 --allow-stop-log-on-same-volume
@@ -97,7 +97,7 @@ Save this as `compose.yaml` beside `data`:
 ```yaml
 services:
   consent:
-    image: ghcr.io/normb/consent-server:0.4.2
+    image: ghcr.io/normb/consent-server:0.4.3
     command: >-
       serve --data data --stop-log /var/lib/consent-stop-log/log
       --rules rules.toml --tokens tokens.toml
@@ -145,7 +145,7 @@ docker compose up --detach --wait
 
 <!-- docs-test: skip it needs an account at GitHub -->
 ```sh
-gh attestation verify oci://ghcr.io/normb/consent-server:0.4.2 --repo NormB/consent-server \
+gh attestation verify oci://ghcr.io/normb/consent-server:0.4.3 --repo NormB/consent-server \
   --signer-workflow NormB/consent-server/.github/workflows/release.yml
 ```
 

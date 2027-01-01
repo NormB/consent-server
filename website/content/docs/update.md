@@ -39,7 +39,7 @@ step, because the old program would still be the one that starts. After the upda
 
 <!-- docs-test: skip it changes the machine -->
 ```sh
-sudo install -m 755 consent-server-0.4.2-*/consent-server /usr/local/bin/consent-server-new
+sudo install -m 755 consent-server-0.4.3-*/consent-server /usr/local/bin/consent-server-new
 consent-server-new --version
 ```
 
