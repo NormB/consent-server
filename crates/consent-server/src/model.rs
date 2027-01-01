@@ -944,6 +944,10 @@ pub(crate) enum Act {
         /// The person objected to that call data is kept.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         objects: bool,
+        /// Each yes for less of theirs, as the act that says so, with the code in place of the person: of
+        /// all calls, or of one that is elsewhere.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        less: Vec<Act>,
         /// An objection of theirs can be lost since a backup that was put back (SRV-418). An older copy
         /// can have nothing else that says so.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

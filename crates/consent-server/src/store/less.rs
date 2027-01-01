@@ -254,6 +254,38 @@ impl Change<'_> {
         self.mark(&code, &mark)
     }
 
+    /// Before the name of an erased person goes: what they said for less ends what was for more and is older.
+    /// A database that has the yes for less itself needs nothing of it.
+    pub(super) fn end_by_erased(&mut self, act: &Act, person: &str) -> Result<(), Refusal> {
+        let mut less = act.clone();
+        let Act::CutDown { about: About::Person { person: id, session }, .. } = &mut less else {
+            return Ok(());
+        };
+        person.clone_into(id);
+        if session.is_some() {
+            return self.cut_down(&less).map(drop);
+        }
+        let Act::CutDown { purpose, recipient, detail, until, since, heard, .. } = &less else {
+            return Ok(());
+        };
+        let sql = "SELECT EXISTS (SELECT 1 FROM record r JOIN event e USING (seq)
+            WHERE r.session IS NULL AND r.person = ?1 AND r.purpose = ?2
+                AND e.body ->> '$.record.answer' = 'given'
+                AND e.body ->> '$.record.recipient' IS ?3
+                AND e.body ->> '$.record.detail' = ?4 AND e.body ->> '$.record.until' = ?5)";
+        let values = params![person, purpose, recipient, word(detail), until];
+        if self.db.prepare_cached(sql)?.query_row(values, |row| row.get(0))? {
+            return Ok(());
+        }
+        let said = heard.as_ref().and_then(|heard| heard.told().earliest()).unwrap_or(self.now);
+        let sql = "UPDATE record SET ends_for = min(coalesce(ends_for, ?2), ?2)
+            WHERE seq = ?1 AND (SELECT e.time FROM event e WHERE e.seq = ?1) <= ?3";
+        for seq in for_more(&self.db, &less)? {
+            self.db.prepare_cached(sql)?.execute(params![seq, since, said])?;
+        }
+        Ok(())
+    }
+
     /// This line got the name of a person who said before, in a yes that could not be filed, that it is
     /// for less in all calls. What the line itself agreed to until then ends with it.
     pub(super) fn end_for_name(

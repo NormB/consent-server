@@ -339,6 +339,42 @@ pub(crate) fn noes_of_line(
     Ok(acts)
 }
 
+/// This act, if it says that somebody said for less, with the code in place of the person. One that ends at
+/// 0 is no yes: it ended what came by a clock that was ahead. One of 0.4 has no time, as the one that says
+/// what a yes by such a clock limited.
+pub(super) fn less_in(act: &Act, code: &str) -> Option<Act> {
+    let Act::CutDown { about: About::Person { .. }, until: 1.., .. } = act else { return None };
+    let mut less = act.clone();
+    if let Act::CutDown { about: About::Person { person, .. }, .. } = &mut less {
+        code.clone_into(person);
+    }
+    Some(less)
+}
+
+/// What somebody said no to in this act. A NO to a question is in the act of the dispute that it opened.
+pub(super) fn noes_in(act: Act) -> Vec<TheirNo> {
+    match act {
+        Act::No { handle, time, about, purpose, recipient, said, heard, .. } => vec![TheirNo {
+            session: about.session().map(ToOwned::to_owned),
+            what: Refused { handle, purpose, recipient },
+            time: Some(said.unwrap_or(time)),
+            heard,
+            said: None,
+        }],
+        Act::Dispute { session: Some(session), time, refused, heard, .. } => {
+            let no = |what| TheirNo {
+                session: Some(session.clone()),
+                what,
+                time: Some(time),
+                heard: heard.clone(),
+                said: None,
+            };
+            refused.into_iter().map(no).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The lines that have the name of a person, each with its call.
 pub(crate) fn lines_of(db: &Connection, person: &str) -> Result<Vec<(String, usize)>, Error> {
     let sql = "SELECT session, place FROM party WHERE person = ?1 ORDER BY session, place";
@@ -387,16 +423,8 @@ impl Store {
             Ok(self.db.prepare_cached(sql)?.query_row([session], |row| row.get(0))?)
         };
         let (mut blanks, mut lines) = (Vec::new(), Vec::<(String, usize)>::new());
-        let mut noes = Vec::<TheirNo>::new();
-        let mut add = |session: Option<String>, what: Refused, time, heard| -> Result<(), Error> {
-            if !session.as_deref().map_or(Ok(true), is_elsewhere)? {
-                return Ok(());
-            }
-            let said = said_of(&self.db, &what.handle)?;
-            let heard = heard_of(&self.db, &what.handle)?.or(heard).map(|one| one.to_log());
-            noes.push(TheirNo { session, what, time: Some(time), heard, said });
-            Ok(())
-        };
+        let mut noes = Vec::new();
+        let mut less = Vec::new();
         for (number, act) in self.acts_naming(person)? {
             if matches!(act, Act::DisputeClosed { .. }) {
                 lines.retain(|(call, line)| !act.takes_name_from(&code, (call, *line)));
@@ -407,25 +435,31 @@ impl Store {
                 Act::TakenFor { session, party, .. } if is_elsewhere(&session)? => {
                     lines.push((session, party));
                 }
-                Act::No { handle, time, about, purpose, recipient, said, heard, .. } => {
-                    let time = said.unwrap_or(time);
-                    let session = about.session().map(ToOwned::to_owned);
-                    add(session, Refused { handle, purpose, recipient }, time, heard)?;
-                }
-                // A NO to a question is in the act of the dispute that it opened.
-                Act::Dispute { session: Some(session), time, refused, heard, .. } => {
-                    for what in refused {
-                        add(Some(session.clone()), what, time, heard.clone())?;
+                act => {
+                    if act.session().map_or(Ok(true), is_elsewhere)? {
+                        less.extend(less_in(&act, &code));
+                    }
+                    for no in noes_in(act) {
+                        if no.session.as_deref().map_or(Ok(true), is_elsewhere)? {
+                            noes.push(self.as_known(no)?);
+                        }
                     }
                 }
-                _ => {}
             }
         }
         let sql = "SELECT EXISTS (SELECT 1 FROM objection WHERE person = ?1 AND overruled IS NULL)";
         let objects = self.db.query_row(sql, [person], |row| row.get(0))?;
         let calls = self.calls_of(person)?;
         let unsure = self.can_have_objected(person, &code)?;
-        Ok(Act::Erase { person: code, keep, blanks, lines, noes, calls, objects, unsure })
+        Ok(Act::Erase { person: code, keep, blanks, lines, noes, calls, objects, less, unsure })
+    }
+
+    /// This no with each time at which it was said, and where it was said last.
+    pub(super) fn as_known(&self, mut no: TheirNo) -> Result<TheirNo, Error> {
+        no.said = said_of(&self.db, &no.what.handle)?;
+        let heard = heard_of(&self.db, &no.what.handle)?.or(no.heard);
+        no.heard = heard.map(|one| one.to_log());
+        Ok(no)
     }
 
     /// Whether the file of this person or the code of the name says that an objection can be lost.
@@ -518,5 +552,27 @@ impl Change<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 0.4 wrote an act for a yes for less without the time at which it was said. What ended by a clock that
+    /// was ahead has none either, and ends at 0.
+    #[test]
+    fn an_erasure_carries_a_yes_for_less_of_0_4() {
+        let text = |until: u64| {
+            format!(
+                "{{\"act\":\"cut-down\",\"about\":\"person\",\"person\":\"per_john\",\"session\":null,\
+                 \"purpose\":\"record\",\"recipient\":null,\"detail\":\"summary\",\"until\":{until},\
+                 \"since\":1842000000000}}"
+            )
+        };
+        let read = |until| serde_json::from_str::<Act>(&text(until)).expect("an act");
+        let less = less_in(&read(1_843_000_000_000), "q9SpCode").expect("one for less");
+        assert_eq!(less.person(), Some("q9SpCode"));
+        assert!(less_in(&read(0), "q9SpCode").is_none());
     }
 }

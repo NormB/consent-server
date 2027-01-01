@@ -13,13 +13,14 @@ use rusqlite::{OptionalExtension as _, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::names::{less_in, noes_in};
 use super::{Store, person_code};
 use crate::Error;
 use crate::clock::to_text;
 use crate::crypto::{StoreKeys, base64url, random_name, unseal};
 use crate::error::Refusal;
 use crate::model::{
-    About, Act, AnswerWord, Found, Hearings, HoldWord, Mark, NO_MS, TheirCall, word,
+    About, Act, AnswerWord, Found, Hearings, HoldWord, Mark, NO_MS, TheirCall, TheirNo, word,
 };
 use crate::place::Place;
 use crate::stop_log::Line;
@@ -106,9 +107,16 @@ pub(super) struct Merge {
     /// The calls of each of these whom the stop log erased, by their code. This copy can lack the call,
     /// or the name on its line.
     pub(super) erased: HashMap<String, Vec<TheirCall>>,
+    /// What each of these said no to, by the acts that only the stop log has. Another copy can have a call
+    /// that neither side has.
+    pub(super) noes: HashMap<String, Vec<TheirNo>>,
+    /// The same for each yes for less.
+    pub(super) less: HashMap<String, Vec<Act>>,
 }
 
 type Spot = (String, usize);
+/// Noes and yeses for less, by the code of the person.
+type SaidBy = (HashMap<String, Vec<TheirNo>>, HashMap<String, Vec<Act>>);
 
 /// What an act says about a line.
 #[derive(PartialEq, Eq)]
@@ -352,6 +360,7 @@ impl Store {
         let mut there = there;
         let nameless = self.without_name(here, &mut there, &merge.torn);
         merge.erased = calls_of_erased(&there, &merge.torn);
+        (merge.noes, merge.less) = self.said_by_torn(&there, &merge.torn);
         merge.acts = self.to_do(here, there, numbers, (&merge.torn, &nameless));
         merge.acts.extend(stopped.into_iter().map(ToFile::from));
         // The name was heard after this erasure, so it waits all the same.
@@ -369,6 +378,28 @@ impl Store {
         });
         merge.acts.extend(again.map(|(_, act)| act.clone().into()));
         Ok(merge)
+    }
+
+    /// What each of those who go off file said no to or said for less, by the acts of the stop log. None of
+    /// these is done.
+    fn said_by_torn(&self, there: &[Named], torn: &BTreeSet<String>) -> SaidBy {
+        let (mut all_noes, mut all_less) = SaidBy::default();
+        for Named { act, .. } in there {
+            let (code, noes, less) = if let Act::Erase { person, noes, less, .. } = act {
+                (person.clone(), noes.clone(), less.clone())
+            } else if let Some(person) = act.person() {
+                let code = person_code(&self.keys, person);
+                let less = less_in(act, &code).into_iter().collect();
+                (code, noes_in(act.clone()), less)
+            } else {
+                continue;
+            };
+            if torn.contains(&code) {
+                all_noes.entry(code.clone()).or_default().extend(noes);
+                all_less.entry(code).or_default().extend(less);
+            }
+        }
+        (all_noes, all_less)
     }
 
     /// The contacts and the lines that the database or an act has.
@@ -974,21 +1005,30 @@ impl Store {
         &self,
         code: &str,
         (objects, unsure): (bool, bool),
-        elsewhere: Vec<TheirCall>,
+        (elsewhere, mut noes, mut less): (Vec<TheirCall>, Vec<TheirNo>, Vec<Act>),
         before: &[ToFile],
     ) -> Result<Act, Error> {
         let (mut blanks, mut lines) = (Vec::new(), Vec::<(String, usize)>::new());
+        let mut noes_here = Vec::new();
         self.see_acts(|number, act| {
             if act.person().is_some_and(|person| person_code(&self.keys, person) == code) {
                 blanks.push(number);
                 if let Act::TakenFor { session, party, .. } = act {
                     lines.push((session, party));
+                } else {
+                    less.extend(less_in(&act, code));
+                    noes_here.extend(noes_in(act));
                 }
             } else {
                 lines.retain(|(call, line)| !act.takes_name_from(code, (call, *line)));
             }
             true
         })?;
+        for no in noes_here {
+            if !noes.iter().any(|one| one.what.handle == no.what.handle) {
+                noes.push(self.as_known(no)?);
+            }
+        }
         let person = code.to_owned();
         let is_theirs = |id: &String| person_code(&self.keys, id) == code;
         let id = self.persons()?.into_iter().find(is_theirs);
@@ -1003,8 +1043,7 @@ impl Store {
         }
         calls.retain(|call| !call.lines.is_empty());
         calls.extend(elsewhere);
-        let noes = Vec::new();
-        Ok(Act::Erase { person, keep: true, blanks, lines, noes, calls, objects, unsure })
+        Ok(Act::Erase { person, keep: true, blanks, lines, noes, calls, objects, less, unsure })
     }
 
     /// Everybody whose id is anywhere in the database.

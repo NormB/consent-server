@@ -2170,7 +2170,9 @@ impl Store {
         restored: Option<u64>,
     ) -> Result<usize, Refusal> {
         let Lacking { merge, again, .. } = lacking;
-        let merge::Merge { mut acts, torn, calls, mut marks, mut erased, .. } = merge;
+        let merge::Merge {
+            mut acts, torn, calls, mut marks, mut erased, mut noes, mut less, ..
+        } = merge;
         acts.extend(restored.map(|time| Act::Restored { time }.into()));
         // An older copy can lack the file of a person who has no contact. So the acts say whose file is
         // unsure from now on.
@@ -2183,7 +2185,11 @@ impl Store {
         for code in &torn {
             let words =
                 marks.get(code).map_or((false, false), |mark| (mark.objection, mark.unsure));
-            let elsewhere = erased.remove(code).unwrap_or_default();
+            let elsewhere = (
+                erased.remove(code).unwrap_or_default(),
+                noes.remove(code).unwrap_or_default(),
+                less.remove(code).unwrap_or_default(),
+            );
             acts.push(self.erase_torn(code, words, elsewhere, &acts)?.into());
         }
         // A call whose data is not here has nothing to look at, and nobody could end its hold.
@@ -3467,9 +3473,11 @@ impl Change<'_> {
             }
             Act::Mark { person, mark } => self.mark(person, mark),
             Act::Aged { blanks } => self.blank_stops(blanks),
-            Act::Erase { person, keep, blanks, lines, noes, calls, objects, unsure } => {
+            Act::Erase { person, keep, blanks, lines, noes, calls, objects, less, unsure } => {
                 self.blank_stops(blanks)?;
                 self.forget_lines(person, None)?;
+                let sql = "UPDATE mark SET words = json_remove(words, '$.less') WHERE person = ?1";
+                self.db.execute(sql, [person])?;
                 // If only an act that is blank now would have named the person here, the code can
                 // stand for the name as long as this takes.
                 let id = self.find_person(person)?;
@@ -3486,11 +3494,10 @@ impl Change<'_> {
                 for TheirCall { session, lines, .. } in calls {
                     self.name_lines(&id, lines.iter().map(|line| (session.as_str(), *line)))?;
                 }
+                less.iter().try_for_each(|act| self.end_by_erased(act, &id))?;
                 self.keep_noes(&id, noes, *objects)?;
                 self.keep_unsure(&id, person)?;
                 self.erase(&id, *keep)?;
-                let sql = "UPDATE mark SET words = json_remove(words, '$.less') WHERE person = ?1";
-                self.db.execute(sql, [person])?;
                 for (session, place) in lines {
                     self.await_erasure(session, &[*place], None)?;
                 }
@@ -3631,10 +3638,13 @@ impl Change<'_> {
             .map_err(|error| Error::new(json_error::problem(&error)))?;
         let mut mark = known.unwrap_or_else(|| new.clone());
         mark.add(new);
-        // In a stop log it comes from a release that has ended, with all that it said.
-        let sql = "INSERT INTO mark (person, words, said) VALUES (?1, ?2, ?3)
-            ON CONFLICT (person) DO UPDATE SET words = excluded.words, said = excluded.said";
-        self.db.execute(sql, params![code, json!(mark).to_string(), !self.is_closed])?;
+        // In a stop log it comes from a release that has ended, with all that it said. What has nothing
+        // to say leaves that as it is.
+        let is_silent = new.name_only && new.lines.is_empty();
+        let sql = "INSERT INTO mark (person, words, said) VALUES (?1, ?2, ?3 OR ?4)
+            ON CONFLICT (person) DO UPDATE SET words = excluded.words, said = iif(?4, said, ?3)";
+        let words = json!(mark).to_string();
+        self.db.execute(sql, params![code, words, !self.is_closed, is_silent])?;
         self.event("mark", &json!({}))?;
         Ok(())
     }
@@ -4417,6 +4427,7 @@ mod tests {
             noes: Vec::new(),
             calls,
             objects: false,
+            less: Vec::new(),
             unsure: false,
         };
         store.stop(1000, &[erase], |_| Ok(())).expect("erased");
@@ -4534,6 +4545,7 @@ mod tests {
             noes: Vec::new(),
             calls: Vec::new(),
             objects: false,
+            less: Vec::new(),
             unsure: false,
         };
         let delete = Act::Delete {

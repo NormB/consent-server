@@ -1952,7 +1952,7 @@ fn many_noes_to_a_closed_server_leave_few_on_each_other_line() {
 /// second call is surely later than the no of that one alone. The two can be apart by more than that.
 #[test]
 fn a_no_of_another_call_holds_on_a_line_as_long_as_before_when_the_name_goes() {
-    for (pause, is_late) in [(2, false), (2, true), (15, false), (15, true)] {
+    for (pause, is_late) in [(2, false), (2, true), (11, false), (11, true)] {
         let server = server(&format!("no-elsewhere-{pause}-{is_late}"));
         let (first, second) = (johns(&server), johns(&server));
         server.advance(MINUTE);
@@ -1965,10 +1965,82 @@ fn a_no_of_another_call_holds_on_a_line_as_long_as_before_when_the_name_goes() {
         server.advance(pause * SECOND);
         no(&second);
         erase_john(&server);
-        server.advance(if is_late { 21 } else { 14_i64.saturating_sub(pause).max(3) } * SECOND);
+        server.advance(if is_late { 21 } else { 12 - pause } * SECOND);
         let answer = say(&server, &second, &json!({}));
         assert_eq!(answer.is_ok(), is_late, "{pause}: {answer:?}");
         assert_eq!(server.is_yes(&second, "record"), is_late, "{pause}");
+    }
+}
+
+/// John was erased in a copy that has neither call, or went off file there with two stories. The other copy has the yes, and lacks the no that ended
+/// it, which he said in a later call, and the one of this call after that.
+#[test]
+fn an_erasure_keeps_until_when_it_was_agreed_in_a_call_that_its_copy_lacked() {
+    for way in ["erased", "off-file"] {
+        let mut server = server(&format!("elsewhere-{way}"));
+        let first = copy(&mut server);
+        let call = johns(&server);
+        server.advance(MINUTE);
+        say(&server, &call, &json!({})).expect("filed");
+        let with_yes = copy(&mut server);
+        let other = johns(&server);
+        let no = |call: &str, scope: &str| {
+            server.advance(5 * MINUTE);
+            let mut no = said(&server.time(), 0, "record", false);
+            no["scope"] = scope.into();
+            send(&server, call, &no).expect("filed");
+        };
+        no(&other, "all");
+        no(&call, "this");
+        let until = |server: &Server| {
+            let path = format!("/v1/sessions/{call}/agreed");
+            let agreed =
+                server.post("recorder", &path, &json!({"purpose": "record"})).expect("told");
+            assert_eq!(agreed["intervals"].as_array().expect("some").len(), 1, "{agreed}");
+            agreed["intervals"][0]["until"].clone()
+        };
+        let before = until(&server);
+        server.restart(|files| files.restore(&first));
+        let lacking = copy(&mut server);
+        erase_john(&server);
+        if way == "off-file" {
+            let good = close_beside(&mut server, &lacking);
+            assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+            std::fs::write(log(&server), &good).expect("written");
+            assert_eq!(release_told(&server).1["off_file"], 1);
+        }
+        server.restart(|files| files.restore(&with_yes));
+        assert_eq!(until(&server), before, "{way}");
+    }
+}
+
+/// The same with a yes for less for all calls that only the acts about him said. In its own database the
+/// yes itself limits what was agreed.
+#[test]
+fn an_erasure_says_what_was_said_for_less() {
+    for way in ["erased", "off-file", "erased-here"] {
+        let mut server = server(&format!("less-elsewhere-{way}"));
+        let first = copy(&mut server);
+        let call = johns(&server);
+        server.advance(MINUTE);
+        say(&server, &call, &json!({})).expect("filed");
+        let with_yes = copy(&mut server);
+        server.advance(5 * MINUTE);
+        say(&server, &call, &json!({"scope": "all", "detail": "summary"})).expect("filed");
+        assert!(!is_open(&server, &call));
+        if way != "erased-here" {
+            server.restart(|files| files.restore(&first));
+        }
+        let lacking = copy(&mut server);
+        erase_john(&server);
+        if way == "off-file" {
+            let good = close_beside(&mut server, &lacking);
+            assert_eq!(server.reply(JOHNS_NUMBER, "STOP"), "stopped");
+            std::fs::write(log(&server), &good).expect("written");
+            assert_eq!(release_told(&server).1["off_file"], 1);
+        }
+        server.restart(|files| files.restore(&with_yes));
+        assert!(!is_open(&server, &call), "{way}");
     }
 }
 
@@ -3773,6 +3845,57 @@ fn a_release_says_whose_file_was_unsure_also_in_a_copy_without_them() {
                 assert_eq!(kept.contains("fraud"), is_new, "{way} {stage} {person}: {kept}");
             }
         }
+    }
+}
+
+/// He went off file with two stories, came back, and agreed again. At the next release nothing new waits for
+/// him: he said for less to a closed server, or the database was a backup.
+#[test]
+fn what_waited_for_somebody_is_said_once() {
+    for way in ["less", "restored"] {
+        let rules = RULES.replace("\ntext = ", "\nlevel = 0\nallow_weak = true\ntext = ");
+        let mut server = Server::plain(&format!("said-once-{way}"), &rules);
+        server.john_is_known();
+        let his = johns(&server);
+        let older = copy(&mut server);
+        erase_john(&server);
+        let good = close_beside(&mut server, &older);
+        withdraw(&server, &his, 0);
+        release_with(&server, &good);
+        server.john_is_known();
+        server.advance(MINUTE);
+        let call = johns(&server);
+        server.press(&call, 0, &json!({"share": true})).expect("filed");
+        assert!(server.is_yes(&call, "share"), "{way}: {:?}", server.why(&call, "share"));
+        let path = log(&server);
+        let whole = std::fs::read(&path).expect("the stop log");
+        server.restart(|_| {
+            std::fs::write(&path, [&whole[..], b"1 - x y\n"].concat()).expect("written");
+        });
+        assert!(!is_ready(&server));
+        let count = |server: &Server| {
+            number(server, "SELECT count(*) FROM event WHERE body ->> '$.record.answer' <> 'given'")
+        };
+        let before = count(&server);
+        let mut release =
+            json!({"by": "A. Clerk", "reason": "looked at it", "database": "restored"});
+        if way == "less" {
+            let less = json!({"scope": "all", "detail": "summary"});
+            assert_eq!(say(&server, &call, &less), refused(503, "not-ready"));
+            release["database"] = "current".into();
+        }
+        server.open(&release).expect("released");
+        assert_eq!(server.is_yes(&call, "share"), way == "less", "{way}");
+        let of_less = if way == "less" {
+            number(
+                &server,
+                "SELECT count(*) FROM event
+            WHERE body ->> '$.record.by' = 'refused-yes'",
+            )
+        } else {
+            0
+        };
+        assert_eq!(count(&server) - before, of_less, "{way}");
     }
 }
 

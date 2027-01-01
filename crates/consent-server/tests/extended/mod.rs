@@ -2577,11 +2577,16 @@ impl World {
     }
 
     /// Whether a call that went by its age may be there again with an older copy: an open dispute keeps
-    /// it that was opened before the call was too old. It went earlier than that only while the clock
-    /// was ahead. Nothing is allowed in it.
+    /// it that was opened before the call was too old. It went all the same while the clock was ahead, or
+    /// if nobody had said anything in it: a dispute about a person keeps a call by what was said there,
+    /// and a restore can leave it the no of a yes for less. Nothing is allowed in it.
     pub(super) fn is_kept_by_dispute(&mut self, server: &Server, call: &str, now: &Seen) -> bool {
         let was_ahead = self.lost.contains_key("new: a clock that is ahead");
-        let is_kept = was_ahead
+        let said = format!(
+            "SELECT r.handle FROM record r JOIN event e USING (seq)
+                WHERE '{call}' IN (r.session, r.origin) AND e.body ->> '$.record.by' IS NOT 'cut-down'"
+        );
+        let is_kept = (was_ahead || names(server, &said).is_empty())
             && now.allowed.is_empty()
             && !self.gone(server).contains(call)
             && has_dispute(server, call, false);
@@ -2625,6 +2630,14 @@ impl World {
             }
         }
         let mut gone = self.gone(server);
+        // The copy has the deletion of these, which waits for the end of a hold or a dispute. That it was
+        // done since is lost with the log.
+        let waits = names(server, "SELECT id FROM session WHERE NOT removed AND deleted");
+        for call in waits.iter().filter(|call| gone.contains(*call)) {
+            if on_hold.contains(call) || has_dispute(server, call, true) {
+                self.let_go.insert(call.clone(), server.heard().len());
+            }
+        }
         gone.retain(|call| there.contains(call));
         gone.retain(|call| {
             let theirs = references.get(call).map_or(&[][..], Vec::as_slice);

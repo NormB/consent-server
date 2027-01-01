@@ -1559,7 +1559,7 @@ impl Told {
                 let state = good.and_then(|answer| answer["own_data"]["state"].as_str());
                 if state == Some("removed") {
                     self.removed.entry((*call).to_owned()).or_insert(number);
-                } else if state == Some("later") {
+                } else if matches!(state, Some("held" | "later")) {
                     self.swept.entry((*call).to_owned()).or_insert(None);
                 }
             }
@@ -2132,6 +2132,7 @@ impl Told {
     /// moment (SRV-300). So was each other no by the same clock, also one with a time still to come.
     fn settles(&mut self, entry: &Entry, is_release: bool) {
         let (began, behind) = self.clock;
+        let unsure_from = behind;
         if self.raw + LATE_MS < self.now {
             self.clock.1.get_or_insert(entry.number);
             return;
@@ -2155,7 +2156,27 @@ impl Told {
             return;
         }
         let (number, now) = (entry.number, self.raw);
-        for no in self.noes.iter_mut().filter(|no| no.number >= began && no.time > now) {
+        // One that was said once more by then is the same no, and the time of its call is none any more.
+        let of_unsure =
+            self.noes.iter().filter(|no| unsure_from.is_some_and(|from| no.number >= from));
+        let again: Vec<_> = of_unsure
+            .filter_map(|no| match &no.reach {
+                Reach::All(person) => {
+                    Some((person.clone(), no.purpose.clone(), no.recipient.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let is_again = |no: &No| {
+            no.here.is_some()
+                && again.iter().any(|(person, purpose, recipient)| {
+                    matches!(&no.reach, Reach::All(one) if one == person)
+                        && (purpose.is_none() || *purpose == no.purpose)
+                        && *recipient == no.recipient
+                })
+        };
+        let is_settled = |no: &No| no.number >= began && (no.time > now || is_again(no));
+        for no in self.noes.iter_mut().filter(|no| is_settled(no)) {
             // A yes in this same request comes after it.
             no.settled.get_or_insert((number - 1, now));
         }
@@ -2807,6 +2828,12 @@ impl Told {
                 (!is_alone || place == from.1)
                     && (!is_named || named.contains(&(call.clone(), place)))
             };
+            // It was somebody else there too if the name still waits for its file.
+            self.waiting.retain(|(one, place), name| {
+                one != call
+                    || !is_meant(*place)
+                    || (is_known && whom.as_ref().is_some_and(|(person, _)| person != name))
+            });
             for (place, line) in self.calls.get_mut(call).into_iter().flatten().enumerate() {
                 let theirs = line.names.iter_mut().filter(|name| {
                     // One that waited has an end from the begin, and can be there more than once.
@@ -3012,6 +3039,10 @@ impl Told {
                     if self.can_be_over(&id, number) {
                         self.stopped.remove(number);
                     }
+                    // Then the same STOP once more is no news, also to a closed server.
+                    if has_stopped(number) {
+                        self.files.contacts.insert((id.clone(), number.clone()), true);
+                    }
                 }
                 for number in new.difference(&old) {
                     deeds.push(deed(Some(&id), Does::Adds(number.clone())));
@@ -3153,13 +3184,18 @@ impl Told {
             // A line that is taken for one person stays theirs, whoever is named on it later.
             ("POST", ["v1", "sessions", call, "parties", place]) => {
                 let is_known = answer.as_ref().is_err_and(|(_, code, ..)| code == "known");
+                // Without a kind beside it, only another name can be known.
+                let has_kind = body.all("kind").next().is_some();
+                let is_nowhere = answer.as_ref().is_err_and(|(_, code, ..)| {
+                    matches!(code.as_str(), "unknown-party" | "unknown-session")
+                });
                 let line = place.parse::<usize>().ok().and_then(|place| self.line(call, place));
                 let last = line.and_then(|line| line.names.last());
                 let has_other = last.is_some_and(|last| {
                     name.as_ref() != Some(&last.person.0)
                         && matches!(last.end, None | Some((_, End::NotStored)))
                 });
-                if !(is_known && has_other) {
+                if !(is_nowhere || is_known && (has_other || !has_kind)) {
                     self.is_away_in(call, body);
                 }
             }
@@ -4937,6 +4973,10 @@ impl Files {
             Does::Erases => {
                 let names = self.lines.values_mut().flatten();
                 names.for_each(|name| _ = name.take_if(|name| *name == person));
+                // After a damaged stop log the list of who had a number can lack somebody who has it.
+                for (_, number) in self.contacts.keys().filter(|(one, _)| *one == person) {
+                    self.had.entry(number.clone()).or_default().insert(person.clone(), None);
+                }
                 self.contacts.retain(|(one, _), _| *one != person);
                 self.forget_person(&person);
             }
