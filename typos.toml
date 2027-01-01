@@ -12,6 +12,7 @@ extend-exclude = [
   "crates/consent-server/tests/made-by-0.3.3/",
   "crates/consent-server/tests/made-by-0.4.1/",
   "crates/consent-server/tests/made-by-0.4.1-text/",
+  "crates/consent-server/tests/made-by-0.4.3/",
   "fuzz/seeds/",
 ]
 

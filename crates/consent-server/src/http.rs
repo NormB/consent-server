@@ -531,13 +531,13 @@ impl Asked<'_> {
     }
 
     fn outcome(&self, path: &str) -> Outcome {
-        self.route(path).map_err(|refusal| self.or_closed(path, refusal))
+        self.route(path).map_err(|refusal| self.or_closed(refusal))
     }
 
     /// A closed server cannot say that a call, a line or a reference is not there: it can have begun since
     /// the backup. Whoever takes something back has to know that it was not kept. A question gets no yes
     /// by either answer.
-    fn or_closed(&self, path: &str, refusal: Refusal) -> Refusal {
+    fn or_closed(&self, refusal: Refusal) -> Refusal {
         let is_unknown = matches!(
             refusal.code,
             "unknown-session"
@@ -546,8 +546,8 @@ impl Asked<'_> {
                 | "unknown-dispute"
                 | "unknown-objection"
         );
-        let is_question = path.starts_with("/v1/decisions") || path.ends_with("/agreed");
-        if !is_unknown || is_question || self.method != Method::POST || !self.service.is_closed() {
+        // A question does not get here: a closed server answers it before it looks for what it is about.
+        if !is_unknown || self.method != Method::POST || !self.service.is_closed() {
             return refusal;
         }
         let text = "the server is closed, and lacks what came since its backup. Nothing of this request \

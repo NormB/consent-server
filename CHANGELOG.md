@@ -53,6 +53,10 @@ where to read more.
   - Effect: Also if an earlier call began in the same second.
 - **`consent-server`: a yes for less reaches a line that gets the name later.**
   - Effect: If it is for all calls, it limits what the line agreed to before, also when it was refused.
+- **`consent-server`: with `record_days`, a copy without a yes for less keeps its call.**
+  - Effect: The call ends there on the same day as in use. From then on each question about it gets 404.
+- **`consent-server`: an act leaves the stop log by the day it was filed.**
+  - Effect: With `record_days`, that is these days and a year later. What came with a restore, a release or the update stays longer.
 - **`consent-server`: an erasure leaves a line alone on which staff found somebody else.**
   - Effect: The line keeps its number, and no recorder is asked to erase it.
 - **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**

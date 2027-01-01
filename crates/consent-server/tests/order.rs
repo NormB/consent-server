@@ -957,9 +957,9 @@ fn a_no_said_again_outlives_its_call_in_an_older_copy() {
     withdraw(&server, &call, 0);
     let older = copy(&mut server);
     server.advance(30 * SECOND);
-    let mut yes = said(&server.time(), 0, "record", true);
-    yes["days"] = 90.into();
-    send(&server, &call, &yes).expect("filed");
+    // Not for less: the stop log has that of a line without a name, so this copy keeps the call as long as
+    // in use (SRV-447).
+    send(&server, &call, &said(&server.time(), 0, "record", true)).expect("filed");
     let newer = copy(&mut server);
     server.restart(|files| files.restore(&older));
     let acts = std::fs::read(log(&server)).expect("the stop log");
@@ -1013,6 +1013,408 @@ fn a_release_leaves_no_blank_act_that_nobody_lists() {
         assert!(is_ready(&server));
         server.restart(|_| ());
     }
+}
+
+/// Two calls on hold keep what John said in one of them more than a year ago. That gets into the stop log behind the
+/// deletion of a call of today: by his erasure, by what staff found, or by a release that has the stop log
+/// of then. A copy from before the deletion hears of it all the same.
+#[test]
+fn a_deletion_stays_in_the_stop_log_beside_a_no_from_long_ago() {
+    for way in ["erased", "somebody-else", "released"] {
+        let rules = format!("{RULES}[keep]\nrecord_days = 10\n");
+        let mut server = Server::plain(&format!("beside-an-old-no-{way}"), &rules);
+        server.restart(|files| {
+            std::fs::write(files.place.join("server-name"), "main").expect("named");
+        });
+        server.john_is_known();
+        server.confirm_time();
+        let his = server.call(Some(JOHN), JOHNS_NUMBER);
+        let other = server.call(Some(JOHN), JOHNS_NUMBER);
+        let holds = [&his, &other].map(|call| format!("/v1/sessions/{call}/hold"));
+        for hold in &holds {
+            server.post("staff", hold, &json!({"by": "x", "reason": "billing"})).expect("on hold");
+        }
+        let before = copy(&mut server);
+        withdraw(&server, &his, 0);
+        let all = json!({"session": his, "party": 0});
+        let opened = (way == "somebody-else")
+            .then(|| server.post("website", "/v1/disputes", &all).expect("opened"));
+        let mut good = Vec::new();
+        if way == "released" {
+            good = close_beside(&mut server, &before);
+            server.release("restored");
+        }
+        server.advance_and_confirm(400 * DAY);
+        let call = server.post(
+            "switchboard",
+            "/v1/sessions",
+            &json!({"recorder": "relay-1", "parties": [human(None), {"kind": "machine"}]}),
+        );
+        let call = call.expect("begun")["session"].as_str().expect("a name").to_owned();
+        let yes = server.press(&call, 0, &json!({"record": true})).expect("filed");
+        let path = format!("/v1/sessions/{call}/end");
+        server.post("switchboard", &path, &json!({})).expect("over");
+        let older = copy(&mut server);
+        let day = server.time()[..10].to_owned();
+        let body = json!({"reference": yes["reference"], "call_date": day, "delete": true});
+        let done = server.post("website", "/v1/withdrawals", &body).expect("done");
+        assert_eq!(done["own_data"]["state"], "removed");
+        match way {
+            "erased" => {
+                let end = json!({"by": "x", "reason": "billing"});
+                for hold in &holds {
+                    server.post("staff", &format!("{hold}/end"), &end).expect("ended");
+                }
+                erase_john(&server);
+            }
+            "somebody-else" => {
+                let more = json!({"outcome": "other-person", "calls": [his, other]});
+                close(&server, &opened.expect("one")["dispute"], &more).expect("closed");
+            }
+            _ => {
+                server.restart(|files| {
+                    std::fs::write(files.place.join("stop-log/stops.log"), &good).expect("written");
+                });
+                release_told(&server);
+            }
+        }
+        for _ in 0..2 {
+            server.advance(DAY);
+            server.restart(|_| ());
+            assert!(is_ready(&server), "{way}");
+        }
+        server.restart(|files| files.restore(&older));
+        assert!(is_ready(&server), "{way}");
+        assert_eq!(server.why(&call, "record"), ["deleted"], "{way}");
+        let list =
+            server.get("files", "/v1/recordings/changes?recorder=relay-1")["changes"].clone();
+        // After a release that gave up acts a hold can be lost, so the recording waits for staff.
+        let state = if way == "released" { "held" } else { "deleted" };
+        let is_told = |one: &Value| one["session"] == *call && one["state"] == state;
+        assert!(list.as_array().expect("a list").iter().any(is_told), "{way}: {list}");
+    }
+}
+
+/// A call of John was deleted, and its data is gone in the copy that is returned. The server has the story in
+/// which it was there longer. Beside it there are another call of his, and one from his number without his
+/// name. Each has a yes.
+struct GoneHere {
+    server: Server,
+    call: String,
+    other: String,
+    nameless: String,
+    copy: PathBuf,
+}
+
+impl GoneHere {
+    fn new(name: &str) -> Self {
+        let mut server = Server::plain(&format!("gone-here-{name}"), &with_basis());
+        server.john_is_known();
+        let [call, other] = [(); 2].map(|()| johns(&server));
+        let nameless = server.call(None, JOHNS_NUMBER);
+        let [yes, ..] = [&call, &other, &nameless]
+            .map(|call| server.press(call, 0, &json!({"record": true})).expect("filed"));
+        let longer = copy(&mut server);
+        let path = log(&server);
+        let before = std::fs::read(&path).expect("the stop log");
+        tell(&server, &call, "end");
+        let day = server.time()[..10].to_owned();
+        let delete = json!({"reference": yes["reference"], "call_date": day, "delete": true});
+        let done = server.post("website", "/v1/withdrawals", &delete).expect("done");
+        assert_eq!(done["own_data"]["state"], "removed");
+        let copy = copy(&mut server);
+        server.restart(|files| {
+            files.restore(&longer);
+            std::fs::write(&path, &before).expect("written");
+        });
+        assert!(is_ready(&server), "{name}");
+        Self { server, call, other, nameless, copy }
+    }
+
+    /// John says something in the call that is for all of his calls.
+    fn say(&self, what: &str) {
+        let about = json!({"session": self.call, "party": 0});
+        match what {
+            "withdrawal" => _ = withdraw(&self.server, &self.call, 0),
+            "refusal" => {
+                let mut no = said(&self.server.time(), 0, "record", false);
+                no["scope"] = "all".into();
+                send(&self.server, &self.call, &no).expect("filed");
+            }
+            "objection" => {
+                self.server.post("website", "/v1/objections", &about).expect("done");
+            }
+            _ => _ = self.server.post("website", "/v1/disputes", &about).expect("opened"),
+        }
+    }
+
+    /// The copy is in the place of the database, and staff release it with the stop log of the other story.
+    fn release(&mut self) {
+        let good = close_beside(&mut self.server, &self.copy);
+        release_with(&self.server, &good);
+        self.nothing_is_there_again("after the release");
+    }
+
+    fn restore(&mut self) {
+        let copy = &self.copy;
+        self.server.restart(|files| files.restore(copy));
+        self.nothing_is_there_again("in an older copy");
+    }
+
+    /// Its data stays away by SRV-445, and the answer is that it was deleted.
+    fn nothing_is_there_again(&self, when: &str) {
+        assert!(is_ready(&self.server), "{when}");
+        assert_eq!(self.server.why(&self.call, "record"), ["deleted"], "{when}");
+        let sql = format!(
+            "SELECT (SELECT count(*) FROM record WHERE session = '{0}')
+                + (SELECT count(*) FROM objection WHERE session = '{0}')",
+            self.call
+        );
+        assert_eq!(number(&self.server, &sql), 0, "{when}");
+    }
+
+    fn objections(&self, of: &str) -> u64 {
+        number(&self.server, &format!("SELECT count(*) FROM objection WHERE {of}"))
+    }
+}
+
+/// What John said in such a call holds for him after the release, and in an older copy after it: a no for all
+/// calls by SRV-240, an objection by SRV-178, and a dispute by LIB-426 and SRV-322. An objection ends no yes
+/// (SRV-167), but a release of a backup does (SRV-267), so there is no record then.
+#[test]
+fn what_was_said_in_a_call_whose_data_is_gone_holds_for_the_person() {
+    for (what, code) in [
+        ("withdrawal", "withdrawn"),
+        ("refusal", "refused"),
+        ("objection", "no-record"),
+        ("dispute", "disputed"),
+    ] {
+        let mut gone = GoneHere::new(what);
+        gone.say(what);
+        gone.release();
+        for when in ["after the release", "in an older copy"] {
+            assert_eq!(gone.server.why(&gone.other, "record"), [code], "{what} {when}");
+            let objects = gone.objections("person = 'per_john'") > 0;
+            assert_eq!(objects, what == "objection", "{what} {when}");
+            gone.restore();
+        }
+    }
+}
+
+/// A line gets his name only after the release. A no for all calls reaches it by SRV-269, and an objection
+/// stays for his calls by SRV-178. His dispute is still open by SRV-322, and by LIB-426 that is a no for a line
+/// without a record too. Until the name is there, the line has none, because the release ends each yes (SRV-267).
+#[test]
+fn what_was_said_in_a_call_whose_data_is_gone_holds_for_a_line_with_a_later_name() {
+    for (what, code) in [
+        ("withdrawal", "withdrawn"),
+        ("refusal", "refused"),
+        ("objection", "no-record"),
+        ("dispute", "disputed"),
+    ] {
+        let mut gone = GoneHere::new(&format!("named-{what}"));
+        gone.say(what);
+        gone.release();
+        assert_eq!(gone.server.why(&gone.nameless, "record"), ["no-record"], "{what}");
+        let line = format!("/v1/sessions/{}/parties/0", gone.nameless);
+        gone.server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        assert_eq!(gone.server.why(&gone.nameless, "record"), [code], "{what}");
+        let open = "SELECT count(*) FROM dispute WHERE person = 'per_john' AND closed IS NULL";
+        assert_eq!(number(&gone.server, open) > 0, what == "dispute", "{what}");
+        assert_eq!(gone.objections("person = 'per_john'") > 0, what == "objection", "{what}");
+    }
+}
+
+/// John goes off file after it. His erasure leaves what he said on the line of his other call: each no by
+/// SRV-316, and an objection by SRV-178. No yes comes back by it (SRV-141).
+#[test]
+fn what_was_said_in_a_call_whose_data_is_gone_stays_after_an_erasure() {
+    for (what, code) in
+        [("withdrawal", "withdrawn"), ("refusal", "refused"), ("objection", "no-record")]
+    {
+        let mut gone = GoneHere::new(&format!("erased-{what}"));
+        gone.say(what);
+        erase_john(&gone.server);
+        gone.release();
+        for when in ["after the release", "in an older copy"] {
+            assert_eq!(gone.server.why(&gone.other, "record"), [code], "{what} {when}");
+            let of_line = format!("session = '{}' AND party = 0", gone.other);
+            assert_eq!(gone.objections(&of_line) > 0, what == "objection", "{what} {when}");
+            gone.restore();
+        }
+    }
+}
+
+/// If the last entry is more than a week ago, somebody has to confirm the time.
+fn days_later(server: &Server, days: i64) {
+    server.advance(days * DAY);
+    if !is_ready(server) {
+        server.confirm_time();
+    }
+}
+
+/// In the first call John agreed to training and recording in all his calls, and a week later to a summary of
+/// the recording. The same report comes once more with another time, and too late. Only an older copy files a
+/// no for it in his second call. That makes the call no younger (SRV-168), so it is gone at the same time as
+/// in use (SRV-323), also if a dispute about all that he said was opened after it.
+#[test]
+fn a_no_that_only_a_restore_files_keeps_no_call_longer() {
+    for is_disputed in [false, true] {
+        let weak = "[purpose.train]\nlevel = 0\nallow_weak = true";
+        let rules = RULES.replace("[purpose.train]", weak) + "[keep]\nrecord_days = 10\n";
+        let mut server = Server::plain(&format!("no-younger-{is_disputed}"), &rules);
+        server.john_is_known();
+        server.confirm_time();
+        let first = johns(&server);
+        let all = |server: &Server, more: Value| {
+            let mut answer = json!({
+                "party": 0, "by": "key-press", "at": server.time(), "scope": "all",
+                "prompt": {"id": "record-en", "version": 3, "language": "en"},
+            });
+            answer.as_object_mut().expect("one").extend(more.as_object().expect("one").clone());
+            answer
+        };
+        let yes = all(&server, json!({"answers": {"record": true, "train": true}}));
+        send(&server, &first, &yes).expect("filed");
+        server.advance(MINUTE);
+        let second = johns(&server);
+        tell(&server, &second, "end");
+        // Another copy can have a yes for more from now on.
+        let begin = copy(&mut server);
+        withdraw(&server, &server.call(None, JANES_NUMBER), 0);
+        server.restart(|files| files.restore(&begin));
+        days_later(&server, 8);
+        withdraw(&server, &server.call(None, JANES_NUMBER), 0);
+        let older = copy(&mut server);
+        let summary = |server: &Server, at: u64| {
+            let less = json!({"answers": {"record": true}, "detail": "summary"});
+            let mut less = all(server, less);
+            less["at"] = common::text(at).into();
+            less
+        };
+        let said = server.now();
+        send(&server, &first, &summary(&server, said)).expect("filed");
+        server.advance(MINUTE);
+        assert_eq!(send(&server, &first, &summary(&server, said + 20_000)), refused(409, "late"));
+        if is_disputed {
+            let about = json!({"session": first, "party": 0});
+            server.post("website", "/v1/disputes", &about).expect("opened");
+        }
+        let asks = |server: &Server| {
+            let ask = json!({"purpose": "train", "session": second, "used_by": "x"});
+            server.post("recorder", "/v1/decisions", &ask).map(|answer| answer["allow"] == true)
+        };
+        if !is_disputed {
+            assert_eq!(asks(&server), Ok(true));
+        }
+        days_later(&server, 3);
+        let gone = Err((404, "unknown-session".to_owned()));
+        assert_eq!(asks(&server), gone, "in use, {is_disputed}");
+        server.restart(|files| files.restore(&older));
+        days_later(&server, 0);
+        assert_eq!(asks(&server), gone, "in the copy, {is_disputed}");
+    }
+}
+
+/// The days on which a call is asked for, from its beginning on, and whether it is there.
+type Days = [(i64, bool); 3];
+
+/// John agreed in all his calls to the recording, and then in one to a summary for twelve days. What `how`
+/// names comes after it, or is that nobody has a name in that call and said no in it before. `way` is how the
+/// server gets to where it is asked: in use, in a copy from before that yes, or by a release that brings the
+/// two together. Returns each day on which it is not as it has to be.
+fn wrong_days(how: &str, way: &str, days: Days) -> Vec<String> {
+    let rules = format!("{RULES}[keep]\nrecord_days = 10\n");
+    let mut server = Server::plain(
+        &format!("same-day-{}-{}", how.replace(' ', "-"), way.replace(' ', "-")),
+        &rules,
+    );
+    server.john_is_known();
+    server.confirm_time();
+    let [mut call, other] = [(); 2].map(|()| johns(&server));
+    if how == "no name" {
+        call = server.call(None, JANES_NUMBER);
+        withdraw(&server, &call, 0);
+    }
+    let mut all = said(&server.time(), 0, "record", true);
+    all["scope"] = "all".into();
+    send(&server, &other, &all).expect("filed");
+    server.advance(MINUTE);
+    let older = copy(&mut server);
+    let path = log(&server);
+    let before = std::fs::read(&path).expect("the stop log");
+    let mut less = said(&server.time(), 0, "record", true);
+    (less["detail"], less["days"]) = ("summary".into(), 12.into());
+    send(&server, &call, &less).expect("filed");
+    tell(&server, &call, "end");
+    match how {
+        "erased" => erase_john(&server),
+        "somebody else" => {
+            let opened = dispute(&server, &call, 0);
+            close(&server, &opened, &json!({"calls": [call]})).expect("closed");
+        }
+        "disputed" => {
+            let all = json!({"session": other, "party": 0});
+            server.post("website", "/v1/disputes", &all).expect("opened");
+        }
+        _ => {}
+    }
+    let sql = "SELECT count(*) FROM event WHERE body ->> '$.record.by' = 'cut-down'";
+    assert_eq!(number(&server, sql), 0, "{how}: only a restore files it");
+    match way {
+        "in use" => {}
+        "a copy" => server.restart(|files| files.restore(&older)),
+        "a copy twice" => {
+            for _ in 0..2 {
+                server.restart(|files| files.restore(&older));
+                days_later(&server, 0);
+            }
+        }
+        "a release of the copy" => {
+            let good = close_beside(&mut server, &older);
+            release_with(&server, &good);
+        }
+        _ => {
+            let full = copy(&mut server);
+            server.restart(|files| {
+                files.restore(&older);
+                std::fs::write(&path, &before).expect("written");
+            });
+            withdraw(&server, &server.call(None, JANES_NUMBER), 0);
+            let good = close_beside(&mut server, &full);
+            release_with(&server, &good);
+        }
+    }
+    let mut wrong = Vec::new();
+    for (days, stays) in days {
+        days_later(&server, days);
+        let ask = json!({"purpose": "record", "session": call, "used_by": "x"});
+        let told = server.post("recorder", "/v1/decisions", &ask);
+        if told.is_ok() != stays {
+            wrong.push(format!("{how}, {way}, {days} days later: {told:?}"));
+        }
+    }
+    wrong
+}
+
+/// Twelve days of the yes and ten of the rules: on the 21st day after it the call is there, and on the 23rd it
+/// is gone (SRV-168), unless a dispute is open. A copy that lacks the yes, as after a restore or a crash before
+/// the database had it, comes to the same.
+#[test]
+fn a_call_ends_on_the_same_day_in_a_copy_that_lacks_its_last_yes() {
+    let over = [(11, true), (10, true), (2, false)];
+    let stays = [(11, true), (10, true), (2, true)];
+    let mut wrong = Vec::new();
+    for how in ["nothing", "no name", "erased", "somebody else", "disputed"] {
+        let days = if how == "disputed" { stays } else { over };
+        for way in ["in use", "a copy", "a copy twice"] {
+            wrong.extend(wrong_days(how, way, days));
+        }
+    }
+    for way in ["a release of the copy", "a release of the other story"] {
+        wrong.extend(wrong_days("nothing", way, over));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A STOP from a number that nobody has waits as long as somebody has to be put on file again.
@@ -2182,6 +2584,43 @@ fn the_hold_of_a_release_ends_only_by_its_name() {
     assert_eq!(number(&server, "SELECT count(*) FROM session WHERE doubt"), 1);
 }
 
+/// A deletion that waits for the end of the call takes nothing away before staff have looked. One that
+/// was done leaves nothing to look at.
+#[test]
+fn a_call_with_two_stories_is_on_hold_as_long_as_it_has_data() {
+    for is_over in [false, true] {
+        let (mut server, call) = with_john(&format!("hold-with-data-{is_over}"));
+        server.put(JANE, &json!([{"kind": "personal-mobile", "value": JANES_NUMBER}]));
+        let yes = server.press(&call, 0, &json!({"record": true})).expect("filed");
+        let day = server.time()[..10].to_owned();
+        let older = copy(&mut server);
+        let line = format!("/v1/sessions/{call}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JANE})).expect("named");
+        if is_over {
+            let end = format!("/v1/sessions/{call}/end");
+            server.post("switchboard", &end, &json!({})).expect("over");
+        }
+        let body = json!({"reference": yes["reference"], "call_date": day, "delete": true});
+        let done = server.post("website", "/v1/withdrawals", &body).expect("done");
+        assert_eq!(done["own_data"]["state"] == "removed", is_over, "{done}");
+        if is_over {
+            // The deletion leaves no name in the stop log, so the story is that of John himself.
+            erase_john(&server);
+        }
+        let good = close_beside(&mut server, &older);
+        server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        std::fs::write(log(&server), good).expect("written");
+        assert_eq!(release_told(&server).1["calls"], 1, "{is_over}");
+        let holds = server.get("staff", "/v1/holds")["holds"].clone();
+        let reasons: Vec<_> =
+            holds.as_array().expect("a list").iter().map(|one| &one["reason"]).collect();
+        let left: &[&str] = if is_over { &[] } else { &["two-stories"] };
+        assert_eq!(reasons, left);
+        let is_there = "SELECT count(*) FROM session WHERE NOT removed";
+        assert_eq!(number(&server, is_there), u64::from(!is_over));
+    }
+}
+
 /// Both sides have the same acts then, and who joined is not told twice.
 #[test]
 fn the_same_stop_log_after_a_release_is_no_other_story() {
@@ -2731,10 +3170,11 @@ fn what_a_number_said_to_a_very_old_copy_waits_for_whoever_has_it_next() {
         let good = close_beside(&mut server, &older);
         server.reply(JOHNS_NUMBER, word);
         release_with(&server, &good);
+        // What a release brought is as old as the next act that is filed here.
+        withdraw(&server, &server.call(None, JANES_NUMBER), 0);
         if days > 0 {
             server.advance_and_confirm(days * DAY);
         }
-        // An act without a time is as old as the next one that has a time.
         withdraw(&server, &server.call(None, JANES_NUMBER), 0);
         server.restart(|_| ());
         server.put(JANE, &json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]));
@@ -3079,6 +3519,50 @@ fn a_stop_holds_for_a_number_until_a_start_comes_from_it() {
     server.advance(30 * DAY);
     let call = server.call(Some(JOHN), JOHNS_NUMBER);
     server.confirm(&call, &share()).expect("a message");
+}
+
+/// John had the number in the copy, and was no more on file with it when it was put in for Jane and Mary. The
+/// last word of the number counts for all of them, by the order of what came and not by the clock.
+#[test]
+fn a_start_counts_for_each_one_with_the_number_in_an_older_copy_too() {
+    let rules = format!("{RULES}[keep]\nrecord_days = 30\n");
+    for (name, words, is_ahead) in [
+        ("started", ["STOP", "START"].as_slice(), false),
+        ("stopped-again", &["STOP", "START", "STOP"], false),
+        ("started-clock", &["STOP", "START"], true),
+    ] {
+        let mut server = Server::plain(&format!("number-{name}"), &rules);
+        server.john_is_known();
+        let older = copy(&mut server);
+        server.put(JOHN, &json!([]));
+        server.advance_and_confirm(400 * DAY);
+        server.restart(|_| ());
+        let all = "SELECT count(*) FROM contact";
+        assert_eq!(number(&server, all), 0, "his is too old");
+        for person in [JANE, "per_mary"] {
+            server.put(person, &json!([{"kind": "household", "value": JOHNS_NUMBER}]));
+        }
+        if is_ahead {
+            server.advance(HOUR);
+        }
+        for word in words {
+            server.reply(JOHNS_NUMBER, word);
+            if is_ahead && *word == "STOP" {
+                server.advance(-HOUR);
+                server.confirm_time();
+            }
+        }
+        let stopped = "SELECT count(*) FROM contact WHERE stopped";
+        let is_stopped = words.last() == Some(&"STOP");
+        assert_eq!(number(&server, stopped), if is_stopped { 2 } else { 0 }, "{name}");
+        server.restart(|files| files.restore(&older));
+        // The last entry of the copy is from more than a year before.
+        server.confirm_time();
+        assert_eq!(number(&server, stopped) > 0, is_stopped, "{name}: in the copy");
+        let answer = if is_stopped { "started" } else { "not-stopped" };
+        assert_eq!(server.reply(JOHNS_NUMBER, "START"), answer, "{name}");
+        assert_eq!(number(&server, stopped), 0, "{name}");
+    }
 }
 
 /// In the lost part START came from the number, and Jane got it. Nobody can tell whether the STOP to
@@ -4641,9 +5125,6 @@ fn a_hold_and_a_dispute_stay_in_the_stop_log_until_it_has_their_end() {
         if how == "ended" {
             server.post("staff", &format!("{hold}/end"), &json!({"by": "x"})).expect("ended");
         }
-        // An act without a time is as old as the next one that has a time.
-        let other = server.call(Some(JOHN), JOHNS_NUMBER);
-        withdraw(&server, &other, 0);
         let put_back = |server: &mut Server, copy: &_, days: i64| {
             server.advance(days * DAY);
             server.restart(|files| files.restore(copy));
@@ -4653,6 +5134,15 @@ fn a_hold_and_a_dispute_stay_in_the_stop_log_until_it_has_their_end() {
         };
         put_back(&mut server, &before, 400);
         put_back(&mut server, &later, 8);
+        // What a restore did again came from another journal. It is old when an act that was filed here
+        // after it is.
+        let texts =
+            |at: u64| number(&server, &format!("SELECT count(act) FROM stop WHERE number = {at}"));
+        assert_eq!(texts(no), 1, "{how}");
+        let other = server.call(Some(JOHN), JOHNS_NUMBER);
+        withdraw(&server, &other, 0);
+        server.advance_and_confirm(400 * DAY);
+        server.restart(|_| ());
         let path = format!("/v1/sessions/{call}/agreed");
         let agreed = server.post("recorder", &path, &json!({"purpose": "record"}));
         let is_over = how == "ended" || how.ends_with("closed");

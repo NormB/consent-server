@@ -1387,6 +1387,37 @@ mod tests {
         }
     }
 
+    /// One no stands for another one exactly if each yes that is later than it is later than the other one
+    /// too: a yes of the same call, of another one, or by a code, which has no call. Each no can be by a
+    /// code too.
+    #[test]
+    fn a_no_holds_all_of_another_one_if_no_yes_is_later_than_it_alone() {
+        const TIMES: [u64; 5] = [0, 5_000, 10_000, 15_000, 20_000];
+        let here = |call: &'static str| TIMES.map(|at| Some((at, call.to_owned())));
+        let all_here: Vec<_> =
+            [None].into_iter().chain(["", "x", "y"].into_iter().flat_map(here)).collect();
+        let all_apart: Vec<_> = [None].into_iter().chain(TIMES.map(Some)).collect();
+        let noes: Vec<_> = all_here
+            .iter()
+            .flat_map(|here| all_apart.iter().map(move |apart| (here.clone(), *apart)))
+            .filter(|(here, apart)| here.is_some() || apart.is_some())
+            .map(|(here, apart)| Heard { here, apart, ..Heard::default() })
+            .collect();
+        // One moment before and after each time at which one of them can end.
+        let yeses: Vec<_> = (0..=8)
+            .flat_map(|step| [step * 5_000, step * 5_000 + 1])
+            .flat_map(|at| ["", "x", "y", "z"].map(|call| (at, call)))
+            .collect();
+        for one in &noes {
+            for other in &noes {
+                let is_enough = yeses
+                    .iter()
+                    .all(|(at, call)| !one.is_before(*at, call) || other.is_before(*at, call));
+                assert_eq!(one.holds_all_of(other), is_enough, "{one:?} {other:?}");
+            }
+        }
+    }
+
     #[test]
     fn exact_times_of_0_2_are_read_and_not_written_again() {
         let day = DAY_MS / 1000;

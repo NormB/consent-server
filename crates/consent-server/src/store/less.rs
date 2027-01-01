@@ -315,6 +315,16 @@ impl Change<'_> {
         Ok(())
     }
 
+    /// The call stays as long as with the yes for less, if somebody filed that. This copy can need no no in
+    /// its place, and then nothing else says so.
+    pub(super) fn keep_end(&self, act: &Act) -> Result<(), Refusal> {
+        if let Act::CutDown { about, until, why: LessWord::Filed, .. } = act {
+            let sql = "UPDATE session SET ends = max(ends, ?2) WHERE id = ?1";
+            self.db.execute(sql, params![about.session(), until])?;
+        }
+        Ok(())
+    }
+
     /// The yes for less is not in this copy, so what was for more ends. One for this call alone is a
     /// no in its place: what it reached can be for other calls too, and there it goes on. Returns
     /// whether a line that gets the name of the person later still needs it.
@@ -356,5 +366,66 @@ impl Change<'_> {
         let body = Body::no(what, AnswerWord::Withdrawn, time, CUT_DOWN.to_owned());
         self.file_no(about.clone(), body, &heard.unwrap_or_else(|| Hearings::old(*since)))?;
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::SigningAlgorithm;
+
+    /// A yes of John to the recording of all calls: its number, how much, and until when.
+    fn says(store: &Store, number: u64, detail: &str, until: u64) {
+        let body = json!({"record": {"answer": "given", "detail": detail, "until": until}});
+        let sql =
+            "INSERT INTO event (seq, time, body, code, chain) VALUES (?1, 1000, ?2, x'00', x'00')";
+        store.db.execute(sql, params![number, body.to_string()]).expect("an entry");
+        let sql = "INSERT INTO record (seq, handle, purpose, person, salt, since)
+            VALUES (?1, ?1, 'record', 'john', x'00', 0)";
+        store.db.execute(sql, [number]).expect("a record");
+    }
+
+    /// A yes for less takes something away if one for more counts, and no later one says as little.
+    #[test]
+    fn a_yes_for_less_takes_away_what_no_other_one_has_taken() {
+        let place = std::env::temp_dir().join(format!("consent-takes-away-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        super::super::init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        let less = Act::CutDown {
+            about: About::Person { person: "john".to_owned(), session: None },
+            purpose: "record".to_owned(),
+            recipient: None,
+            detail: DetailWord::Summary,
+            until: 9000,
+            since: 0,
+            why: LessWord::Filed,
+            heard: None,
+            began: None,
+        };
+        let asks = |store: &Store| {
+            let says_less = store.says_less(&less).expect("an answer");
+            (store.takes_away(&less).expect("an answer"), says_less)
+        };
+        assert_eq!(asks(&store), (false, false));
+        // All of it for a shorter time is more than a summary.
+        says(&store, 101, "full", 5000);
+        assert_eq!(asks(&store), (true, false));
+        says(&store, 102, "summary", 9000);
+        assert_eq!(asks(&store), (false, true));
+        says(&store, 103, "full", 9000);
+        assert_eq!(asks(&store), (true, true));
+
+        // It waits for a line that gets the name later, and says no to nothing.
+        store.stop(1000, &[], |change| change.cut_down(&less)).expect("filed");
+        let sql = "SELECT words FROM mark WHERE person = ?1";
+        let code = person_code(&store.keys, "john");
+        let words: String = store.db.query_row(sql, [code], |row| row.get(0)).expect("a mark");
+        let mark: Mark = serde_json::from_str(&words).expect("a mark");
+        assert!(mark.name_only && mark.less.len() == 1 && mark.purposes.is_empty(), "{mark:?}");
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
     }
 }

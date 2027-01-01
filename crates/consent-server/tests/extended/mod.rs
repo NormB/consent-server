@@ -468,6 +468,52 @@ impl World {
         Ok(answer)
     }
 
+    /// John says no for all calls. More than a year later a call is deleted, and right after that he goes
+    /// off file, which leaves his old no on the line of another call. That one has its time of before, and
+    /// the deletion none. So the sweep must not take it for as old (SRV-444): a copy of before has the call.
+    pub(super) fn deleted_beside_an_old_no(
+        &mut self,
+        server: &mut Server,
+        random: &mut Random,
+    ) -> Outcome {
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        let old = self.call_of(server, random, Some(JOHN))?;
+        withdraw(server, &old, 0, None)?;
+        server.advance(DAY * i64::try_from(390 + random.below(50)).expect("a number"));
+        server.restart(|_| ());
+        Self::is_confirmed(server);
+        (self.is_hasty, self.is_untimed, self.days) = (false, false, 60);
+        let call = self.call_of(server, random, None)?;
+        for party in 0..self.lines[&call].len() {
+            if party != 1 {
+                self.say(server, &call, party, &json!({"record": true}), "key-press", false);
+            }
+        }
+        ask_about(server, &call);
+        server.post("switchboard", &format!("/v1/sessions/{call}/end"), &json!({}))?;
+        let johns = self.call_of(server, random, Some(JOHN))?;
+        let copy = Copy::make(server, self, None);
+        let path = format!("/v1/sessions/{call}/delete");
+        server.post("staff", &path, &json!({"by": "x", "reason": "x"}))?;
+        self.erase(server, JOHN)?;
+        for _ in 0..=random.below(3) {
+            server.advance(DAY + HOUR);
+            server.restart(|_| ());
+        }
+        ask_about(server, &johns);
+        self.lose(server, &copy, "");
+        server.restart(|files| files.restore(&copy.place));
+        Self::is_confirmed(server);
+        self.log.push("a copy of before the deletion beside an old no".to_owned());
+        let there = names(server, "SELECT id FROM session WHERE NOT removed AND NOT deleted");
+        assert!(!there.contains(&call), "deleted, and there again: {call}: {:#?}", self.log);
+        ask_about(server, &call);
+        self.read_list(server);
+        self.made("a deletion, an old no after it, and the sweep");
+        self.file_as(server, JOHN, JOHNS_NUMBER);
+        Ok(Value::Null)
+    }
+
     /// STOP and then START, from the number itself.
     fn starts_again(&mut self, server: &Server, random: &mut Random) -> Outcome {
         self.file_as(server, JOHN, JOHNS_NUMBER);
@@ -2577,16 +2623,11 @@ impl World {
     }
 
     /// Whether a call that went by its age may be there again with an older copy: an open dispute keeps
-    /// it that was opened before the call was too old. It went all the same while the clock was ahead, or
-    /// if nobody had said anything in it: a dispute about a person keeps a call by what was said there,
-    /// and a restore can leave it the no of a yes for less. Nothing is allowed in it.
+    /// it that was opened before the call was too old. It went earlier than that only while the clock
+    /// was ahead. Nothing is allowed in it.
     pub(super) fn is_kept_by_dispute(&mut self, server: &Server, call: &str, now: &Seen) -> bool {
         let was_ahead = self.lost.contains_key("new: a clock that is ahead");
-        let said = format!(
-            "SELECT r.handle FROM record r JOIN event e USING (seq)
-                WHERE '{call}' IN (r.session, r.origin) AND e.body ->> '$.record.by' IS NOT 'cut-down'"
-        );
-        let is_kept = (was_ahead || names(server, &said).is_empty())
+        let is_kept = was_ahead
             && now.allowed.is_empty()
             && !self.gone(server).contains(call)
             && has_dispute(server, call, false);

@@ -694,6 +694,8 @@ struct Told {
     /// The request with which the clock of this server began, and the first one since at which it was
     /// earlier than the last entry.
     clock: (usize, Option<usize>),
+    /// The last request at which it was earlier.
+    behind_until: usize,
     /// The time of the request that is read, as the server takes it: a clock that is a week later
     /// than the last request is not believed until somebody says so.
     now: u64,
@@ -877,6 +879,7 @@ impl Told {
             has_end,
             raw: 0,
             clock: (0, None),
+            behind_until: 0,
             now: 0,
             call_ids: BTreeMap::new(),
             ended: BTreeMap::new(),
@@ -2135,6 +2138,7 @@ impl Told {
         let unsure_from = behind;
         if self.raw + LATE_MS < self.now {
             self.clock.1.get_or_insert(entry.number);
+            self.behind_until = entry.number;
             return;
         }
         // All that the server heard before a release was said before that, by whatever clock.
@@ -2156,9 +2160,11 @@ impl Told {
             return;
         }
         let (number, now) = (entry.number, self.raw);
-        // One that was said once more by then is the same no, and the time of its call is none any more.
-        let of_unsure =
-            self.noes.iter().filter(|no| unsure_from.is_some_and(|from| no.number >= from));
+        // One that was said once more while it was earlier is the same no, and the time of its call is
+        // none any more.
+        let of_unsure = self.noes.iter().filter(|no| {
+            unsure_from.is_some_and(|from| (from..=self.behind_until).contains(&no.number))
+        });
         let again: Vec<_> = of_unsure
             .filter_map(|no| match &no.reach {
                 Reach::All(person) => {
@@ -2169,6 +2175,7 @@ impl Told {
             .collect();
         let is_again = |no: &No| {
             no.here.is_some()
+                && no.number <= self.behind_until
                 && again.iter().any(|(person, purpose, recipient)| {
                     matches!(&no.reach, Reach::All(one) if one == person)
                         && (purpose.is_none() || *purpose == no.purpose)
@@ -2177,8 +2184,8 @@ impl Told {
         };
         let is_settled = |no: &No| no.number >= began && (no.time > now || is_again(no));
         for no in self.noes.iter_mut().filter(|no| is_settled(no)) {
-            // A yes in this same request comes after it.
-            no.settled.get_or_insert((number - 1, now));
+            // A yes in this same request comes after it. One with a time of before keeps that.
+            no.settled.get_or_insert((number - 1, now.min(no.time)));
         }
         self.clock = (number, None);
     }
@@ -4949,22 +4956,19 @@ impl Files {
                 self.contacts.entry((person, number.clone())).or_default();
             }
             Does::Ends(number) => {
-                if !self.stopped.contains(number)
-                    && let Some(end) = self.had.get_mut(number).and_then(|all| all.get_mut(&person))
-                {
+                if let Some(end) = self.had.get_mut(number).and_then(|all| all.get_mut(&person)) {
                     *end = Some(deed.time);
                 }
                 self.contacts.remove(&(person, number.clone()));
             }
             Does::Starts(number) => self.start_again(number),
             Does::Stops(number) => {
-                self.stopped.insert(number.clone());
-                // It holds for each contact that is there, and from now on that one stays.
-                if let Some(all) = self.had.get_mut(number) {
+                // It holds for each contact that is there, and that one stays until a START. After that it
+                // goes by its age like any other.
+                if self.stopped.insert(number.clone())
+                    && let Some(all) = self.had.get_mut(number)
+                {
                     all.retain(|_, end| end.is_none_or(|end| end + CONTACT_MS > deed.time));
-                    for end in all.values_mut() {
-                        *end = None;
-                    }
                 }
                 if let Some(has_stopped) = self.contacts.get_mut(&(person, number.clone())) {
                     *has_stopped = true;
@@ -5583,13 +5587,25 @@ mod tests {
             asks("PUT", &path, &json!({"contacts": contacts}), &json!({"second_copy": true}))
         };
         let number = json!([{"kind": "personal-mobile", "value": NUMBER}]);
-        for (name, after, expected) in [("young", 2 * DAY, true), ("old", 20 * DAY, false)] {
-            let stop = json!({"channel": "text-message", "from": NUMBER, "text": "STOP"});
-            let steps = [
-                (0, of("per_jane", &number)),
-                (1, of("per_jane", &json!([]))),
+        let says = |text: &str, result: &str| {
+            let body = json!({"channel": "text-message", "from": NUMBER, "text": text});
+            asks("POST", "/v1/replies", &body, &json!({"result": result}))
+        };
+        let (stop, start) = (says("STOP", "stopped"), says("START", "started"));
+        for (name, after, has_stopped, has_started, expected) in [
+            ("young", 2 * DAY, false, false, true),
+            ("old", 20 * DAY, false, false, false),
+            // A STOP of before keeps it, and after START it goes like any other.
+            ("kept", 20 * DAY, true, false, true),
+            ("started", 20 * DAY, true, true, false),
+        ] {
+            let mut steps = vec![(0, of("per_jane", &number))];
+            steps.extend(has_stopped.then(|| (0, stop.clone())));
+            steps.push((1, of("per_jane", &json!([]))));
+            steps.extend(has_started.then(|| (2, start.clone())));
+            steps.extend([
                 (after, of("per_john", &number)),
-                (after, asks("POST", "/v1/replies", &stop, &json!({"result": "stopped"}))),
+                (after, stop.clone()),
                 (
                     after,
                     asks(
@@ -5604,7 +5620,7 @@ mod tests {
                 (after, asked("ses_a", "123456")),
                 (after, json!({"message": NUMBER})),
                 (after, of("per_jane", &number)),
-            ];
+            ]);
             let code = judged_by(name, rules, &steps);
             assert_eq!(code, expected.then_some("no-was-lost"), "{name}");
         }

@@ -1598,6 +1598,39 @@ fn acts_with(place: &Path, word: &str) -> [usize; 2] {
     opened(place).map(|acts| acts.iter().filter(|act| act.contains(word)).count())
 }
 
+/// A refused report for less takes back what is for more. Its entries say when that was said only if it
+/// was before they were filed. Without it, that is the time of the entry.
+#[test]
+fn a_refused_report_has_a_time_of_its_own_only_if_it_came_later() {
+    // Without what has an end, so that nobody has to confirm the time.
+    let (rules, _) = RULES.split_once("[purpose.call-data]").expect("the purposes come first");
+    for is_late in [false, true] {
+        let server = Server::plain(&format!("refused-time-{is_late}"), rules);
+        server.john_is_known();
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.john_confirms(&call, &json!({"party": 0, "link": true}));
+        let path = format!("/v1/sessions/{call}/evidence");
+        let mut report = json!({
+            "party": 0, "answers": {"train": true}, "by": "key-press", "at": server.time(),
+            "prompt": {"id": "record-en", "version": 3, "language": "en"},
+        });
+        server.post("switchboard", &path, &report).expect("filed");
+        server.advance(HOUR);
+        let place = &server.files.place;
+        let count = || [acts_with(place, "refused-yes"), acts_with(place, "\"said\":")];
+        let before = count();
+        assert_eq!(before[0], [0, 0]);
+        report["detail"] = "summary".into();
+        report["at"] =
+            if is_late { common::text(server.now() - 30_000).into() } else { Value::Null };
+        let (_, code) = server.post("switchboard", &path, &report).expect_err("no yes");
+        assert_eq!(code, if is_late { "late" } else { "bad-request" });
+        // One in his name and one for the line, in the database and in the stop log.
+        let with_time = before[1].map(|said| said + if is_late { 2 } else { 0 });
+        assert_eq!(count(), [[2, 2], with_time]);
+    }
+}
+
 /// The acts that must not name this person. If the last that the customer system said of them is their
 /// erasure, that is each one. If they were put on file again since, it is each one of before the last
 /// erasure, and it says nothing if the act of that is lost.
@@ -2163,6 +2196,11 @@ fn run(seed: u64, steps: u64, counts: &mut Counts) {
     world.on_file.extend([JOHN, CLERK]);
     if is_old {
         world.goes_on(&server);
+    }
+    // At the beginning nothing that was said since keeps the sweep from it.
+    if extended::is_new() && (seed % 5 == 2 || seed % 20 == 14) {
+        let done = world.deleted_beside_an_old_no(&mut server, &mut random);
+        assert!(!matches!(&done, Err((500.., code)) if code != "not-ready"), "{done:?}");
     }
     let mut copies_at = vec![random.below(steps), random.below(steps)];
     if steps > STEPS {

@@ -1,0 +1,22 @@
+
+version = 1
+operator = 'Example Bank'
+[purpose.record]
+about = 'participant'
+[purpose.transcribe]
+about = 'participant'
+[purpose.share]
+about = 'person'
+level = 0
+allow_weak = true
+text = 'share this recording'
+[purpose.train]
+about = 'person'
+level = 0
+allow_weak = true
+[recipient.acme]
+name = 'Acme Ltd'
+[recipient.globex]
+name = 'Globex Ltd'
+[keep]
+record_days = 10

@@ -846,7 +846,9 @@ in the stop log, before the server says that it is done.
   and the last one the id of the person until an erasure. The closing has a code over that id, made with a
   secret key, which stays. None has a contact or a number.
 - With `record_days`, acts about calls that are older than that and a year are blank too. By then every
-  yes in a backup from before them has ended. The end of a hold and the closing of a dispute stay.
+  yes in a backup from before them has ended. An act counts as old from when it was filed, whatever time it
+  says. One that came with a restore, a release or an update waits for an act that was filed after it and is as
+  old. The end of a hold and the closing of a dispute stay.
   So do a hold and an open dispute, with all acts about that call, until the stop log has their end.
   While any of them is open, an act about a person that names no call stays too. A dispute about all
   that a person said can reach every call, so while one is open no act about any call goes blank. Close
@@ -953,8 +955,8 @@ gets it later. It does not end the doubt of a call. The server does not guess. T
 
 Until step 3 is done, whoever names one of these persons gets 409 `ask-again` for a line, or `"ask_again":true` for a new
 call, and the call is in doubt. A STOP or a NO is also kept for whoever is put on file with the number next. From a number that
-nobody has it gets the `result` `kept`. With `record_days` it waits for a year and these days, no longer. A release at which the clock had to be
-confirmed too starts that time anew. Otherwise a STOP gets
+nobody has it gets the `result` `kept`. With `record_days` it waits for a year and these days, counted from the next act
+after the release, no longer. Otherwise a STOP gets
 `not-on-file` and a NO `nothing-asked`: it holds for nobody. While the server is closed, a no from a
 line that the switchboard named for a member of staff counts for this person in all calls, also without a login. **Never give an id to a second person:** what waits for the first
 one would be said for the other. `in_doubt` in the answer names the calls that this release puts in doubt.

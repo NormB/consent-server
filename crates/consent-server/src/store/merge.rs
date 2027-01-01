@@ -1148,3 +1148,323 @@ pub(super) fn left_out(here: &[(u64, Act)], there: &[Named]) -> Vec<Value> {
     }
     left_out
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::crypto::SigningAlgorithm;
+    use crate::model::{ContactKind, Refused};
+
+    fn store(name: &str) -> (PathBuf, Store) {
+        let place = std::env::temp_dir().join(format!("consent-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        super::super::init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let store = Store::open(&data, &stops, false).expect("a store");
+        (place, store)
+    }
+
+    fn named(acts: Vec<Act>) -> Vec<Named> {
+        let one = |act| Named { name: String::new(), filed: None, act, sealed: Vec::new() };
+        acts.into_iter().map(one).collect()
+    }
+
+    fn numbered(acts: Vec<Act>) -> Vec<(u64, Act)> {
+        (1..).zip(acts).collect()
+    }
+
+    fn taken_for(session: &str, party: usize, person: &str) -> Act {
+        let (session, person) = (session.to_owned(), person.to_owned());
+        Act::TakenFor { session, party, person, again: false }
+    }
+
+    fn no_of(person: &str, purpose: &str) -> Act {
+        Act::No {
+            handle: format!("rec_{person}_{purpose}"),
+            time: 1000,
+            about: About::Person { person: person.to_owned(), session: None },
+            purpose: purpose.to_owned(),
+            recipient: None,
+            answer: AnswerWord::Withdrawn,
+            prompt: None,
+            by: "line".to_owned(),
+            answer_id: None,
+            place: None,
+            all: Some(false),
+            heard: Some(Hearings::old(1000)),
+            said: None,
+        }
+    }
+
+    fn erased(code: &str, unsure: bool) -> Act {
+        Act::Erase {
+            person: code.to_owned(),
+            keep: false,
+            blanks: Vec::new(),
+            lines: Vec::new(),
+            noes: Vec::new(),
+            calls: Vec::new(),
+            objects: false,
+            less: Vec::new(),
+            unsure,
+        }
+    }
+
+    /// Staff found that somebody else than this one was on the line.
+    fn was_not(code: &str, lines: &[(&str, usize)]) -> Act {
+        Act::DisputeClosed {
+            id: "dis_closed".to_owned(),
+            time: 1000,
+            outcome: Found::OtherPerson,
+            calls: lines.iter().map(|(call, _)| (*call).to_owned()).collect(),
+            person: Some(code.to_owned()),
+            lines: Some(lines.iter().map(|(call, line)| ((*call).to_owned(), *line)).collect()),
+            ends_mark: None,
+        }
+    }
+
+    fn come_to(store: &Store, common: &[Act], here: Vec<Act>, there: Vec<Act>) -> Merge {
+        let merged = store.merge(common, &numbered(here), named(there), &HashMap::new());
+        merged.expect("what both come to")
+    }
+
+    fn filed(merge: &Merge) -> Vec<String> {
+        let word = |one: &ToFile| json!(one.act)["act"].as_str().expect("a word").to_owned();
+        merge.acts.iter().map(word).collect()
+    }
+
+    /// Without a time for one of the noes nobody knows when the last one was said, and a later one does not
+    /// change that.
+    #[test]
+    fn two_marks_for_one_person_say_what_each_of_them_says() {
+        let says = |heard: Option<u64>| {
+            let mut mark = Mark::default();
+            mark.says_no_to("record", heard.map(Hearings::old).as_ref());
+            mark
+        };
+        let mut mark = says(Some(1000));
+        assert_eq!(mark.heard["record"].told().earliest(), Some(1000));
+        mark.add(&says(None));
+        assert_eq!(
+            (mark.purposes.as_slice(), mark.heard.len()),
+            (["record".to_owned()].as_slice(), 0)
+        );
+        mark.add(&says(Some(2000)));
+        assert_eq!((mark.purposes.len(), mark.heard.len()), (1, 0));
+
+        let less = Act::Aged { blanks: vec![1] };
+        let full = Mark {
+            dispute: true,
+            objection: true,
+            stopped: true,
+            unsure: true,
+            less: vec![less],
+            ..Mark::default()
+        };
+        for (first, second) in [(Mark::default(), &full), (full.clone(), &Mark::default())] {
+            let mut mark = first;
+            mark.add(second);
+            mark.add(second);
+            assert_eq!(mark, full);
+        }
+    }
+
+    /// A call is in doubt only if the two sides say different things of who was on a line.
+    #[test]
+    fn a_line_has_two_stories_by_what_says_who_was_there() {
+        let (place, store) = store("who-was-there");
+        let john = person_code(&store.keys, "john");
+        let waits = |name_only: bool| Act::Mark {
+            person: john.clone(),
+            mark: Mark { lines: vec![("call".to_owned(), 0)], name_only, ..Mark::default() },
+        };
+        for (there, is_torn) in [
+            (waits(true), true),
+            // That one says nothing of who was there.
+            (waits(false), false),
+            (was_not(&john, &[("call", 0)]), true),
+            (was_not(&john, &[("call", 1)]), false),
+        ] {
+            let text = json!(there).to_string();
+            let merge = come_to(&store, &[], vec![taken_for("call", 0, "jane")], vec![there]);
+            assert_eq!(merge.calls.contains("call"), is_torn, "{text}");
+        }
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// What waits for somebody since a closed server heard their name goes on after an erasure only.
+    #[test]
+    fn a_name_that_waits_is_said_again_after_an_erasure_alone() {
+        let (place, store) = store("waits-again");
+        let (john, jane) = (person_code(&store.keys, "john"), person_code(&store.keys, "jane"));
+        let waits = |name_only: bool| Act::Mark {
+            person: john.clone(),
+            mark: Mark { name_only, ..Mark::default() },
+        };
+        for (name_only, whom, is_again) in
+            [(true, &john, true), (true, &jane, false), (false, &john, false)]
+        {
+            let merge = come_to(&store, &[], vec![waits(name_only)], vec![erased(whom, false)]);
+            let is_there = filed(&merge).iter().any(|word| word == "mark");
+            assert_eq!(is_there, is_again, "{name_only} {whom}");
+        }
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// Somebody who goes off file said no by the acts, and by what the database alone has.
+    #[test]
+    fn a_mark_has_what_the_acts_and_the_database_say() {
+        let (place, store) = store("mark-has");
+        let john = person_code(&store.keys, "john");
+        let dispute = Act::Dispute {
+            id: "dis_open".to_owned(),
+            time: 1000,
+            person: Some("john".to_owned()),
+            session: None,
+            party: 0,
+            refused: vec![Refused {
+                handle: "rec_refused".to_owned(),
+                purpose: "summary".to_owned(),
+                recipient: None,
+            }],
+            lines: Vec::new(),
+            heard: None,
+            through: None,
+        };
+        let merge = come_to(&store, &[], vec![dispute], vec![erased(&john, true)]);
+        let mark = &merge.marks[&john];
+        assert!(mark.dispute && mark.unsure && !mark.objection, "{mark:?}");
+        assert_eq!(mark.purposes, ["summary"]);
+
+        let heard = json!(Hearings::old(500)).to_string();
+        for (number, purpose, answer, heard) in
+            [(101, "transcribe", "withdrawn", Some(&heard)), (102, "share", "given", None)]
+        {
+            let body = json!({"record": {"answer": answer}}).to_string();
+            let sql = "INSERT INTO event (seq, time, body, code, chain)
+                VALUES (?1, 500, ?2, x'00', x'00')";
+            store.db.execute(sql, params![number, body]).expect("an entry");
+            let sql = "INSERT INTO record (seq, handle, purpose, person, salt, heard)
+                VALUES (?1, ?1, ?2, 'john', x'00', ?3)";
+            store.db.execute(sql, params![number, purpose, heard]).expect("a record");
+        }
+        let without =
+            come_to(&store, &[], vec![no_of("john", "record")], vec![erased(&john, false)]);
+        let mark = &without.marks[&john];
+        assert_eq!(mark.purposes.iter().collect::<BTreeSet<_>>().len(), 3, "{mark:?}");
+        assert!(!mark.dispute && !mark.unsure, "{mark:?}");
+        assert_eq!(mark.heard.keys().collect::<Vec<_>>(), ["record", "transcribe"]);
+        let sql =
+            "INSERT INTO dispute (id, time, person, party) VALUES ('dis_open', 1000, 'john', 0)";
+        store.db.execute(sql, []).expect("a dispute");
+        let with = come_to(&store, &[], vec![no_of("john", "record")], vec![erased(&john, false)]);
+        assert!(with.marks[&john].dispute);
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// A START that only the stop log has can be the earlier one. Whoever sent it can send it again.
+    #[test]
+    fn a_start_counts_for_its_number_only_if_it_is_of_here() {
+        let (place, store) = store("start-of-here");
+        let added = |id: &str, person: &str| Act::ContactAdded {
+            id: id.to_owned(),
+            person: person.to_owned(),
+            search: "number".to_owned(),
+            kind: ContactKind::Household,
+            time: 1000,
+        };
+        let common = [added("con_john", "john"), added("con_jane", "jane")];
+        let both = || {
+            let id = "con_john".to_owned();
+            let started = Act::ContactStarted { id: id.clone(), person: "john".to_owned() };
+            vec![Act::ContactStopped { id, person: None }, started]
+        };
+        assert_eq!(filed(&come_to(&store, &common, both(), Vec::new())), [""; 0]);
+        let merge = come_to(&store, &common, Vec::new(), both());
+        assert_eq!(filed(&merge), ["contact-stopped", "contact-stopped"]);
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// The hold of a call that can be lost ends by its own end, and each other one by another.
+    #[test]
+    fn the_end_of_one_hold_ends_no_other_one_of_here() {
+        let (place, store) = store("end-of-hold");
+        for (reason, ends, is_done) in [
+            (HoldWord::CanBeLost, None, true),
+            (HoldWord::CanBeLost, Some(HoldWord::CanBeLost), false),
+            (HoldWord::Billing, None, false),
+            (HoldWord::Billing, Some(HoldWord::CanBeLost), true),
+        ] {
+            let session = "call".to_owned();
+            let hold = Act::Hold { session: session.clone(), reason, since: None };
+            let over = Act::HoldEnded { session, reason: ends };
+            let merge = come_to(&store, &[], vec![hold], vec![over]);
+            assert_eq!(!merge.acts.is_empty(), is_done, "{reason:?} {ends:?}");
+        }
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// What was recorded since a no was said has ended with it. One that is no earlier than the release
+    /// says nothing of its own.
+    #[test]
+    fn a_no_that_waited_says_since_when_it_holds() {
+        let (place, store) = store("since-when");
+        for (heard, said) in [(500, Some(500)), (1000, None), (1500, None)] {
+            let mut mark = Mark::default();
+            mark.says_no_to("record", Some(&Hearings::old(heard)));
+            let acts = store.acts_of_mark("john", &mark, &[], 1000).expect("the acts");
+            let [Act::No { said: since, .. }] = acts.as_slice() else { panic!("one no") };
+            assert_eq!(*since, said, "{heard}");
+        }
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// The erasure of a release names the lines of this person, and none on which staff found somebody else.
+    #[test]
+    fn an_erasure_of_a_release_is_about_this_person_alone() {
+        let (place, mut store) = store("this-one-alone");
+        let john = person_code(&store.keys, "john");
+        for (call, person) in [("hers", "jane"), ("his", "john"), ("theirs", "mary")] {
+            let sql = "INSERT INTO session (id, began, changed) VALUES (?1, 1000, 0)";
+            store.db.execute(sql, [call]).expect("a call");
+            let sql = "INSERT INTO party (session, place, kind, joined, person)
+                VALUES (?1, 0, 'human', 1000, ?2)";
+            store.db.execute(sql, [call, person]).expect("a line");
+        }
+        let acts = [
+            taken_for("lost", 0, "john"),
+            was_not(&john, &[("lost", 0)]),
+            taken_for("lost", 1, "john"),
+        ];
+        store.stop(1000, &acts, |_| Ok(())).expect("filed");
+        for unsure in [false, true] {
+            let nothing = (Vec::new(), Vec::new(), Vec::new());
+            let act = store.erase_torn(&john, (false, unsure), nothing, &[]).expect("an act");
+            let Act::Erase { lines, calls, unsure: says, .. } = act else { panic!("an erasure") };
+            assert_eq!(lines, [("lost".to_owned(), 1)]);
+            assert_eq!(calls.iter().map(|call| &call.session).collect::<Vec<_>>(), ["his"]);
+            assert_eq!(says, unsure);
+        }
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    #[test]
+    fn somebody_else_is_found_for_one_person_and_one_line() {
+        let act = was_not("john", &[("call", 0)]);
+        assert!(act.takes_name_from("john", ("call", 0)));
+        for (code, line) in [("jane", ("call", 0)), ("john", ("call", 1)), ("john", ("other", 0))] {
+            assert!(!act.takes_name_from(code, line), "{code} {line:?}");
+        }
+        assert!(!taken_for("call", 0, "john").takes_name_from("john", ("call", 0)));
+    }
+}

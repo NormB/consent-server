@@ -2968,6 +2968,11 @@ fn a_closed_server_says_that_it_kept_nothing_about_what_it_lacks() {
     let ask = json!({"purpose": "record"});
     let asked = server.post("recorder", &format!("/v1/sessions/{lost}/agreed"), &ask);
     assert_eq!(asked.expect("an answer")["state"], "not-ready");
+    let asked = server.ask(&lost, "record");
+    assert_eq!(
+        (&asked["allow"], &asked["reasons"][0]["code"]),
+        (&json!(false), &json!("not-ready"))
+    );
 
     assert_eq!(release_with(&server, &good), Value::Null);
     assert!(server.is_yes(&call, "record"), "nothing was kept");
@@ -3768,5 +3773,131 @@ fn one_address_cannot_take_all_places() {
     let start = std::time::Instant::now();
     while !shake_hands(port, vec![kx_group::X25519MLKEM768]) {
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "there is no place");
+    }
+}
+
+/// A key has nothing of a Call-ID in it, and no Call-ID has the key. A short part can be there by
+/// chance, and a long Call-ID beside it is as good as a short one.
+#[test]
+fn a_key_is_bad_only_if_it_shows_a_part_of_the_call_id() {
+    const KEY: &str = "2b7e151628aed2a6abf7158809cf4f3c";
+    let begin = |server: &Server, call_id: &str| {
+        let report = json!({
+            "key": KEY, "call_ids": [call_id], "recorder": "relay-1", "parties": [human(None)],
+        });
+        server.post("switchboard", "/v1/sessions", &report)
+    };
+    let server = Server::plain("key-bad", RULES);
+    let whole = format!("x{KEY}x@pbx.example");
+    for call_id in ["28aed2a", "28aed2a6@pbx.example", whole.as_str()] {
+        assert_eq!(begin(&server, call_id), Err((400, "bad-key".to_owned())), "{call_id}");
+    }
+    for (number, call_id) in ["28aed2a@pbx.example", "a84b4c76e66710@192.0.2.1"].iter().enumerate()
+    {
+        let server = Server::plain(&format!("key-good-{number}"), RULES);
+        let answer = begin(&server, call_id).expect(call_id);
+        assert!(answer["session"].is_string(), "{call_id}: {answer}");
+    }
+}
+
+/// The stop log has the deletion, and a no of that call could not be taken out of it. So the second copy
+/// is not done yet.
+#[test]
+fn a_deletion_by_staff_says_if_the_stop_log_could_not_be_written_anew() {
+    let server = Server::plain("delete-not-anew", RULES);
+    let [one, other] = [(); 2].map(|()| {
+        let call = server.call(None, JANES_NUMBER);
+        stop(&server, &call, 0);
+        end(&server, &call);
+        call
+    });
+    let delete = |call: &str| {
+        let body = json!({"by": "A. Clerk", "reason": "asked"});
+        let path = format!("/v1/sessions/{call}/delete");
+        let done = server.post("staff", &path, &body).expect("deleted");
+        assert_eq!(done["own_data"]["state"], "removed", "{done}");
+        done["second_copy"].clone()
+    };
+    // What is open can be written, and no new file can come beside it.
+    let log = server.files.place.join("stop-log");
+    let allow = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&log, mode).expect("the mode");
+    };
+    allow(0o500);
+    assert_eq!(delete(&one), false);
+    allow(0o700);
+    assert_eq!(delete(&other), true);
+}
+
+/// A recorder can say that files are gone only of its own calls. Where somebody was erased, and the call
+/// was not deleted, its files have to be looked at, and that they are gone is no answer to that.
+#[test]
+fn a_recorder_confirms_only_what_was_asked_of_it() {
+    let mut server = Server::plain("done-not-asked", RULES);
+    server.restart(|files| std::fs::write(files.place.join("server-name"), "main").expect("named"));
+    if !server.is_ready() {
+        server.confirm_time();
+    }
+    server.john_is_known();
+    let call = |id: &str, recorder: &str| {
+        let parties = [human(Some(JOHN)), human(None)];
+        let body = json!({"call_ids": [id], "recorder": recorder, "parties": parties});
+        let begun = server.post("switchboard", "/v1/sessions", &body).expect("begun");
+        let call = begun["session"].as_str().expect("a name").to_owned();
+        server.press(&call, 0, &yes()).expect("filed");
+        end(&server, &call);
+        call
+    };
+    let (own, other) = (call("a@pbx", "relay-1"), call("b@pbx", "relay-2"));
+    erase(&server, JOHN);
+    let body = json!({"by": "A. Clerk", "reason": "asked"});
+    server.post("staff", &format!("/v1/sessions/{other}/delete"), &body).expect("deleted");
+    let list = server.get("files", "/v1/recordings/changes?recorder=relay-1");
+    let asked = &list["changes"].as_array().expect("a list").last().expect("one");
+    assert_eq!((&asked["session"], &asked["state"]), (&json!(own), &json!("erased")));
+    let done = |call: &str| {
+        let body = json!({"what": "deleted", "place": asked["place"]});
+        server.post("files", &format!("/v1/recordings/{call}/done"), &body)
+    };
+    assert_eq!(done(&own), Err((409, "changed".to_owned())), "it was not deleted");
+    let agreed = format!("/v1/sessions/{own}/agreed");
+    let agreed = server.post("recorder", &agreed, &json!({"purpose": "record"})).expect("told");
+    assert_eq!(agreed["recording_removed"], Value::Null, "{agreed}");
+    assert_eq!(done(&other), Err((403, "not-yours".to_owned())));
+}
+
+/// A call of before the update, in which one agreed to the transcript alone. With a yes to the
+/// recording beside it nothing of the old rule is left, for whoever said it and for nobody else.
+#[test]
+fn an_old_yes_with_one_to_the_recording_needs_no_old_rule() {
+    let rules = "
+version = 1
+operator = 'Example Bank'
+[purpose.record]
+about = 'participant'
+[purpose.transcribe]
+about = 'participant'
+";
+    for lines in [1, 2] {
+        let server = Server::plain(&format!("old-rule-ends-{lines}"), rules);
+        let call = server.call_of(&json!(vec![human(None); lines]));
+        for party in 0..lines {
+            server.press(&call, party, &json!({"transcribe": true})).expect("filed");
+        }
+        let path = server.files.place.join("data").join("consent.sqlite");
+        let database = rusqlite::Connection::open(path).expect("the database");
+        let sql = "UPDATE session SET old = 1; UPDATE head SET old_until = seq;";
+        database.execute_batch(sql).expect("written");
+        let looks = |said: usize| {
+            let answer = server.ask(&call, "transcribe");
+            let old_rule = if said < lines { json!(true) } else { Value::Null };
+            assert_eq!((&answer["allow"], &answer["old_rule"]), (&json!(true), &old_rule));
+        };
+        looks(0);
+        for party in 0..lines {
+            server.press(&call, party, &json!({"record": true})).expect("filed");
+            looks(party + 1);
+        }
     }
 }

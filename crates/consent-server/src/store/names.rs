@@ -270,15 +270,30 @@ pub(crate) fn noes_of_line(
     let gaps = gaps(view.db)?;
     // The one in the place of a lost yes for less is in no stop log, so another copy does not get it.
     let is_everywhere = |one: &&Filed| one.about == line && one.body.by != CUT_DOWN;
-    let mut own: Vec<_> = noes().filter(is_everywhere).collect();
-    let mut acts = Vec::new();
-    for no in &theirs {
+    let own = noes().filter(is_everywhere).collect();
+    let needed = needed(&theirs, own, &records, (&yeses, &gaps), now);
+    let as_act = |no: &Filed| {
+        let is_of_others = taken.is_some() && no.about.session() != Some(&session.id);
+        no_of_line(view.db, no, &line, times_of(no), is_of_others)
+    };
+    needed.into_iter().map(as_act).collect()
+}
+
+/// Which of their noes a line needs that has its own ones. All of them are in the order of their numbers.
+fn needed<'a>(
+    theirs: &[&'a Filed],
+    mut own: Vec<&'a Filed>,
+    records: &[Filed],
+    (yeses, gaps): (&[u64], &[(u64, u64)]),
+    now: u64,
+) -> Vec<&'a Filed> {
+    let mut needed = Vec::new();
+    for no in theirs {
         // One from before it is not enough, also if nobody agreed to anything here since: another
         // copy can have such a yes. What a line says itself is filed after that of its person.
         let is_same = |one: &&Filed| covers(one, no);
-        let heard = times_of(no);
         // Said at the same times: it is this one on the line. Done again it has another place.
-        let in_log = heard.to_log();
+        let in_log = times_of(no).to_log();
         let is_copy = |one: &Filed| one.hearings.to_log() == in_log;
         let is_after_same_yes = |one: &Filed| {
             let (first, last) = (one.seq.min(no.seq), one.seq.max(no.seq));
@@ -329,14 +344,13 @@ pub(crate) fn noes_of_line(
                     .copied()
                     .filter(is_same)
                     .any(|one| one.seq > no.seq && is_after_same_yes(one));
-        if has_later && has_time && !can_hold_on(no, &records, &gaps, now) {
+        if has_later && has_time && !can_hold_on(no, records, gaps, now) {
             continue;
         }
         own.push(*no);
-        let is_of_others = taken.is_some() && no.about.session() != Some(&session.id);
-        acts.push(no_of_line(view.db, no, &line, heard, is_of_others)?);
+        needed.push(*no);
     }
-    Ok(acts)
+    needed
 }
 
 /// This act, if it says that somebody said for less, with the code in place of the person. One that ends at
@@ -558,6 +572,7 @@ impl Change<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Body, Heard};
 
     /// 0.4 wrote an act for a yes for less without the time at which it was said. What ended by a clock that
     /// was ahead has none either, and ends at 0.
@@ -574,5 +589,146 @@ mod tests {
         let less = less_in(&read(1_843_000_000_000), "q9SpCode").expect("one for less");
         assert_eq!(less.person(), Some("q9SpCode"));
         assert!(less_in(&read(0), "q9SpCode").is_none());
+    }
+
+    fn filed(seq: u64, answer: AnswerWord, recipient: Option<&str>, here: Option<u64>) -> Filed {
+        let about = About::Person { person: "john".to_owned(), session: None };
+        let handle = format!("rec_{seq}");
+        let what = Refused {
+            handle,
+            purpose: "record".to_owned(),
+            recipient: recipient.map(ToOwned::to_owned),
+        };
+        let mut body = Body::no(what, answer, 1000, "line".to_owned());
+        body.about = "person".to_owned();
+        let heard = Heard { here: here.map(|at| (at, "call".to_owned())), ..Heard::default() };
+        let hearings = Hearings::one("clock", heard.clone());
+        Filed {
+            seq,
+            about,
+            body,
+            since: None,
+            line: None,
+            replaces: None,
+            limits_until: None,
+            has_ended: false,
+            disputed: false,
+            heard,
+            hearings,
+            origin: None,
+            old: false,
+        }
+    }
+
+    #[test]
+    fn a_no_covers_the_recipients_of_another_one() {
+        let no = |recipient| filed(1, AnswerWord::Withdrawn, recipient, None);
+        for (one, other, is_covered) in [
+            (None, None, true),
+            (None, Some("lab"), true),
+            (Some("lab"), Some("lab"), true),
+            (Some("lab"), Some("bank"), false),
+            (Some("lab"), None, false),
+        ] {
+            assert_eq!(covers(&no(one), &no(other)), is_covered, "{one:?} {other:?}");
+        }
+    }
+
+    /// A no holds against a yes that is filed after it if that was not surely said later, or can be lost.
+    #[test]
+    fn a_no_can_hold_against_a_yes_that_is_filed_later() {
+        let (given, withdrawn) = (AnswerWord::Given, AnswerWord::Withdrawn);
+        let no = filed(10, withdrawn, Some("lab"), Some(5000));
+        let can = |one: Filed, gaps: &[(u64, u64)]| can_hold_on(&no, &[one], gaps, 9000);
+        assert!(can(filed(20, given, Some("lab"), Some(4000)), &[]));
+        assert!(!can(filed(20, given, Some("lab"), Some(6000)), &[]));
+        // Another no is no yes, and one to somebody else is about something else.
+        assert!(!can(filed(20, withdrawn, Some("lab"), Some(4000)), &[]));
+        assert!(!can(filed(20, given, Some("bank"), Some(4000)), &[]));
+        let later = || filed(20, given, Some("lab"), Some(6000));
+        for (from, is_lost) in [(5, false), (10, false), (15, true), (20, true), (25, false)] {
+            assert_eq!(can(later(), &[(from, from + 1)]), is_lost, "{from}");
+        }
+    }
+
+    /// A no of John with this number, said a hundred times that after the start by this clock.
+    fn no_at(number: u64, clock: &str, unsure: bool) -> Filed {
+        let mut no = filed(number, AnswerWord::Withdrawn, None, None);
+        no.body.time = number * 100;
+        no.heard = Heard { apart: Some(number * 100), unsure, ..Heard::default() };
+        no.hearings = Hearings::one(clock, no.heard.clone());
+        no
+    }
+
+    fn left(theirs: &[Filed], own: &[Filed], yeses: &[u64]) -> Vec<u64> {
+        // No yes is surely said later than any of them.
+        let yes = |number: &u64| filed(*number, AnswerWord::Given, None, Some(1));
+        let records: Vec<_> = yeses.iter().map(yes).collect();
+        let theirs: Vec<_> = theirs.iter().collect();
+        needed(&theirs, own.iter().collect(), &records, (yeses, &[]), 1_000_000)
+            .into_iter()
+            .map(|no| no.seq)
+            .collect()
+    }
+
+    /// Of very many noes of one person a line gets the first and the last one on each side of a yes.
+    #[test]
+    fn a_line_gets_few_of_very_many_noes() {
+        let plain = |numbers: std::ops::Range<u64>| -> Vec<Filed> {
+            numbers.map(|number| no_at(number, "right", false)).collect()
+        };
+        assert_eq!(left(&plain(10..60), &[], &[200]).len(), 50);
+        assert_eq!(left(&plain(10..61), &[], &[200]), [10, 60]);
+        let mut both = plain(10..40);
+        both.extend(plain(60..90));
+        assert_eq!(left(&both, &[], &[50, 200]), [10, 39, 60, 89]);
+    }
+
+    /// Those of one clock whose time says nothing hold together, also with a yes between them. Those of
+    /// another clock are others.
+    #[test]
+    fn a_line_gets_few_of_very_many_noes_of_one_unsure_clock() {
+        let by = |clock: &str, numbers: std::ops::Range<u64>| -> Vec<Filed> {
+            numbers.map(|number| no_at(number, clock, true)).collect()
+        };
+        assert_eq!(left(&by("one", 10..70), &[], &[40]), [10, 69]);
+        let mut both = by("one", 10..40);
+        both.extend(by("two", 50..80));
+        assert_eq!(left(&both, &[], &[45]), [10, 39, 50, 79]);
+    }
+
+    /// What the line itself said as early and as long is enough.
+    #[test]
+    fn a_line_needs_no_no_between_two_of_its_own() {
+        let no = |number| no_at(number, "right", false);
+        assert_eq!(left(&[no(10)], &[no(5), no(20)], &[1]), [0; 0]);
+        assert_eq!(left(&[no(10)], &[no(5)], &[1]), [10]);
+        assert_eq!(left(&[no(10)], &[no(20)], &[1]), [10]);
+    }
+
+    /// A yes can have been lost from 3 on and before 6. This no is as early and holds as long, and nothing was
+    /// lost after the other one.
+    #[test]
+    fn a_line_needs_no_no_of_right_after_a_gap() {
+        let mut own = no_at(7, "right", false);
+        own.heard.first = Some(500);
+        for (number, needs) in [(5, [5].as_slice()), (6, &[])] {
+            let no = no_at(number, "right", false);
+            let found = needed(&[&no], vec![&own], &[], (&[], &[(3, 6)]), 1_000_000);
+            assert_eq!(found.iter().map(|no| no.seq).collect::<Vec<_>>(), needs, "{number}");
+        }
+    }
+
+    /// The same no has another number after a restore, and a yes can have been lost from the first one on.
+    /// The line gets the first one.
+    #[test]
+    fn a_line_needs_the_no_with_which_a_gap_begins() {
+        let no = no_at(5, "right", false);
+        let mut again = no_at(8, "right", false);
+        again.body.time = no.body.time;
+        again.heard.clone_from(&no.heard);
+        again.hearings.clone_from(&no.hearings);
+        let found = needed(&[&no, &again], Vec::new(), &[], (&[], &[(5, 7)]), 1_000_000);
+        assert_eq!(found.iter().map(|no| no.seq).collect::<Vec<_>>(), [5]);
     }
 }

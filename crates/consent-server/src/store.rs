@@ -327,6 +327,15 @@ const FORMAT_5: &str = "
     ALTER TABLE session ADD COLUMN key TEXT;
     ALTER TABLE session ADD COLUMN report TEXT;
     ALTER TABLE session ADD COLUMN is_named INTEGER NOT NULL DEFAULT 0;
+    -- When a yes for less in it ends that only the stop log has, so that its age is that of the
+    -- database which had the yes.
+    ALTER TABLE session ADD COLUMN ends INTEGER NOT NULL DEFAULT 0;
+    -- A no in the place of such a yes does not say when that ends. So it keeps the call from its own time on.
+    UPDATE session SET ends = no.time FROM (
+        SELECT r.session, max(max(e.time, coalesce(e.body ->> '$.record.time', 0))) AS time
+        FROM record r JOIN event e USING (seq)
+        WHERE e.body ->> '$.record.by' = 'cut-down' AND r.session IS NOT NULL GROUP BY r.session
+    ) no WHERE no.session = session.id;
     UPDATE session SET is_named = 1;
     CREATE UNIQUE INDEX session_key ON session (key) WHERE key IS NOT NULL;
     -- A yes of which nobody can say who gave it is no yes, and still says for how much. Before this
@@ -1529,6 +1538,7 @@ impl Store {
                 // One without its text is about somebody or something that is removed further on.
                 match act {
                     Some(act @ Act::CutDown { .. }) => {
+                        change.keep_end(act)?;
                         if change.cut_down(act)? {
                             for_later_names.push(act);
                         }
@@ -2194,9 +2204,8 @@ impl Store {
         }
         // A call whose data is not here has nothing to look at, and nobody could end its hold.
         let is_gone = |one: &ToFile| match &one.act {
-            Act::Delete { session, blanks, gone, .. } if *gone || !blanks.is_empty() => {
-                Some(session.clone())
-            }
+            // One from before 0.3.2 that only has the numbers of others says it by now.
+            Act::Delete { session, gone: true, .. } => Some(session.clone()),
             _ => None,
         };
         let gone: HashSet<String> = acts.iter().filter_map(is_gone).collect();
@@ -2213,7 +2222,10 @@ impl Store {
         }
         self.file(now, &acts, &[], |change| {
             // The yes for less that did this is not in this copy.
-            acts.iter().try_for_each(|one| change.cut_down(&one.act).map(drop))?;
+            for one in &acts {
+                change.keep_end(&one.act)?;
+                change.cut_down(&one.act)?;
+            }
             again.iter().try_for_each(|one| change.say_again(&one.handle, &one.place, &one.heard))
         })?;
         Ok(acts.len())
@@ -3536,7 +3548,10 @@ impl Change<'_> {
                 Ok(())
             }
             Act::ContactStarted { id, .. } => {
-                self.db.execute("UPDATE contact SET stopped = 0 WHERE id = ?1", [id])?;
+                // So does this: an older copy can have one that this one's database had removed.
+                let sql = "UPDATE contact SET stopped = 0
+                    WHERE search = (SELECT search FROM contact WHERE id = ?1)";
+                self.db.execute(sql, [id])?;
                 self.event("contact-started", &json!({}))?;
                 Ok(())
             }
@@ -3667,7 +3682,7 @@ impl Change<'_> {
     /// Files a no, if it is not there and its conversation is.
     fn file_no(&mut self, about: About, body: Body, heard: &Hearings) -> Result<(), Refusal> {
         let lost = match about.session() {
-            Some(session) => !self.has_session(session)?,
+            Some(session) => !self.has_data_of(session)?,
             None => false,
         };
         if lost {
@@ -3688,7 +3703,7 @@ impl Change<'_> {
     /// Files an objection. It ends no yes, only what is kept without one.
     fn object(&mut self, id: &str, time: u64, about: &About) -> Result<(), Refusal> {
         if let Some(session) = about.session()
-            && !self.has_session(session)?
+            && !self.has_data_of(session)?
         {
             return Ok(());
         }
@@ -4173,6 +4188,344 @@ mod tests {
         }
         drop(store);
         std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// A change that touches a call before it files anything gives it a number that nobody who read the
+    /// list has seen, and one that files something anyway needs no entry more for that.
+    #[test]
+    fn a_call_that_is_touched_first_has_a_new_number() {
+        let place = std::env::temp_dir().join(format!("consent-touched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        let sql = "INSERT INTO session (id, began, changed) VALUES ('call', 1000, 0)";
+        store.db.execute(sql, []).expect("a call");
+        let changed = |store: &Store| {
+            let sql = "SELECT changed FROM session WHERE id = 'call'";
+            store.db.query_row(sql, [], |row| row.get::<_, u64>(0)).expect("a number")
+        };
+        for has_event in [false, true] {
+            let before = store.head.seq;
+            let touched = store.change_at(1000, |change| {
+                change.touch(Some("call"), None)?;
+                if has_event { change.event("mark", &json!({})).map(drop) } else { Ok(()) }
+            });
+            touched.expect("touched");
+            assert_eq!((changed(&store), store.head.seq), (before + 1, before + 1), "{has_event}");
+        }
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// A line waits for a name until it has it, and the other ones go on. An erasure ends that, and keeps
+    /// that an objection can be lost.
+    #[test]
+    fn a_line_waits_for_a_name_until_it_has_it() {
+        let place = std::env::temp_dir().join(format!("consent-line-waits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        let sql = "INSERT INTO session (id, began, changed) VALUES ('call', 1000, 0);
+            INSERT INTO party (session, place, kind, joined)
+                VALUES ('call', 0, 'human', 1000), ('call', 1, 'human', 1000)";
+        store.db.execute_batch(sql).expect("a call");
+        let code = person_code(&store.keys, "john");
+        let mark = |store: &Store| -> Option<Mark> {
+            let sql = "SELECT words FROM mark WHERE person = ?1";
+            let words = store.db.query_row(sql, [&code], |row| row.get::<_, String>(0)).optional();
+            words.expect("a row").map(|words| serde_json::from_str(&words).expect("a mark"))
+        };
+        let line = |party| ("call".to_owned(), party);
+        let waits = Mark { lines: vec![line(0), line(1)], name_only: true, ..Mark::default() };
+        let taken_for = Act::TakenFor {
+            session: "call".to_owned(),
+            party: 0,
+            person: "john".to_owned(),
+            again: false,
+        };
+        let acts = [Act::Mark { person: code.clone(), mark: waits }, taken_for];
+        store.stop(1000, &acts, |_| Ok(())).expect("filed");
+        assert_eq!(mark(&store).expect("one waits").lines, [line(1)]);
+        let erase = Act::Erase {
+            person: code.clone(),
+            keep: false,
+            blanks: Vec::new(),
+            lines: Vec::new(),
+            noes: Vec::new(),
+            calls: Vec::new(),
+            objects: false,
+            less: Vec::new(),
+            unsure: true,
+        };
+        store.stop(1000, &[erase], |_| Ok(())).expect("erased");
+        assert!(store.can_have_objected("", &code).expect("an answer"));
+        assert!(!store.can_have_objected("", "another").expect("an answer"));
+        let left = mark(&store).expect("what can be lost");
+        assert!(left.lines.is_empty() && left.unsure, "{left:?}");
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    #[test]
+    fn a_token_that_came_twice_is_kept_as_one() {
+        let place =
+            std::env::temp_dir().join(format!("consent-token-twice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        store
+            .stop(1000, &[Act::Replayed { token: "token".to_owned() }], |_| Ok(()))
+            .expect("filed");
+        let sql = "SELECT replayed FROM token WHERE value = 'token'";
+        assert!(store.db.query_row(sql, [], |row| row.get::<_, bool>(0)).expect("a token"));
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// The list of recordings forgets one that was confirmed long ago, also when no record is that old.
+    #[test]
+    fn an_old_recording_that_is_confirmed_goes_alone() {
+        let place =
+            std::env::temp_dir().join(format!("consent-old-recording-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        let sql = "INSERT INTO recording (session, number, day, deleted, confirmed)
+            VALUES ('call', 1, 0, 1, 1000)";
+        store.db.execute(sql, []).expect("a recording");
+        let keep = Keep { call_days: None, record_days: Some(30) };
+        let now = 3650 * DAY_MS;
+        for has_removed in [true, false] {
+            let before = store.head.seq;
+            let (done, _) = store.stop(now, &[], |change| change.age(keep)).expect("done");
+            assert_eq!(done, (true, has_removed));
+            assert_eq!(store.head.seq - before, u64::from(has_removed));
+        }
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// Without the acts that the file had nobody knows whether a hold came before a deletion.
+    #[test]
+    fn a_deletion_that_no_act_has_can_have_been_on_hold() {
+        let place = std::env::temp_dir().join(format!("consent-no-act-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        let sql = "INSERT INTO recording (session, number, day, deleted) VALUES ('call', 1, 0, 1)";
+        store.db.execute(sql, []).expect("a recording");
+        let act = Act::ContactStopped { id: "con".to_owned(), person: None };
+        store.stop(1000, &[act], |_| Ok(())).expect("stopped");
+        drop(store);
+        std::fs::write(stops.join("stops.log"), "").expect("an empty file");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        assert!(store.closed.is_some());
+        let order =
+            Order { database: Some(DatabaseWord::Restored), reason: "looked", ..Order::default() };
+        assert!(store.release(3000, &order).is_ok());
+        let sql = "SELECT can_be_lost FROM recording WHERE session = 'call'";
+        let since = store.db.query_row(sql, [], |row| row.get::<_, Option<u64>>(0));
+        assert_eq!(since.expect("a recording"), Some(3000));
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// Where two stories come together, the other one can have more about a call whose data is gone here.
+    #[test]
+    fn what_comes_about_a_call_whose_data_is_gone_is_not_filed() {
+        let place = std::env::temp_dir().join(format!("consent-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        for call in ["gone", "there"] {
+            let sql = "INSERT INTO session (id, began, ended, changed) VALUES (?1, 1000, 2000, 0)";
+            store.db.execute(sql, [call]).expect("a call");
+        }
+        let delete = Act::Delete {
+            session: "gone".to_owned(),
+            blanks: Vec::new(),
+            gone: true,
+            recorder: None,
+        };
+        store.stop(3000, &[delete], |_| Ok(())).expect("deleted");
+        for (call, rows) in [("gone", 0), ("there", 2)] {
+            let of_line = About::Participant { session: call.to_owned(), party: 0 };
+            let john = Some(call.to_owned());
+            let of_john = About::Person { person: "john".to_owned(), session: john };
+            let no = Act::No {
+                handle: format!("rec_{call}"),
+                time: 2000,
+                about: of_john,
+                purpose: "record".to_owned(),
+                recipient: None,
+                answer: AnswerWord::Withdrawn,
+                prompt: None,
+                by: "line".to_owned(),
+                answer_id: None,
+                place: None,
+                all: Some(false),
+                heard: None,
+                said: None,
+            };
+            let objection =
+                Act::Objection { id: format!("obj_{call}"), time: 2000, about: of_line };
+            store.stop(4000, &[no, objection], |_| Ok(())).expect("done");
+            let sql = "SELECT (SELECT count(*) FROM record WHERE session = ?1)
+                + (SELECT count(*) FROM objection WHERE session = ?1)";
+            let found: u64 = store.db.query_row(sql, [call], |row| row.get(0)).expect("a number");
+            assert_eq!(found, rows, "{call}");
+        }
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// An act that says no time is no older than the journal says, also beside a no from long ago that was
+    /// filed after it.
+    #[test]
+    fn a_deletion_is_no_older_than_when_it_was_filed() {
+        let place = std::env::temp_dir().join(format!("consent-no-older-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        std::fs::create_dir_all(&place).expect("a directory");
+        let (data, stops) = (place.join("data"), place.join("stops"));
+        init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+        let mut store = Store::open(&data, &stops, false).expect("a store");
+        let delete = |id: &str| Act::Delete {
+            session: id.to_owned(),
+            blanks: Vec::new(),
+            gone: true,
+            recorder: None,
+        };
+        let no = Act::No {
+            handle: "rec_old".to_owned(),
+            time: 1000,
+            about: About::Participant { session: "call".to_owned(), party: 0 },
+            purpose: "record".to_owned(),
+            recipient: None,
+            answer: AnswerWord::Withdrawn,
+            prompt: None,
+            by: "line".to_owned(),
+            answer_id: None,
+            place: None,
+            all: Some(false),
+            heard: None,
+            said: None,
+        };
+        // The second one comes from another journal, and the third one is from before format 5. So they wait
+        // for one that was filed here after them.
+        let entry = |change: &mut Change<'_>| change.event("mark", &json!({})).map(drop);
+        let first = |filed| Some(merge::First { name: "name".to_owned(), filed });
+        let another = Some(Place::new("another".to_owned(), 1));
+        let taken_over = [
+            ToFile { act: delete("b"), sealed: None, first: first(another) },
+            ToFile { act: no.clone(), sealed: None, first: first(None) },
+        ];
+        store.stop(5000, &[delete("a")], entry).expect("deleted");
+        store.file(5000, &taken_over, &[], entry).expect("taken over");
+        assert_eq!(store.old_acts(9000).expect("the old ones"), [1]);
+        store.stop(6000, &[no], entry).expect("filed");
+        store.stop(8000, &[delete("c")], entry).expect("deleted");
+        for (cut, old) in
+            [(4000, [].as_slice()), (5500, &[1]), (7000, &[1, 2, 3, 4]), (8000, &[1, 2, 3, 4, 5])]
+        {
+            let mut found = store.old_acts(cut).expect("the old ones");
+            found.sort_unstable();
+            assert_eq!(found, old, "{cut}");
+        }
+        // One that says a later time than the journal has is as old as it says.
+        let later = Act::Left { session: "call".to_owned(), party: 0, time: 9500, said: None };
+        store.stop(9000, &[later], entry).expect("filed");
+        assert_eq!(store.old_acts(9400).expect("the old ones").len(), 5);
+        assert_eq!(store.old_acts(9500).expect("the old ones").len(), 6);
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
+    /// The copy is from before the name of the line and the deletion, and the closed server heard another
+    /// name. Of an older act only the numbers say that the data is gone. What the stop log has comes from
+    /// another journal, which has other entries at the same numbers.
+    #[test]
+    fn a_deletion_with_numbers_leaves_no_call_to_look_at() {
+        let gone = json!({"act": "delete", "session": "call", "blanks": [1]});
+        let without = json!({"act": "delete", "session": "call", "blanks": [], "gone": true});
+        let waits = json!({"act": "delete", "session": "call", "blanks": [], "gone": false});
+        for (number, act, is_held) in [(1, gone, false), (2, without, false), (3, waits, true)] {
+            let name = format!("consent-with-numbers-{number}-{}", std::process::id());
+            let place = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&place);
+            std::fs::create_dir_all(&place).expect("a directory");
+            let (data, stops) = (place.join("data"), place.join("stops"));
+            init(&data, &stops, SigningAlgorithm::MlDsa65).expect("the directories");
+            let mut store = Store::open(&data, &stops, false).expect("a store");
+            let sql = "INSERT INTO session (id, began, changed) VALUES ('call', 1000, 0);
+                INSERT INTO party (session, place, kind, joined) VALUES ('call', 0, 'human', 1000)";
+            store.db.execute_batch(sql).expect("a call");
+            let known = Act::ContactStopped { id: "con".to_owned(), person: None };
+            store.stop(1000, &[known], |_| Ok(())).expect("filed");
+            drop(store);
+            let (database, copy) = (data.join(DATABASE), place.join("copy"));
+            std::fs::copy(&database, &copy).expect("a copy");
+
+            let taken_for = |person: &str| Act::TakenFor {
+                session: "call".to_owned(),
+                party: 0,
+                person: person.to_owned(),
+                again: false,
+            };
+            let mut store = Store::open(&data, &stops, false).expect("a store");
+            let act: Act = serde_json::from_value(act).expect("an act");
+            let acts = [taken_for("jane"), act];
+            store.stop(2000, &acts, |_| Ok(())).expect("filed");
+            drop(store);
+            let log = stops.join("stops.log");
+            let good = std::fs::read(&log).expect("the stop log");
+            std::fs::write(&log, "1 - x y\n").expect("damaged");
+            std::fs::copy(&copy, &database).expect("put back");
+
+            let mut store = Store::open(&data, &stops, false).expect("a store");
+            assert!(store.closed.is_some());
+            store.stop(3000, &[taken_for("john")], |_| Ok(())).expect("filed");
+            std::fs::write(&log, &good).expect("the good one");
+            let mut order = Order { reason: "looked", ..Order::default() };
+            let told = store.release(4000, &order).err().expect("staff have to hear of it");
+            assert_eq!(told.code, "two-stories", "{told:?}");
+            order.database = Some(DatabaseWord::Restored);
+            let stories = json!({"calls": 1, "off_file": 0, "held": 0, "asked_again": 2});
+            let stories = serde_json::from_value(stories).expect("the numbers");
+            order.two_stories = Some(&stories);
+            store.release(4000, &order).map_err(|told| format!("{told:?}")).expect("released");
+            let sql = "SELECT stories IS NOT NULL FROM session WHERE id = 'call'";
+            let held = store.db.query_row(sql, [], |row| row.get::<_, bool>(0)).expect("a call");
+            assert_eq!(held, is_held, "{number}");
+            let mut of_there = Vec::new();
+            let see = |number, act| {
+                let is_of_there = match act {
+                    Act::Delete { .. } => true,
+                    Act::TakenFor { person, .. } => person == "jane",
+                    _ => false,
+                };
+                of_there.extend(is_of_there.then_some(number));
+                true
+            };
+            store.see_acts(see).expect("the acts");
+            assert_ne!(of_there, [] as [u64; 0]);
+            for number in of_there {
+                assert_eq!(store.filed_at(number).expect("an answer"), None, "{number}");
+            }
+            drop(store);
+            std::fs::remove_dir_all(&place).expect("removed");
+        }
     }
 
     #[test]

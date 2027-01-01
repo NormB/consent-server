@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // SPDX-FileCopyrightText: The consent-server contributors
 //! Databases and stop logs that released versions made, and what this version makes of them.
-//! Whoever is in `made-by-0.2.1`, `made-by-0.3.1`, `made-by-0.3.3` and `made-by-0.4.1` is invented, and their keys
+//! Whoever is in `made-by-0.2.1`, `made-by-0.3.1`, `made-by-0.3.3`, `made-by-0.4.1` and `made-by-0.4.3` is invented, and their keys
 //! are used nowhere else. The one of 0.3.3 is for the random sequences of `restore.rs`.
 //!
 //! In `made-by-0.2.1` six calls came in. Everybody said yes to `record` and `transcribe`, but in
@@ -17,6 +17,9 @@
 //! STOP and Jane got another number, two calls were deleted, of which one names a recorder, Mary was
 //! erased, and the first call was disputed. Then 0.4.1 was asked about each call.
 //! `made-by-0.4.1-text` has two calls: one with a yes to a transcript alone, and one with a yes to both.
+//! In `made-by-0.4.3` John and Jane each agreed to the recording of all their calls, and five days later, in a
+//! second call, to a summary of it. A copy from just before that was put back then, so 0.4.3 filed a no in
+//! the place of each. John disputed what he said in all his calls. `calls.json` names the two second calls.
 //! The last checkpoint is not in these files, as in the older ones: a search for secrets takes a signed
 //! text for one.
 
@@ -265,6 +268,11 @@ fn an_update_that_is_cut_off_leaves_the_database_as_it_was() {
                 "UPDATE record SET session = NULL, person = 'per_john', purpose = 'transcribe'
                 WHERE seq = (SELECT min(seq) FROM record)";
             assert_eq!(database.execute(sql, []).expect("changed"), 1);
+            // Somebody else has the number of a STOP.
+            let sql = "INSERT INTO contact (id, person, kind, search, since, confirmed, stopped)
+                SELECT 'con_other', 'per_other', kind, search, since, confirmed, 0
+                FROM contact WHERE stopped LIMIT 1";
+            assert_eq!(database.execute(sql, []).expect("added"), 1);
         }
         // Whoever looks at a copy before the update hears the same.
         let tells = |files: &Files| {
@@ -283,9 +291,12 @@ fn an_update_that_is_cut_off_leaves_the_database_as_it_was() {
         let log = String::from_utf8_lossy(&ended.stderr);
         if version == "0.4.1" {
             assert!(log.contains("calls deleted before the update: 1."), "{log}");
+            assert!(log.contains("whoever has it: 1 more contacts"), "{log}");
             assert!(log.contains(" 1 people agreed to a transcript of all their calls"), "{log}");
         } else {
             assert!(!log.contains("agreed to a transcript"), "{version}: {log}");
+            assert!(!log.contains("STOP holds for a number now"), "{version}: {log}");
+            assert!(!log.contains("before the update: 0."), "{version}: {log}");
         }
         assert_eq!(format(&files), before, "{version}");
         // The next start does all of it.
@@ -360,6 +371,28 @@ fn a_transcript_agreed_to_before_the_update_counts_in_its_call() {
         assert!(server.is_ready(), "{restored}: {:?}", server.not_ready());
         server.advance(MINUTE);
         check(&server);
+    }
+}
+
+/// With ten days in the rules, what 0.4.3 filed in the place of a lost yes keeps its call from that time on, and
+/// an open dispute about it as long as it is open, as in 0.4.3 itself.
+#[test]
+fn a_no_that_0_4_3_filed_in_the_place_of_a_yes_keeps_its_call_as_long() {
+    let made = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/made-by-0.4.3/calls.json");
+    let made: Value =
+        serde_json::from_str(&std::fs::read_to_string(made).expect("the calls")).expect("JSON");
+    let ahead = ahead(made["time"].as_u64().expect("a time"));
+    let server = Server::on(files("update-0.4.3", "0.4.3", "data"), ahead);
+    for (days, stays) in [(6, true), (3, true), (2, false)] {
+        server.advance(days * DAY);
+        if !server.is_ready() {
+            server.confirm_time();
+        }
+        for (name, is_there) in [("disputed", true), ("agreed", stays)] {
+            let ask = json!({"purpose": "record", "session": made["calls"][name], "used_by": "x"});
+            let told = server.post("recorder", "/v1/decisions", &ask);
+            assert_eq!(told.is_ok(), is_there, "{name}, {days} days later: {told:?}");
+        }
     }
 }
 

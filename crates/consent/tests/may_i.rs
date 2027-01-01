@@ -1502,3 +1502,45 @@ fn the_last_yes_to_the_source_says_for_how_much_also_if_it_is_weak() {
     assert!(ask(&made, "train", &john, &records[..2]).is_yes());
     assert_eq!(codes(&ask(&made, "train", &john, &records)), [Code::NotCovered]);
 }
+
+/// A use in the name of a person is made from a recording for which the yes of the line is enough. So
+/// that yes is enough for the source of it too.
+#[test]
+fn a_yes_to_the_source_needs_only_what_the_rule_of_the_source_asks() {
+    let mut share = PurposeRule::new(About::Person);
+    (share.from, share.needs_source) = (Some(purpose("record")), true);
+    let record = PurposeRule::new(About::Participant);
+    let all = BTreeMap::from([(purpose("record"), record), (purpose("share"), share)]);
+    let rules = Rules::new(1, all).expect("good rules");
+    let call = call(vec![as_john(CONFIRMED)]);
+    let share = of_john(2, "share", given(), CONFIRMED);
+    let answer = ask(&rules, "share", &call, from_ref(&share));
+    assert_eq!(codes(&answer), [Code::SourceMissing]);
+    let answer = ask(&rules, "share", &call, &[line(1, 0, "record", given()), share]);
+    let Decision::Yes(yes) = answer else { panic!("{answer:?}") };
+    assert_eq!(yes.sources.iter().map(|one| one.record).collect::<Vec<_>>(), [1]);
+}
+
+/// The yes to the source was over when they agreed to what is made from it. Whether it was for everybody
+/// or for Acme, Acme hears that it has ended. One for somebody else was never there for Acme.
+#[test]
+fn a_yes_to_the_source_that_was_over_is_told_from_one_that_was_never_there() {
+    let mut transcribe = PurposeRule::new(About::Participant);
+    (transcribe.from, transcribe.needs_source) = (Some(purpose("record")), true);
+    let record = PurposeRule::new(About::Participant);
+    let all = BTreeMap::from([(purpose("record"), record), (purpose("transcribe"), transcribe)]);
+    let rules = Rules::new(1, all).expect("good rules");
+    let call = call(vec![somebody()]);
+    for (to, code) in [
+        (None, Code::SourceExpired),
+        (Some("acme"), Code::SourceExpired),
+        (Some("other"), Code::SourceMissing),
+    ] {
+        let records = [
+            said(1, "record", Detail::Full, to, (-100, -50)),
+            said(2, "transcribe", Detail::Full, Some("acme"), (-30, 1000)),
+        ];
+        let answer = self::transcribe(&rules, &call, Some("acme"), &records);
+        assert_eq!(codes(&answer), [code], "{to:?}");
+    }
+}

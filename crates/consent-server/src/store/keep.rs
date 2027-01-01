@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
+use super::merge::filed_of;
 use super::{Change, LostPart, RECORD, Session, Store, heard_of, unknown_session};
 use crate::Error;
 use crate::clock::{day, to_text};
@@ -46,12 +47,13 @@ pub(super) const OPENED: &str = "CASE WHEN x.session IS NULL THEN coalesce((
             AND coalesce(o.body ->> '$.decision', o.body ->> '$.dispute') = +x.id), 0)
     ELSE 0 END";
 /// When the last yes or no of the conversation `s` ended. After a restore a no has the time of the
-/// copy in the journal, and its own in the record.
-const LAST_END: &str = "max(coalesce(s.ended, s.began),
+/// copy in the journal, and its own in the record. One in the place of a yes for less is in no other
+/// copy, so it makes the conversation no younger. What that yes does, the conversation itself has.
+const LAST_END: &str = "max(coalesce(s.ended, s.began), s.ends,
     coalesce((SELECT max(max(e.time, coalesce(e.body ->> '$.record.time', 0),
             coalesce(e.body ->> '$.record.until', 0)))
         FROM record r JOIN event e USING (seq) WHERE r.session = s.id
-            AND e.body ->> '$.record.by' IS NOT 'name-removed'), 0),
+            AND coalesce(e.body ->> '$.record.by', '') NOT IN ('name-removed', 'cut-down')), 0),
     coalesce((SELECT max(ends) FROM receipt WHERE session = s.id), 0))";
 /// Whether the conversation `s` is one of these. Each answer asks for it, so it reads only what is
 /// stored of this one.
@@ -307,21 +309,33 @@ impl Store {
 
     /// The numbers of the acts from before `cut` that no restored database needs: whatever a
     /// copy from before them agreed to has ended since. An act about a contact or an erasure
-    /// is never one of them.
-    fn old_acts(&self, cut: u64) -> Result<Vec<u64>, Refusal> {
+    /// is never one of them. An act is old only if the journal proves it: what came from another one, or
+    /// from before format 5, waits for an act that was filed here after it and is old.
+    pub(super) fn old_acts(&self, cut: u64) -> Result<Vec<u64>, Refusal> {
         let (mut old, mut maybe) = (Vec::new(), Vec::new());
+        let mut wrong = None;
         self.see_acts(|number, act| {
-            // The acts are in the order of their time, and not each of them has one.
-            let time = act.time();
-            if time.is_some_and(|time| time > cut) {
+            if act.time().is_some_and(|time| time > cut) {
                 return false;
             }
+            let filed = match self.filed_at(number) {
+                Ok(filed) => filed,
+                Err(error) => {
+                    wrong = Some(error);
+                    return false;
+                }
+            };
             maybe.push((number, act));
-            if time.is_some() {
+            // Each act is filed after those before it. What it says of its time proves nothing: that of a
+            // no can be from long before.
+            if filed.is_some_and(|time| time <= cut) {
                 old.append(&mut maybe);
             }
-            true
+            filed.is_none_or(|time| time <= cut)
         })?;
+        if let Some(error) = wrong {
+            return Err(error.into());
+        }
         let mut blanks = Vec::new();
         let open = if old.is_empty() { Open::default() } else { self.open_in_log()? };
         for (number, act) in old {
@@ -331,6 +345,17 @@ impl Store {
             }
         }
         Ok(blanks)
+    }
+
+    /// When this act was filed here, if the journal of this database has the place that it says.
+    pub(super) fn filed_at(&self, number: u64) -> Result<Option<u64>, Error> {
+        let sql = "SELECT act FROM stop WHERE number = ?1";
+        let act: Option<Vec<u8>> =
+            self.db.prepare_cached(sql)?.query_row([number], |row| row.get(0))?;
+        let Some(place) = act.and_then(|act| filed_of(&self.keys, &act)) else { return Ok(None) };
+        let Some(entry) = place.find(&self.db)? else { return Ok(None) };
+        let sql = "SELECT time FROM event WHERE seq = ?1";
+        Ok(self.db.prepare_cached(sql)?.query_row([entry], |row| row.get(0)).optional()?)
     }
 
     /// The holds and disputes that have no end in the stop log. This database can be a copy that does
@@ -424,17 +449,21 @@ impl Open {
 
 /// The conversations whose last yes or no ended before ?1, and that nothing keeps. After a restore a
 /// dispute about all that a person said keeps none that was older than ?2 when it was opened: that was
-/// gone then, and is only there again in the copy.
+/// gone then, and is only there again in the copy. Nor does it keep one by a no that only the restore
+/// made. But it keeps one of theirs with a yes for less that only the stop log has.
 fn old_calls() -> String {
     format!(
         "FROM session s WHERE coalesce(s.hold, s.stories) IS NULL AND coalesce(s.ended, s.began) < ?1
             AND {LAST_END} < ?1
-            AND (s.id NOT IN {DISPUTED} OR NOT EXISTS (SELECT 1 FROM (
+            AND (s.ends = 0 AND s.id NOT IN {DISPUTED} OR NOT EXISTS (SELECT 1 FROM (
                 SELECT session AS reached, 0 AS opened FROM dispute WHERE closed IS NULL
                 UNION ALL SELECT r.session, {OPENED} FROM dispute x JOIN disputed d ON d.dispute = x.id
-                    JOIN record r ON r.seq = d.record WHERE x.closed IS NULL
+                    JOIN record r ON r.seq = d.record JOIN event e USING (seq)
+                    WHERE x.closed IS NULL AND e.body ->> '$.record.by' IS NOT 'cut-down'
                 UNION ALL SELECT r.origin, {OPENED} FROM dispute x JOIN disputed d ON d.dispute = x.id
-                    JOIN record r ON r.seq = d.record WHERE x.closed IS NULL) x
+                    JOIN record r ON r.seq = d.record WHERE x.closed IS NULL
+                UNION ALL SELECT p.session, {OPENED} FROM dispute x JOIN party p USING (person)
+                    WHERE x.closed IS NULL AND x.session IS NULL AND s.ends > 0) x
                 WHERE x.reached = s.id AND {LAST_END} >= x.opened - ?2))"
     )
 }
@@ -781,7 +810,7 @@ impl Change<'_> {
 
     /// Removes what is older than the rules say. Returns whether that was all of it, and
     /// whether there was anything.
-    fn age(&mut self, keep: Keep) -> Result<(bool, bool), Refusal> {
+    pub(super) fn age(&mut self, keep: Keep) -> Result<(bool, bool), Refusal> {
         let cut = |days: u64| self.now.saturating_sub(days * DAY_MS);
         let (calls, records) = (keep.call_days.map(cut), keep.record_days.map(cut));
         let sql = "DELETE FROM token WHERE time < ?1 AND NOT replayed";
