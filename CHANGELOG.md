@@ -45,6 +45,14 @@ where to read more.
   - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
   - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
 
+### Fixed
+
+- **`consent-server`: after a restore, a corrected name brings no older yes into that call.**
+  - Effect: The line can have agreed to less. Older yeses of the right person do not count in that call, on any line.
+  - Do: Ask the person again in that call, or in a new one.
+  - Limit: A release and a crash count as a restore. It also holds if nothing was lost, and if the name was corrected before it.
+  - Docs: [Restore](https://consent-server.com/docs/restore/), [disputes](https://consent-server.com/docs/disputes/)
+
 ## [consent-server 0.5.0] - 2027-01-02
 
 This release contains security fixes. Install it.
