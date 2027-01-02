@@ -70,8 +70,10 @@ const CODE_MS: u64 = 600_000;
 const TRIES: u8 = 5;
 
 /// A yes with one of these answers is not filed. It says all the same that somebody wants less. Not so
-/// with a text that did not ask for it, or if something was said after it.
-const ENDS_MORE: [&str; 11] = [
+/// with a text that did not ask for it. What was said after it in this call stands, and a no that was
+/// for another call alone is no such word.
+const ENDS_MORE: [&str; 12] = [
+    "said-before",
     "not-in-text",
     "late",
     "session-ended",
@@ -1754,11 +1756,13 @@ impl Told {
             ("POST", ["v1", "replies"]) if good.is_some_and(|a| a["result"] == "confirmed") => {
                 self.confirm(number, body);
             }
-            // With a `detail` the code was right, and something was said since. It is good for no more.
+            // With a `detail` the code was right, and something was said since. It is good for no more, and
+            // if it was for a summary somebody wants less all the same.
             ("POST", ["v1", "replies"])
                 if good
                     .is_some_and(|a| a["result"] == "not-confirmed" && a["detail"].is_string()) =>
             {
+                self.confirm_less(number, body);
                 let said = text(body, "text").unwrap_or_default();
                 if let Some(asked) = self.asked.iter_mut().rfind(|asked| asked.is_answer(&said)) {
                     (asked.tries, asked.sure_tries) = (TRIES, TRIES);
@@ -1884,6 +1888,11 @@ impl Told {
             return;
         }
         self.back.entry(person.0.clone()).or_default().push(number);
+        // Each line for which their name was refused has it now.
+        let names = self.calls.values_mut().flatten().filter_map(|line| line.names.last_mut());
+        for name in names.filter(|name| name.person == *person && name.end.is_none()) {
+            name.is_away = false;
+        }
         let (has_dispute, objects) = known.unwrap_or_default();
         self.says_no_as_before(number, person);
         let line = (String::new(), 0);
@@ -2555,8 +2564,8 @@ impl Told {
         }
     }
 
-    /// The right code came to a closed server, and it was for a summary. It counts from when it was asked
-    /// for.
+    /// The right code confirmed nothing, for the server is closed or something was said since, and it was
+    /// for a summary. It counts from when it was asked for.
     fn confirm_less(&mut self, number: usize, body: &Tree) {
         let said = text(body, "text").unwrap_or_default();
         let from = text(body, "from").unwrap_or_default();
@@ -5489,6 +5498,7 @@ mod tests {
                 let word = match step["word"].as_str() {
                     Some("left") => "left",
                     Some("late") => "late",
+                    Some("said-before") => "said-before",
                     Some("not-ready") => "not-ready",
                     Some("not-in-text") => "not-in-text",
                     Some("not-a-person") => "not-a-person",
@@ -6522,6 +6532,13 @@ mod tests {
             ("this", vec![(200, less("ses_b", "left", &wide))], "ses_b", "rec_all", true),
             ("older", vec![(200, less("ses_b", "left", &wide))], "ses_a", "rec_all", false),
             (
+                "elsewhere",
+                vec![(200, less("ses_b", "said-before", &wide))],
+                "ses_b",
+                "rec_all",
+                true,
+            ),
+            (
                 "only-this",
                 vec![(200, less("ses_b", "late", &json!({"detail": "summary"})))],
                 "ses_c",
@@ -6620,6 +6637,41 @@ mod tests {
             steps.extend([(100, question), (100, json!({"message": NUMBER}))]);
             steps.extend(between);
             steps.extend([(second, closed()), (second, right), (second, json!({"start": ""}))]);
+            let last = rests("ses_a", "record", handle, "full");
+            assert_eq!(is_found(name, &steps, 900, last), expected, "{name}");
+        }
+    }
+
+    /// The code was right, and something was said since. If that was for another call alone, the yes for
+    /// more is over by it, and what John said in this call after the question stands.
+    #[test]
+    fn a_code_for_less_that_was_overtaken_ends_the_yes_for_more() {
+        let more = || says(130, "ses_a", "record", "rec_new", &json!({"days": 100}));
+        for (name, detail, between, handle, expected) in [
+            ("summary", "summary", vec![], "rec_all", true),
+            ("for-all-of-it", "full", vec![], "rec_all", false),
+            ("more-since", "summary", vec![more()], "rec_new", false),
+        ] {
+            let question = asks(
+                "POST",
+                "/v1/sessions/ses_a/confirmations",
+                &json!({"party": 0, "items": [
+                    {"purpose": "record", "scope": "this", "detail": detail},
+                ]}),
+                &json!({"code": "123456"}),
+            );
+            let right = asks(
+                "POST",
+                "/v1/replies",
+                &json!({"channel": "text-message", "from": NUMBER, "text": "ABCD 123456"}),
+                &json!({"result": "not-confirmed", "detail": "something was said since"}),
+            );
+            let mut steps = vec![(0, json!({"all": "since the first request"})), (0, has())];
+            steps.extend(his("ses_a", true).into_iter().map(|step| (1, step)));
+            steps.push(says(10, "ses_a", "record", "rec_all", &json!({"days": 100})));
+            steps.extend([(100, question), (100, json!({"message": NUMBER}))]);
+            steps.extend(between);
+            steps.push((200, right));
             let last = rests("ses_a", "record", handle, "full");
             assert_eq!(is_found(name, &steps, 900, last), expected, "{name}");
         }
@@ -7283,6 +7335,33 @@ mod tests {
         }
     }
 
+    /// A call began while John was off file after a release, alone or with Jane. Once he is on file again the
+    /// line has his name, so a no that is said there later reaches him in each call.
+    #[test]
+    fn a_line_that_waited_for_a_name_has_it_when_they_are_back() {
+        for with in [None, Some("per_jane")] {
+            let names = [Some("per_john"), with];
+            let mut begin = begins("ses_a", if with.is_some() { &names } else { &names[..1] });
+            begin["answer"]["ask_again"] = true.into();
+            let mut back = has();
+            back["answer"]["ask_again"] = true.into();
+            let no = json!({"session": "ses_a", "party": 0});
+            let said = json!({"done": true, "reached": "conversation", "second_copy": true});
+            let steps = [
+                (0, json!({"all": "since the first request"})),
+                (0, has()),
+                (1, begin),
+                (60, back),
+                (100, begins("ses_b", &[Some("per_john")])),
+                says(110, "ses_b", "record", "rec_b", &json!({})),
+                (140, asks("POST", "/v1/withdrawals", &no, &said)),
+                (180, rests("ses_b", "record", "rec_b", "full")),
+            ];
+            let found = judged_by("waited-for", rules, &steps);
+            assert_eq!(found, Some("no-was-lost"), "{with:?}");
+        }
+    }
+
     /// The same report twice is one call, and only as long as nobody said anything of it.
     #[test]
     fn a_call_that_is_given_to_a_second_report_is_found() {
@@ -7686,11 +7765,10 @@ mod tests {
         }
     }
 
-    /// A name that is refused with `ask-again` goes onto no line. Who says no there for all calls says
-    /// it for that call, also if nothing before says that a release took the person off file. It is
-    /// the person who says it if the server takes the name later, or says that it was the person.
+    /// A name that is refused with `ask-again` goes onto its line when the person is on file again. So who
+    /// says no there for all calls after that says it for each of them, whatever the answer says of it.
     #[test]
-    fn a_no_of_a_line_whose_name_was_refused_is_for_its_call() {
+    fn a_no_of_a_line_whose_name_was_refused_is_for_all_calls_once_they_are_back() {
         let named = |is_refused: bool| {
             let john = json!({"taken_for": "per_john"});
             let mut named =
@@ -7699,7 +7777,7 @@ mod tests {
             named
         };
         for (name, is_refused, is_again, reached, expected) in [
-            ("refused", true, false, "conversation", false),
+            ("refused", true, false, "conversation", true),
             ("taken", false, false, "person", true),
             ("named again", true, true, "conversation", true),
             ("the answer says it", true, false, "person", true),
