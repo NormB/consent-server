@@ -94,7 +94,7 @@ class Server:
     """
 
     def __init__(self, url, report_token, ask_token, outbox, *, ca=None, program="consent-client", options=(), used_by="bot"):
-        self.url, self.report_token, self.ask_token, self.outbox = url, report_token, ask_token, pathlib.Path(outbox)
+        self.url, self.report_token, self.ask_token, self.outbox = url.rstrip("/"), report_token, ask_token, pathlib.Path(outbox)
         self.ca, self.program, self.options, self.used_by = ca, program, options, used_by
         self.being_sent = set()
 
@@ -102,8 +102,8 @@ class Server:
         ca = ["--ca", str(self.ca)] if self.ca else []
         return [str(self.program), what, "--url", self.url, *ca, "--token-file", str(token), *self.options]
 
-    async def post(self, path, body, within=TIMEOUT_S):
-        """Reports something. The answer, or Failed."""
+    async def post(self, path, body, within=TIMEOUT_S, *, whole=False):
+        """Reports something. The answer, or Failed. With `whole`, all of it has to be taken, as for a yes."""
         command = [*self.command("request", self.report_token), "POST", path, json.dumps(body)]
         try:
             process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -120,7 +120,7 @@ class Server:
                 await process.wait()
         text = text.decode(errors="replace").strip()
         # A no can count although something else in the report is wrong: then there is an answer too.
-        if process.returncode == 0 or answer.strip():
+        if process.returncode == 0 or (answer.strip() and not whole):
             try:
                 return json.loads(answer)
             except ValueError as error:
@@ -136,7 +136,7 @@ class Server:
             self.outbox.mkdir(mode=0o700, parents=True, exist_ok=True)
             new = os.open(name.with_suffix(".new"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(new, "w", encoding="utf-8") as file:
-                json.dump({"path": path, "body": body}, file)
+                json.dump({"url": self.url, "path": path, "body": body}, file)
             name.with_suffix(".new").rename(name)
         except OSError as error:
             log.error("a report cannot be kept, and is lost if the bot ends before it arrives: %s", error)
@@ -146,24 +146,55 @@ class Server:
         self.being_sent.add(name)
         return name
 
+    def refused(self, name, body):
+        """The server will never take it. A no is kept for somebody who looks: a yes may still stand without it."""
+        if "answers" not in body:
+            name.unlink(missing_ok=True)
+            return
+        aside = name.parent / "refused" / name.name
+        log.error("A NO WAS REFUSED by %s, and is kept: %s", self.url, aside)
+        try:
+            aside.parent.mkdir(mode=0o700, exist_ok=True)
+            name.rename(aside)
+        except OSError as error:  # then it stays where it is
+            log.error("%s: %s", name, error)
+
     async def send_rest(self):
-        """Sends what earlier calls left in the outbox, the oldest first. How many are left."""
+        """Sends what earlier calls left in the outbox, the oldest first. How many are left.
+
+        What is for another server stays, and a file that cannot be read gets the ending `.bad`.
+        """
         files = [name for name in sorted(self.outbox.glob("*.json")) if name not in self.being_sent]
+        others = 0
         for done, name in enumerate(files):
             try:
                 report = json.loads(name.read_text(encoding="utf-8"))
-                await self.post(report["path"], report["body"])
+                url, path, body = report["url"], report["path"], report["body"]
             except FileNotFoundError:
                 continue  # another bot has sent it
-            except (OSError, ValueError, KeyError, TypeError) as error:
+            except OSError as error:
                 log.error("%s: %s", name, error)
-                return len(files) - done
+                others += 1
+                continue
+            except (ValueError, KeyError, TypeError) as error:
+                log.error("A REPORT CANNOT BE READ, perhaps a no: %s.bad: %s", name, error)
+                with contextlib.suppress(FileNotFoundError):
+                    name.rename(f"{name}.bad")
+                continue
+            if url != self.url:
+                log.error("%s is for %s, and was not sent", name, url)
+                others += 1
+                continue
+            try:
+                await self.post(path, body)
             except Failed as error:
                 log.warning("%s: %s", name.name, error)
                 if not error.final:
-                    return len(files) - done
-            name.unlink(missing_ok=True)
-        return 0
+                    return others + len(files) - done
+                self.refused(name, body)
+            else:
+                name.unlink(missing_ok=True)
+        return others
 
 
 class Held:
@@ -375,7 +406,8 @@ class Call:
     def heard(self, line, words, ago_s):
         """Words from the track of this line alone. They began `ago_s` seconds ago.
 
-        While a question is open, they may come only from a recogniser on this machine.
+        While a question is open, they may come only from a recogniser on this machine. A spoken yes counts only if nobody
+        else is in the call: their voices come out of the loudspeaker too.
         """
         if line not in self.lines:
             return
@@ -387,7 +419,7 @@ class Call:
             lists = self.lists(question.text.language)
             if has(said, lists.get("no", ())):
                 self.no(line, [question.text.purpose], "speech")
-            elif self.yes_by_word and said in map(plain, lists.get("yes", ())):
+            elif self.yes_by_word and len(self.lines) == 1 and said in map(plain, lists.get("yes", ())):
                 self.yes(line, question, "speech")
         elif any(has(said, self.lists(language).get("stop", ())) for language in self.languages):
             self.no(line, ["record"] if "record" in self.purposes else None, "speech")
@@ -414,12 +446,13 @@ class Call:
 
     def joins(self, name, kind="human"):
         """Somebody came into the call. Everything is shut until the server has said yes again."""
+        if kind != "machine" or name in self.lines:
+            self.shut()
         if name in self.lines:
+            self.wanted.clear()  # who is there is in doubt, so nothing opens without a new yes
             raise ValueError("this line is there already: if they came back, they left before")
         place = self.lines[name] = self.count
         self.count += 1
-        if kind != "machine":
-            self.shut()
         self.report("parties", {"kind": kind, "leg": f"line-{place}", "since": iso(time.time())}, place)
 
     def known(self, name, kind):
@@ -483,12 +516,18 @@ class Call:
             except Failed as error:
                 log.warning("%s: %s", path.rpartition("/")[2], error)
                 if not error.final:
+                    if name:  # it can take long now, so it has to outlive a power cut. This may block, so not in the loop
+                        await asyncio.to_thread(on_disk, name)
                     await asyncio.sleep(AGAIN_S)
                     continue
                 self.wrong = True
+                if name:
+                    self.server.refused(name, body)
+            else:
+                if name:
+                    name.unlink(missing_ok=True)
             self.reports.popleft()
             if name:
-                name.unlink(missing_ok=True)
                 self.server.being_sent.discard(name)
         if self.wrong:
             self.shut()
@@ -509,7 +548,7 @@ class Call:
             if left <= 0 or is_stale():
                 raise Failed("it was too late")
             try:
-                return await self.server.post(path, body, min(left, TIMEOUT_S))
+                return await self.server.post(path, body, min(left, TIMEOUT_S), whole=True)
             except Failed as error:
                 if error.final or error.status in (401, 403) or end - time.monotonic() < AGAIN_S:
                     raise
@@ -580,6 +619,16 @@ class Call:
     def ends_with_a_yes(self, text):
         said = plain(text.says)
         return not said or any(f" {said}".endswith(f" {plain(one)}") for one in self.lists(text.language).get("yes", ()))
+
+
+def on_disk(name):
+    for one in (name, name.parent):
+        with contextlib.suppress(OSError):
+            file = os.open(one, os.O_RDONLY)
+            try:
+                os.fsync(file)
+            finally:
+                os.close(file)
 
 
 def iso(at):

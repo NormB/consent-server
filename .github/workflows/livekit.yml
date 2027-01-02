@@ -1,0 +1,33 @@
+name: LiveKit Agents
+
+# Installs the newest LiveKit Agents and compares its defaults with those that
+# examples/livekit/bot.py was written for: once a week, by hand, and when a
+# change touches the example. It is no required check: a new version of LiveKit
+# must not stop a change. No voice is sent, and no account is needed.
+on:
+  schedule:
+    - cron: '47 6 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths: ['examples/livekit/**', 'examples/consent_bot.py', 'scripts/check_livekit.py', '.github/workflows/livekit.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: livekit-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  defaults:
+    name: defaults of LiveKit Agents
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the newest one
+        run: python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install --quiet livekit-agents
+      - name: Compare the defaults
+        run: '"$RUNNER_TEMP/venv/bin/python" scripts/check_livekit.py'

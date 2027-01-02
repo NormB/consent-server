@@ -19,7 +19,7 @@ fixed list that a program on your machine has heard. Everything else is a no: si
 
 | The bot asks | Purpose in the rules | Before the yes |
 |---|---|---|
-| "May I send your voice to a speech service, to answer you?" | `assist` | Nobody gets the voice. The bot throws it away |
+| "May I send your voice to a speech service, to answer you?" | `assist` | Nobody else gets the voice. The bot throws it away. Only with [a spoken yes](#spoken), a program on your machine listens |
 | "May we also record this call?" | `record` | Nothing is written down |
 
 They are two, because somebody can want the bot and no recording. If you keep the **words** of the call, for example in a database or in the
@@ -86,7 +86,7 @@ livekit-server --dev
 ```sh
 git clone --depth 1 https://github.com/NormB/consent-server
 python3 -m venv venv
-venv/bin/pip install livekit-agents
+venv/bin/pip install livekit-agents==1.9.8
 export LIVEKIT_URL=ws://127.0.0.1:7880 LIVEKIT_API_KEY=devkey LIVEKIT_API_SECRET=secret
 venv/bin/python consent-server/examples/livekit/bot.py dev
 ```
@@ -190,7 +190,7 @@ language model and your voice go in at `YOUR BOT`.
 
 If your menu needs the star, take another key, with `stop_key`, and say it in the text.
 
-### A spoken yes
+### A spoken yes {#spoken}
 
 It is off at first. With `yes_by_word=True`, give `call.heard(line, words, ago_s)` the words of a recogniser **on your machine**, from the
 track of this one person. `ago_s` says how long ago the words began. An outside service cannot do this: it would have the voice before the yes.
@@ -198,6 +198,10 @@ track of this one person. `ago_s` says how long ago the words began. An outside 
 - **Only a whole answer counts as yes,** such as "yes", "yes please" or "I agree". A "no" anywhere is a no, so "no problem" is a no too.
 - **The bot can hear itself,** through a loudspeaker, and its question has the word "yes" in it. So nothing counts until half a second after the last
   sound of the bot, and no text may end with an answer for yes.
+- **With two people in the call, no spoken yes counts,** as the voice of one comes out of the loudspeaker of the other. Then only the key does. A
+  spoken no counts always.
+- **Your AI has to be silent while a question is open,** as it could say "yes" itself. The example switches its voice off. If your bot makes any other
+  sound then, put it into `with call.playing():`.
 - **The recogniser needs a word for "something else".** Otherwise it hears one of its words in each noise. The example takes
   [Vosk](https://alphacephei.com/vosk/models) with `[unk]`: `pip install vosk`, and the folder of a model in `WORDS_MODEL`.
 - The lists are there for English, German, Spanish and French. You can bring your own with `words`.
@@ -207,13 +211,19 @@ for a yes.
 
 ### With LiveKit
 
-- `record=False` when the session starts. LiveKit Cloud records sessions if you leave it out, and this
+- **Take the version that we tried, `livekit-agents==1.9.8`.** What follows are its defaults, and another version can have new ones. Look at each new
+  version before you take it.
+- `record=False` when the session starts. If you leave it out, LiveKit Cloud can record the session, by the setting of your project, and this
   [cannot be changed in the middle](https://docs.livekit.io/reference/agents/session-recording-options).
 - `pre_connect_audio=False`. Otherwise the bot gets sound from before the yes.
 - `turn_handling` with `"turn_detection": "stt"` and `"interruption": {"mode": "vad"}`, as in the example. If you leave them out, the session
   asks a service of LiveKit Cloud when somebody has finished, also from a server of your own. We saw it in the log. If you want that
   service, it belongs into your first question.
-- With LiveKit Cloud the voice goes through their servers, as through a telephone company. With a LiveKit server of your own it does not.
+- `text_output=False`. Otherwise the words of the caller go into the room as text.
+- After a no, `session.interrupt()` and `session.clear_user_turn()`, as in the example. `may` stops new sound, but what your AI has heard before the no
+  would still be answered.
+- With LiveKit Cloud the voice goes through their servers before any yes. Whether that needs more is [question 3](#law). With a LiveKit server of your
+  own it does not.
 - A recording by [Egress](https://docs.livekit.io/transport/media/ingress-egress/egress/) is not behind `may`. Start it after the yes, and stop it
   in `on_change`.
 
@@ -231,6 +241,9 @@ speech service. We have not tried Pipecat.
 - **A no that did not arrive lies in the folder `outbox`,** one small file for each, which only the user of the bot can read. It has the name of the call
   and the time, and no name and no number. It is deleted when it has arrived. The next call sends it. If no call comes, a timer should:
   `python3 consent_bot.py --url ... --token-file phone.token outbox`. In the bot itself the no works at once, in any case.
+- **Watch the log for `A NO WAS REFUSED` and `A REPORT CANNOT BE READ`.** The server did not take a no, for example because it was restored from an
+  older copy. Then a yes can still stand. The file is kept in `outbox/refused`, or has the ending `.bad`. Somebody has to look at it,
+  [stop the use](@/docs/stop.md), and delete the file.
 - **The bot has two tokens:** `phone.token` may report, and `recorder.token` may ask. In one program this is order, and no wall: code that your AI can
   run freely can read both. So let it run no code in the bot.
 - **When the server goes away in a call,** the bot goes on with the yes that it has, for at most a minute. Then it stops, and says so.
@@ -239,13 +252,18 @@ speech service. We have not tried Pipecat.
   service cannot, for the rest of this call: for every use but the recording, the server wants the answer of those who have left too.
 - **When a person takes the call,** `hand_over` ends what the bot does, and returns the name of the call. Whoever records from then on
   [asks for themselves](@/docs/recorder.md).
-- **The command lines of `consent-client`** have the name of the call in them. Other users of the same machine can see them.
+- **The command lines of `consent-client`** have the whole report in them: the name of the call, the answers, the times, and the Call-ID of the telephone
+  company if you give it. Other users of the same machine can see them. So let the bot run on a machine, or in a container, of its own.
+- **Whoever knows the ten digits can stop the use, and have the call deleted.** So the example does not write them into the log, and reads them
+  only if nobody else is in the call.
+- **When the first caller leaves,** the bot of the example leaves too, also if others stay.
 
 ## Questions for somebody who knows the law {#law}
 
 1. Does the live use by a speech service need consent, or is there another ground?
 2. May a program on your machine listen for a "yes" before the yes? If you are not sure, take the keys alone.
-3. In which country is your speech service, and what may it do with the voice?
+3. In which country is your speech service, and what may it do with the voice? The same for a service such as LiveKit Cloud, which the voice goes
+   through before any yes.
 4. What do you have to say about the machine that they talk to?
 5. May you refuse the call after a no? And what has to happen with what was said before a later no?
 

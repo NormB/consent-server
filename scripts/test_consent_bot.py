@@ -251,6 +251,12 @@ class Courses(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await self.ask(call, RECORD, another_sound, tries=1, wait_s=1), "unclear")
 
+    async def test_with_two_in_the_call_a_spoken_yes_is_none_and_a_no_is_one(self):
+        call = await self.call("caller", "colleague", yes_by_word=True)
+        self.assertEqual(await self.say(call, RECORD, "yes"), "unclear")
+        self.assertEqual(await self.say(call, RECORD, "no"), "no")
+        self.assertEqual(await self.ask(call, RECORD, lambda: call.key("caller", "1")), "yes")
+
     async def test_a_text_that_ends_with_a_yes_is_refused(self):
         call = await self.call(yes_by_word=True)
         for says in ("", "If you agree, say yes.", "Press 2 for no. Or say: I agree!"):
@@ -346,6 +352,14 @@ class Courses(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(call.may("record"))
         await call.delivered()
         self.assertEqual(self.trial.may(call, "record"), ["no-record"])
+
+    async def test_a_name_that_joins_twice_shuts_it_for_good(self):
+        call = await self.call()
+        await self.agreed(call, RECORD)
+        with self.assertRaises(ValueError):
+            call.joins("caller")
+        self.assertFalse(call.may("record"))
+        self.assertFalse(await call.look("record"))
 
     async def test_it_opens_again_when_whoever_did_not_answer_has_left(self):
         call = await self.call()
@@ -472,6 +486,7 @@ class Courses(unittest.IsolatedAsyncioTestCase):
             [file] = self.waiting()
             self.assertEqual(file.stat().st_mode & 0o777, 0o600)
             self.assertEqual(sorted(json.loads(file.read_text())["body"]), ["answers", "at", "by", "party"])
+            self.assertEqual(json.loads(file.read_text())["url"], self.trial.url)
             self.assertEqual(await self.ask(call, RECORD, lambda: call.key("caller", "1")), "not-noted")
         finally:
             self.trial.start()
@@ -502,6 +517,49 @@ class Courses(unittest.IsolatedAsyncioTestCase):
         await self.call()
         await self.until(lambda: not self.waiting())
         self.assertEqual(self.trial.may(call, "record"), ["refused"])
+
+    async def test_a_bad_file_and_one_for_another_server_stop_no_other_no(self):
+        call = await self.call()
+        await self.agreed(call, RECORD)
+        outbox = pathlib.Path(self.server.outbox)
+        (outbox / "0.json").write_text("")
+        (outbox / "1.json").write_text('{"url": "https://other.example.com", "path": "/v1/sessions/x/evidence", "body": {"answers": {}}}')
+        self.trial.stop()
+        try:
+            call.key("caller", "*")
+            await call.end(wait_s=0.5)
+        finally:
+            self.trial.start()
+        self.assertEqual(await self.server.send_rest(), 1)
+        self.assertEqual(sorted(one.name for one in outbox.iterdir()), ["0.json.bad", "1.json"])
+        self.assertEqual(self.trial.may(call, "record"), ["refused"])
+
+    async def test_a_no_that_is_refused_is_kept(self):
+        call = await self.call()
+        call.session = "ses_" + "A" * 22  # the server does not know it
+        with self.assertLogs("consent_bot", "ERROR") as log:
+            call.key("caller", "*")
+            call.no("caller", ["record"])
+            await call.delivered()
+            name = self.server.keep("/v1/sessions/ses_" + "B" * 22 + "/evidence", {"party": 0, "answers": {"record": False}})
+            self.server.being_sent.discard(name)
+            self.assertEqual(await self.server.send_rest(), 0)
+        self.assertIn(self.trial.url, log.output[0])
+        self.assertEqual(self.waiting(), [])
+        kept = list((pathlib.Path(self.server.outbox) / "refused").iterdir())
+        self.assertIn("record", json.loads(kept[-1].read_text())["body"]["answers"])
+        self.assertEqual(len(kept), 3 if call.purposes else 2)
+
+    async def test_a_yes_needs_an_answer_without_an_error(self):
+        program = pathlib.Path(self.server.outbox) / "program"
+        program.write_text("#!/bin/sh\necho '{\"session\": \"ses_x\"}'; exit 1\n")
+        program.chmod(0o700)
+        self.server.program = program
+        self.assertEqual(await self.server.post("/v1/x", {}), {"session": "ses_x"})
+        with self.assertRaises(bot.Failed):
+            await self.server.post("/v1/x", {}, whole=True)
+        call = bot.Call(self.server)
+        self.assertFalse(await call.begin(["caller"], within=1))
 
     async def test_the_command_sends_what_was_left(self):
         call = await self.call()

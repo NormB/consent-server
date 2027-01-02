@@ -10,6 +10,7 @@ yours in its place, at YOUR BOT.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -34,6 +35,8 @@ MODEL = os.environ.get("WORDS_MODEL")  # the folder of a model of Vosk: then a s
 
 SAYS = json.loads((HERE / "sounds/words.json").read_text(encoding="utf-8"))
 QUESTIONS = [Text(f"{purpose}-en", 1, "en", purpose, SAYS[f"{purpose}-en"]) for purpose in ("assist", "record")]
+# Without these two, LiveKit asks a service of its cloud when somebody has finished, also from a server of your own.
+TURNS = {"turn_detection": "stt", "interruption": {"mode": "vad"}}
 KINDS = rtc.ParticipantKind
 KIND = {
     KINDS.PARTICIPANT_KIND_STANDARD: "human",
@@ -91,18 +94,29 @@ class Recorder:
 
 
 class Gate(AudioInput):
-    """Stands before all of the session and the recorder. Each piece of sound goes on only if there is a yes now."""
+    """Stands before all of the session and the recorder. Each piece of sound goes on only if there is a yes now.
+
+    If the bot was busy, sound from before the yes can still wait in front of the gate. Such pieces come at once, and new ones
+    have to be waited for. So each gate opens after three pieces in a row that were new.
+    """
 
     def __init__(self, source, call, recorder):
         super().__init__(label="consent", source=source)
-        self.call, self.recorder = call, recorder
+        self.call, self.recorder, self.new = call, recorder, {"assist": 0, "record": 0}
 
     async def __anext__(self):
         while True:
+            begin = time.monotonic()
             frame = await super().__anext__()
-            if self.call.may("assist"):
-                if self.call.may("record"):
-                    self.recorder.write(frame)
+            waited = time.monotonic() - begin > 0.002
+            for purpose, new in self.new.items():
+                if not self.call.may(purpose):
+                    self.new[purpose] = 0
+                elif new < 3:
+                    self.new[purpose] = new + 1 if waited else 0
+            if self.new["record"] == 3:
+                self.recorder.write(frame)
+            if self.new["assist"] == 3:
                 return frame
 
 
@@ -114,7 +128,8 @@ class Speaker:
 
     async def publish(self):
         track = rtc.LocalAudioTrack.create_audio_track("questions", self.source)
-        await self.room.local_participant.publish_track(track)
+        publication = await self.room.local_participant.publish_track(track)
+        await publication.wait_for_subscription()  # before that nobody hears a question
 
     async def play(self, *names):
         """Returns when it was played to its end."""
@@ -150,7 +165,8 @@ class Words:
         recogniser = vosk.KaldiRecognizer(self.model, self.RATE, self.grammar)
         recogniser.SetWords(True)
         fed = 0.0
-        async for event in rtc.AudioStream(track, sample_rate=self.RATE, num_channels=1):
+        # If this machine is too slow, old sound is dropped: a word has to be known soon after it was said.
+        async for event in rtc.AudioStream(track, sample_rate=self.RATE, num_channels=1, frame_size_ms=100, capacity=3):
             fed += event.frame.duration
             if await asyncio.to_thread(recogniser.AcceptWaveform, bytes(event.frame.data)):
                 found = json.loads(recogniser.Result())
@@ -164,6 +180,7 @@ class Words:
 class Conversation:
     def __init__(self, ctx):
         self.ctx, self.room, self.events, self.session = ctx, ctx.room, asyncio.Queue(), None
+        self.caller = None
         server = Server(URL, TRIAL / "phone.token", TRIAL / "recorder.token", TRIAL / "outbox", ca=TRIAL / "tls/ca.pem", used_by="bot")
         self.call = Call(server, yes_by_word=bool(MODEL), on_change=self.changed)
         self.recorder, self.speaker = Recorder(TRIAL / "recordings"), Speaker(ctx.room)
@@ -185,7 +202,12 @@ class Conversation:
         for task in self.tasks:
             task.cancel()
         self.recorder.stop()
-        await self.call.end()
+        # If others go on with the call, only the bot has left.
+        others = [name for name in self.people() if self.caller and name != self.caller.identity]
+        await (self.call.hand_over() if others else self.call.end())
+
+    def people(self):
+        return [one.identity for one in self.room.remote_participants.values() if KIND.get(one.kind) != "machine"]
 
     async def run(self, caller):
         self.caller = caller
@@ -210,7 +232,7 @@ class Conversation:
                 self.events.put_nowait(name)
         said = None
         while True:
-            # Whoever came, or None if only a yes has ended.
+            # Whoever came, or None if something has opened or shut.
             who = {await self.events.get()}
             while not self.events.empty():
                 who.add(self.events.get_nowait())
@@ -226,48 +248,68 @@ class Conversation:
             if state == said and not answer:
                 continue
             said, texts = state, [state]
-            if answer and state in ("recording", "hearing") and (digits := self.call.reference(name)):
-                log.info("the number of this call for %s: %s", name, digits)
+            # Whoever knows these digits can stop the use, so they are not in the log, and nobody else may hear them.
+            if answer and state in ("recording", "hearing") and len(self.people()) == 1 and (digits := self.call.reference(name)):
                 texts += ["number", *digits]
             self.saying = self.start(self.speaker.play(*texts))
             await asyncio.wait({self.saying})
 
     async def ask(self, name):
         """Each question, until there is one without a yes."""
-        for question in QUESTIONS:
-            answer = await self.call.ask(name, question, lambda question=question: self.speaker.play(question.id))
-            log.info("%s: %s", question.id, answer)
-            if answer != "yes":
-                break
+        if self.session:
+            # A "yes" of your AI could come back from a loudspeaker. So it is silent as long as a question is open.
+            self.silence()
+            self.session.output.set_audio_enabled(False)
+        try:
+            for question in QUESTIONS:
+                answer = await self.call.ask(name, question, lambda question=question: self.speaker.play(question.id))
+                log.info("%s: %s", question.id, answer)
+                if answer != "yes":
+                    break
+        finally:
+            if self.session:
+                self.silence()
+                self.session.output.set_audio_enabled(True)
         # The first answer that is missing decides what the bot says.
         return answer
 
     async def listen(self):
         """YOUR BOT: the speech service, the language model and the voice go in here."""
-        # Without these two, LiveKit asks a service of its cloud when somebody has finished, also from a server of your own.
-        turns = {"turn_detection": "stt", "interruption": {"mode": "vad"}}
-        self.session = AgentSession(stt=StandIn(), turn_handling=turns)
+        self.session = AgentSession(stt=StandIn(), turn_handling=TURNS)
         self.session.input.set_audio_enabled(False)  # until the gate is there
         options = room_io.AudioInputOptions(pre_connect_audio=False)  # that is sound from before the yes
         await self.session.start(
             Agent(instructions=""),
             room=self.room,
             record=False,  # LiveKit Cloud would record the session, and could not stop after a no
-            room_options=room_io.RoomOptions(audio_input=options, participant_identity=self.caller.identity),
+            # Without text_output=False, the words of the caller go into the room as text.
+            room_options=room_io.RoomOptions(audio_input=options, text_output=False, participant_identity=self.caller.identity),
         )
         self.session.input.audio = Gate(self.session.input.audio, self.call, self.recorder)
         self.session.input.set_audio_enabled(True)
+
+    def silence(self):
+        """Your AI stops to speak, and what it has heard but not answered yet is thrown away."""
+        with contextlib.suppress(RuntimeError):  # the session has ended
+            self.session.interrupt(force=True)
+            self.session.clear_user_turn()
 
     def changed(self, purpose, is_open):
         log.info("%s: %s", purpose, "open" if is_open else "shut")
         if not is_open:
             self.recorder.stop()
-            if self.saying:
-                self.saying.cancel()  # it is not true any more
-            self.events.put_nowait(None)
+            if purpose == "assist" and self.session:
+                self.silence()
+        if self.saying:
+            self.saying.cancel()  # it is not true any more
+        self.events.put_nowait(None)  # the bot says what is true now
 
     def pressed(self, person, digit):
-        if person and not self.call.key(person.identity, digit) and digit == "0" and not self.call.questions:
+        if not person:
+            if digit == self.call.stop_key:  # somebody said no, and LiveKit does not know who
+                for name in self.people():
+                    self.call.no(name)
+        elif not self.call.key(person.identity, digit) and digit == "0" and not self.call.questions:
             self.events.put_nowait(person.identity)  # your own menu: here they want to be asked again
 
     def came(self, person):
@@ -277,10 +319,11 @@ class Conversation:
             self.events.put_nowait(person.identity)
 
     def went(self, person):
-        if any(KIND.get(one.kind) != "machine" for one in self.room.remote_participants.values()):
+        # The bot is there for the first caller. It leaves with them, also if others stay.
+        if self.people() and person.identity != self.caller.identity:
             self.call.leaves(person.identity)
         else:
-            self.ctx.shutdown()  # nobody is left
+            self.ctx.shutdown()
 
     def subscribed(self, track, person):
         if track.kind == rtc.TrackKind.KIND_AUDIO:
