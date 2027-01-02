@@ -50,6 +50,10 @@ where to read more.
   - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
   - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
 
+## [consent-server 0.5.1] - 2027-01-02
+
+This release contains security fixes. Install it.
+
 ### Fixed
 
 - **`consent-server`: after a restore, a corrected name brings no older yes into that call.**

@@ -52,16 +52,16 @@ a unit in `/etc/systemd/system`, from an installation by hand, go before those o
 
 ```bash
 arch=$(dpkg --print-architecture)
-gh release download consent-server-v0.5.0 --repo NormB/consent-server
+gh release download consent-server-v0.5.1 --repo NormB/consent-server
 sha256sum -c --ignore-missing SHA256SUMS
-sudo apt install "./consent-server_0.5.0-1_$arch.deb"
+sudo apt install "./consent-server_0.5.1-1_$arch.deb"
 ```
 
 **The archive** also has the unit, the licenses of everything in the program, and beside it a
 list of its crates (SBOM, CycloneDX):
 
 ```bash
-name=consent-server-0.5.0-$(uname -m)-unknown-linux-musl
+name=consent-server-0.5.1-$(uname -m)-unknown-linux-musl
 tar -xzf "$name.tar.gz"
 sudo install "$name/consent-server" /usr/local/bin/
 ```
