@@ -452,7 +452,7 @@ class Courses(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(call.may("short"))
             await self.until(lambda: not call.may("short"), AGE_S + 1)
             self.assertLess(time.monotonic() - begin, AGE_S)
-            self.assertEqual(self.changes[-1], ("short", False))
+            await self.until(lambda: self.changes[-1] == ("short", False), 1)
         finally:
             self.trial.start()
 
