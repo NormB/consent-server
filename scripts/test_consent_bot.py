@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 PATH = pathlib.Path(__file__).resolve().parent.parent / "examples/consent_bot.py"
 SPEC = importlib.util.spec_from_file_location("consent_bot", PATH)
@@ -307,6 +308,20 @@ class Courses(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(("record", True), self.changes)
         self.assertEqual(self.trial.may(call, "record"), ["refused"])
 
+    async def test_a_no_while_the_yes_is_fetched_wins(self):
+        call = await self.call()
+        fetch = bot.Held.start
+
+        async def start(*what):
+            held = await fetch(*what)
+            call.key("caller", "*")
+            return held
+
+        with unittest.mock.patch.object(bot.Held, "start", start):
+            self.assertEqual(await self.ask(call, RECORD, lambda: call.key("caller", "1")), "no")
+        self.assertFalse(call.may("record"))
+        self.assertEqual(self.changes, [])
+
     # Who is there
 
     async def test_somebody_who_joins_shuts_it_until_they_agree(self):
@@ -320,6 +335,17 @@ class Courses(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.trial.may(call, "record"), ["no-record"])
         self.assertEqual(await self.ask(call, RECORD, lambda: call.key("colleague", "2"), line="colleague"), "no")
         self.assertFalse(call.may("record"))
+
+    async def test_nothing_opens_before_the_server_knows_who_joined(self):
+        call = await self.call()
+        await self.agreed(call, RECORD)
+        with unittest.mock.patch.object(self.server, "post", side_effect=bot.Failed("no answer")):
+            call.joins("colleague")
+            self.assertIs(self.trial.may(call, "record"), True)
+            self.assertFalse(await call.look("record"))
+            self.assertFalse(call.may("record"))
+        await call.delivered()
+        self.assertEqual(self.trial.may(call, "record"), ["no-record"])
 
     async def test_it_opens_again_when_whoever_did_not_answer_has_left(self):
         call = await self.call()
