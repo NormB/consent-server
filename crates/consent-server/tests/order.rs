@@ -5234,13 +5234,16 @@ fn a_hold_stays_in_the_stop_log_while_the_copy_lacks_its_call() {
 /// the same person, for all calls or for one, does not take its place while the dispute is open.
 #[test]
 fn a_dispute_about_one_call_lets_no_yes_take_the_place_of_a_lost_one() {
-    for (is_closed, is_for_all, outcome) in [
-        (false, true, "same-person"),
-        (false, false, "other-person"),
-        (true, true, "other-person"),
-        (true, false, "same-person"),
+    for (is_closed, is_for_all, outcome, is_in_copy) in [
+        (false, true, "same-person", false),
+        (false, false, "other-person", false),
+        (true, true, "other-person", false),
+        (true, false, "same-person", false),
+        (false, true, "same-person", true),
+        (false, false, "other-person", true),
+        (true, true, "same-person", true),
     ] {
-        let text = format!("{is_closed}-{is_for_all}-{outcome}");
+        let text = format!("{is_closed}-{is_for_all}-{outcome}-{is_in_copy}");
         let mut server = server(&format!("no-other-yes-{text}"));
         let [first, disputed, later] = [(); 3].map(|()| {
             let call = server.call(Some(JOHN), JOHNS_NUMBER);
@@ -5256,13 +5259,17 @@ fn a_dispute_about_one_call_lets_no_yes_take_the_place_of_a_lost_one() {
             send(&server, call, &yes).expect("filed");
             server.advance(MINUTE);
         };
+        // The dispute can be older than both of these and the backup. Then it leaves the first one alone.
+        let opened = is_in_copy.then(|| dispute(&server, &disputed, 0));
+        server.advance(MINUTE);
         agree(if is_for_all { &first } else { &later }, is_for_all);
+        assert!(server.is_yes(&later, "record"), "{text}");
         let older = copy(&mut server);
         let mut yes = said(&server.time(), 0, "record", true);
         yes["scope"] = "all".into();
         send(&server, &disputed, &yes).expect("filed");
         server.advance(MINUTE);
-        let open = dispute(&server, &disputed, 0);
+        let open = opened.unwrap_or_else(|| dispute(&server, &disputed, 0));
         let why = json!([{"code": "disputed", "party": 0}]);
         assert_eq!(server.ask(&later, "record")["reasons"], why, "{text}, in use");
         server.advance(MINUTE);
@@ -5286,6 +5293,55 @@ fn a_dispute_about_one_call_lets_no_yes_take_the_place_of_a_lost_one() {
         close(&server, &open, &json!({"outcome": outcome, "calls": calls})).expect("closed");
         assert_eq!(server.ask(&later, "record")["allow"], true, "{text}, closed");
     }
+}
+
+/// Each dispute about one call of a person stops what they said before a restore, also after a second one
+/// and if it is opened after it. One about a call that began after it stops that call only. Nobody else is
+/// stopped, and with the last one it ends.
+#[test]
+fn a_yes_from_before_a_restore_waits_for_each_dispute_about_one_call() {
+    let mut server = server("waits-for-each");
+    server.put(JANE, &json!([]));
+    let call_of = |server: &Server, person: &str| {
+        let call = server.call(Some(person), JOHNS_NUMBER);
+        server.advance(MINUTE);
+        call
+    };
+    let [one, other, third] = [(); 3].map(|()| call_of(&server, JOHN));
+    let [his, hers] = [JOHN, JANE].map(|person| {
+        let call = call_of(&server, person);
+        server.press(&call, 0, &json!({"record": true})).expect("filed");
+        call
+    });
+    let first = dispute(&server, &one, 0);
+    server.advance(MINUTE);
+    let older = copy(&mut server);
+    let second = dispute(&server, &other, 0);
+    server.advance(MINUTE);
+    assert!(server.is_yes(&his, "record"));
+    let restore = |server: &mut Server| {
+        server.restart(|files| files.restore(&older));
+        server.advance(MINUTE);
+    };
+    let counts = |server: &Server| [&his, &hers].map(|call| server.is_yes(call, "record"));
+    let body = json!({"outcome": "same-person"});
+    restore(&mut server);
+    assert_eq!(counts(&server), [false, true]);
+    close(&server, &first, &body).expect("closed");
+    assert_eq!(counts(&server), [false, true], "the other one is open");
+    server.advance(MINUTE);
+    restore(&mut server);
+    assert_eq!(counts(&server), [false, true], "after one more restore");
+    close(&server, &second, &body).expect("closed");
+    assert_eq!(counts(&server), [true, true]);
+    let later = dispute(&server, &third, 0);
+    assert_eq!(counts(&server), [false, true], "opened after it");
+    close(&server, &later, &body).expect("closed");
+    assert_eq!(counts(&server), [true, true]);
+    let new = call_of(&server, JOHN);
+    dispute(&server, &new, 0);
+    assert_eq!(counts(&server), [true, true], "nothing of this call can be lost");
+    assert!(!server.is_yes(&new, "record"));
 }
 
 /// Without an earlier yes of the same person, what they agree to after the restore counts.

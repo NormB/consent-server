@@ -103,7 +103,8 @@ mv backup/store-key store-key.copy
 While the server is stopped, no recorder gets a yes. So do it when there are few calls.
 
 **How old may a backup be?** With [`record_days`](@/docs/rules.md#how-long-it-is-kept), not older than these days and a year. The stop log does
-not keep a no for longer, and the server does not notice that it is missing. Better take the newest backup that is good, and make one each day.
+not keep a no for longer, and the server does not notice that it is missing. Every answer is no
+until you [confirm the clock](@/docs/service.md#clock), but that is so after any backup older than a week. Better take the newest backup that is good, and make one each day.
 
 Is the backup readable? This looks at each entry and each signature:
 
@@ -166,8 +167,8 @@ name for the time since the last restore. When it changes, recorders throw away 
   more does not count there again. Ask once more.
 - **For one day, a NO that comes from a known contact opens a [dispute](@/docs/disputes.md).** The server cannot tell any more
   which question it belongs to. So look at `./as staff GET /v1/holds`.
-- **A dispute about one call stops more here.** If it came after the backup, no earlier yes of the same person counts in any call until your
-  staff close it: [why](#dispute-after-restore).
+- **A dispute about a call from before the restore stops more here,** whenever it was opened. Until your staff close it, no yes counts in any call
+  that the same person gave before the restore: [why](#dispute-after-restore).
 - **If the machine lost its power,** what came in the last ten minutes before that can be missing.
 
 ### If a dispute is open {#dispute-after-restore}
@@ -176,6 +177,8 @@ A dispute about one call reaches each yes that was said in it, also one for all 
 the dispute reached. So until your staff [close it](@/docs/disputes.md#close-it), the answer is `disputed` for each yes that the same person gave
 before the restore, in each call.
 
+- **It makes no difference when the dispute was opened,** before the backup or later. Only the call counts: a dispute about a call that began
+  after the restore stops that one alone. A crash after which `server.log` says that acts were done again counts as a restore.
 - **You need to do nothing for that.** `./as staff GET /v1/holds` shows the dispute, and in `session` the call that it is about. That call can
   be one that is lost.
 - **Asking once more does not help** where such a yes reaches the call, for example one for all calls. Where there is none, a new yes counts.

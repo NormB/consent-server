@@ -2663,16 +2663,18 @@ const IS_ABOUT: &str = "(
         WHERE p.session = r.session AND p.place = r.party AND p.person = x.person))
 )";
 
-/// Whether an open dispute about one call was done again after a restore or a release, and the record `r`
-/// is of the same person and was there before. What the dispute reached can be lost, and then this must
-/// not take its place. Its entry in the journal has another time than the dispute. It keeps no data.
-const CAN_STAND_FOR_LOST: &str = "EXISTS (
-    SELECT 1 FROM dispute x INDEXED BY dispute_open
-    JOIN event o ON coalesce(o.body ->> '$.decision', o.body ->> '$.dispute') = +x.id
-    WHERE x.closed IS NULL AND x.session IS NOT NULL AND o.time != x.time AND r.seq < o.seq
-        AND (r.person = x.person OR (r.person IS NULL AND EXISTS (
-            SELECT 1 FROM party p
-            WHERE p.session = r.session AND p.place = r.party AND p.person = x.person))))";
+/// Whether the record `r` is from before the last restore, and its person has an open dispute about one
+/// call that is from before it too, or not here. What that dispute reached can be lost, and then this must
+/// not take its place. It keeps no data.
+const CAN_STAND_FOR_LOST: &str = "(
+    r.seq < (SELECT coalesce(max(since), 0) FROM epoch WHERE restored IS NOT 0)
+    AND EXISTS (SELECT 1 FROM dispute x INDEXED BY dispute_open
+        WHERE x.closed IS NULL AND x.session IS NOT NULL
+            AND (r.person = x.person OR (r.person IS NULL AND EXISTS (
+                SELECT 1 FROM party p
+                WHERE p.session = r.session AND p.place = r.party AND p.person = x.person)))
+            AND NOT EXISTS (SELECT 1 FROM session c WHERE c.id = x.session AND c.began > (
+                SELECT restored FROM epoch WHERE restored IS NOT 0 ORDER BY since DESC LIMIT 1))))";
 
 /// The yeses for all calls in the dispute `?1` that were given in a call that is deleted. If it
 /// was somebody else, nobody can say of these who gave them. So they are no yes any more, and still
