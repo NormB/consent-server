@@ -1458,6 +1458,22 @@ mod tests {
         std::fs::remove_dir_all(&place).expect("removed");
     }
 
+    /// The erasure of a release has each no once, also if it knows one of the acts of here already.
+    #[test]
+    fn an_erasure_of_a_release_has_each_no_once() {
+        let (place, mut store) = store("each-no-once");
+        let john = person_code(&store.keys, "john");
+        let (known, new) = (no_of("john", "record"), no_of("john", "share"));
+        store.stop(1000, &[known.clone(), new], |_| Ok(())).expect("filed");
+        let known = (Vec::new(), noes_in(known), Vec::new());
+        let act = store.erase_torn(&john, (false, false), known, &[]).expect("an act");
+        let Act::Erase { noes, .. } = act else { panic!("an erasure") };
+        let noes: Vec<_> = noes.iter().map(|no| no.what.handle.as_str()).collect();
+        assert_eq!(noes, ["rec_john_record", "rec_john_share"]);
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
     #[test]
     fn somebody_else_is_found_for_one_person_and_one_line() {
         let act = was_not("john", &[("call", 0)]);
@@ -1466,5 +1482,11 @@ mod tests {
             assert!(!act.takes_name_from(code, line), "{code} {line:?}");
         }
         assert!(!taken_for("call", 0, "john").takes_name_from("john", ("call", 0)));
+        // One that does not say the lines is about each line of its calls.
+        let mut act = act;
+        let Act::DisputeClosed { lines, .. } = &mut act else { panic!("a closed dispute") };
+        *lines = None;
+        assert!(act.takes_name_from("john", ("call", 1)));
+        assert!(!act.takes_name_from("john", ("other", 0)));
     }
 }

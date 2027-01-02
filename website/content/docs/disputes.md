@@ -71,7 +71,7 @@ cat dispute.json
 
 `held` tells the recorder to delete nothing, because the recording can show who it was. **This stops every call in the
 name of `cust-17`,** and not only this one: if somebody used the name once, they can have done it before. If the
-call has no `taken_for`, only this call stops.
+call has no `taken_for`, only this call stops. After a restore, a dispute about one call can reach less: [what to do then](@/docs/restore.md#dispute-after-restore).
 
 ## Look at it
 

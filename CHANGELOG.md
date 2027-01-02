@@ -138,6 +138,11 @@ This release contains security fixes. Install it.
   - Effect: After the release the line gets it if the stop log knows them, else when they are on file. Their no then counts.
   - Limit: If two names came for one line, the call can be no for good, and `GET /v1/holds` has it.
   - Docs: [Restore](https://consent-server.com/docs/restore/)
+- **`consent-server`: after a restore, a dispute about one call can stop only that call.**
+  - Effect: If a yes for all calls was said in it and is lost, each other yes of this person counts until staff act.
+  - Do: After a restore look at `GET /v1/holds`. For each open dispute with a `session`, open one more without `about`.
+  - Limit: It needs a call that the copy has, with a line that was taken for this person.
+  - Docs: [If a dispute is open](https://consent-server.com/docs/restore/#dispute-after-restore)
 - **`consent-server`: after a release that loses acts, calls deleted since then are on hold.**
   - Effect: `GET /v1/holds` has them with the reason `can-be-lost`, and calls with an erasure that no recorder confirmed. Also after a backup.
   - Do: Look at each. Leave the hold on if the recording has to be kept, and end it with this reason if not.

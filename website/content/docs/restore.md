@@ -155,7 +155,7 @@ name for the time since the last restore. When it changes, recorders throw away 
 {"allow":false,"reasons":[{"code":"refused","party":0}]}
 ```
 
-**The no is there, and you decided nothing.** Four things are different from before:
+**The no is there, and you decided nothing.** Five things are different from before:
 
 - **Calls and yeses since the backup are lost.** A question about such a call gets `404 unknown-session`, and that is
   no yes.
@@ -163,7 +163,30 @@ name for the time since the last restore. When it changes, recorders throw away 
   more does not count there again. Ask once more.
 - **For one day, a NO that comes from a known contact opens a [dispute](@/docs/disputes.md).** The server cannot tell any more
   which question it belongs to. So look at `./as staff GET /v1/holds`.
+- **A dispute about one call stops only that call here.** If somebody said a yes for all calls in it, and that yes is lost, what the same
+  person agreed to in other calls counts, before it or after the restore, until your staff act: [what to do](#dispute-after-restore).
 - **If the machine lost its power,** what came in the last ten minutes before that can be missing.
+
+### If a dispute is open {#dispute-after-restore}
+
+After each restore, look at `./as staff GET /v1/holds`. A dispute with a name in `session` is about that call alone. `"session":null` is about
+all calls of a person, and needs nothing. For each one about a single call, open one more about the person:
+
+<!-- docs-test: skip there is no such dispute here -->
+```sh
+./as website POST /v1/disputes '{"session": "ses_<letters>", "party": 0}'
+```
+
+- **`session` is a call that this database has,** in which a line was taken for this person, and `party` is that line. The call of the first
+  dispute can be one that is lost. Then the answer is `404 unknown-session`: take another call of theirs.
+- **Without `about`.** With it, the dispute is again about one call, and reaches nothing more. The second request [while the server is
+  closed](#stop-log-lost) is for something else.
+- **Look once more at `GET /v1/holds`.** There has to be one more dispute now, with `"session":null`. If its `session` has a name, the line was not
+  taken for this person. Such a dispute is taken too, and does not help.
+- **If no line in this database has their name,** nobody can do this yet. Do it in the next call in which they are confirmed. Until then that call
+  is allowed.
+
+Now each answer about this person is no, also in a new call, until your staff [close](@/docs/disputes.md#close-it) both disputes.
 
 ## The stop log is lost {#stop-log-lost}
 
