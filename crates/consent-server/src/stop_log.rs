@@ -153,7 +153,7 @@ pub(crate) struct StopLog {
     open: Option<Open>,
     /// Until it is, the mark stays as it was found. It can prove that the database is a backup.
     is_settled: bool,
-    _lock: File,
+    _lock: files::Lock,
 }
 
 #[derive(Debug)]
