@@ -2663,6 +2663,17 @@ const IS_ABOUT: &str = "(
         WHERE p.session = r.session AND p.place = r.party AND p.person = x.person))
 )";
 
+/// Whether an open dispute about one call was done again after a restore or a release, and the record `r`
+/// is of the same person and was there before. What the dispute reached can be lost, and then this must
+/// not take its place. Its entry in the journal has another time than the dispute. It keeps no data.
+const CAN_STAND_FOR_LOST: &str = "EXISTS (
+    SELECT 1 FROM dispute x INDEXED BY dispute_open
+    JOIN event o ON coalesce(o.body ->> '$.decision', o.body ->> '$.dispute') = +x.id
+    WHERE x.closed IS NULL AND x.session IS NOT NULL AND o.time != x.time AND r.seq < o.seq
+        AND (r.person = x.person OR (r.person IS NULL AND EXISTS (
+            SELECT 1 FROM party p
+            WHERE p.session = r.session AND p.place = r.party AND p.person = x.person))))";
+
 /// The yeses for all calls in the dispute `?1` that were given in a call that is deleted. If it
 /// was somebody else, nobody can say of these who gave them. So they are no yes any more, and still
 /// limit the other ones.
@@ -2838,7 +2849,8 @@ fn records(
                 SELECT 1 FROM disputed d JOIN dispute x ON x.id = d.dispute
                 WHERE d.record = r.seq AND x.closed IS NULL
             ) OR EXISTS (SELECT 1 FROM dispute x INDEXED BY dispute_open
-                WHERE x.closed IS NULL AND {IS_ABOUT}), r.since, r.line, r.void, r.purpose, e.time,
+                WHERE x.closed IS NULL AND {IS_ABOUT})
+                OR {CAN_STAND_FOR_LOST}, r.since, r.line, r.void, r.purpose, e.time,
             r.said, r.ends_for, r.heard, r.old, r.origin
         FROM record r JOIN event e USING (seq)
         WHERE (?2 IS NULL OR r.purpose IN (SELECT value FROM json_each(?2)))

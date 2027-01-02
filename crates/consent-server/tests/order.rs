@@ -1417,6 +1417,28 @@ fn a_call_ends_on_the_same_day_in_a_copy_that_lacks_its_last_yes() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The question for a summary is there, and John answers five minutes later. From the question on nobody can
+/// say any more that the recording in full is what he wants.
+#[test]
+fn a_yes_by_a_message_limits_an_earlier_one_from_its_question_on() {
+    let server = server("limits-from-the-question");
+    let call = johns(&server);
+    server.press(&call, 0, &json!({"record": true})).expect("filed");
+    server.advance(MINUTE);
+    let item = json!({"purpose": "record", "scope": "this", "detail": "summary"});
+    let code = server.confirm(&call, &json!({"party": 0, "items": [item]})).expect("a code");
+    let word = server.word();
+    server.advance(MINUTE);
+    let after_the_question = server.time();
+    server.advance(4 * MINUTE);
+    assert_eq!(server.reply(JOHNS_NUMBER, &format!("{word} {code}")), "confirmed");
+    server.advance(MINUTE);
+    let path = format!("/v1/sessions/{call}/agreed");
+    let agreed = server.post("recorder", &path, &json!({"purpose": "record"})).expect("told");
+    let until = agreed["intervals"][0]["until"].as_str().expect("it has an end");
+    assert!(until < after_the_question.as_str(), "{agreed}");
+}
+
 /// A STOP from a number that nobody has waits as long as somebody has to be put on file again.
 #[test]
 fn a_kept_number_stays_while_somebody_waits() {
@@ -5206,6 +5228,84 @@ fn a_hold_stays_in_the_stop_log_while_the_copy_lacks_its_call() {
             assert_eq!(server.ask(&call, "record")["allow"], false);
         }
     }
+}
+
+/// A yes for all calls is lost, and with it what the dispute about its call reached. An earlier one of
+/// the same person, for all calls or for one, does not take its place while the dispute is open.
+#[test]
+fn a_dispute_about_one_call_lets_no_yes_take_the_place_of_a_lost_one() {
+    for (is_closed, is_for_all, outcome) in [
+        (false, true, "same-person"),
+        (false, false, "other-person"),
+        (true, true, "other-person"),
+        (true, false, "same-person"),
+    ] {
+        let text = format!("{is_closed}-{is_for_all}-{outcome}");
+        let mut server = server(&format!("no-other-yes-{text}"));
+        let [first, disputed, later] = [(); 3].map(|()| {
+            let call = server.call(Some(JOHN), JOHNS_NUMBER);
+            server.john_confirms(&call, &json!({"party": 0, "link": true}));
+            server.advance(MINUTE);
+            call
+        });
+        let agree = |call: &str, is_for_all: bool| {
+            let mut yes = said(&server.time(), 0, "record", true);
+            if is_for_all {
+                yes["scope"] = "all".into();
+            }
+            send(&server, call, &yes).expect("filed");
+            server.advance(MINUTE);
+        };
+        agree(if is_for_all { &first } else { &later }, is_for_all);
+        let older = copy(&mut server);
+        let mut yes = said(&server.time(), 0, "record", true);
+        yes["scope"] = "all".into();
+        send(&server, &disputed, &yes).expect("filed");
+        server.advance(MINUTE);
+        let open = dispute(&server, &disputed, 0);
+        let why = json!([{"code": "disputed", "party": 0}]);
+        assert_eq!(server.ask(&later, "record")["reasons"], why, "{text}, in use");
+        server.advance(MINUTE);
+        if is_closed {
+            let good = close_beside(&mut server, &older);
+            release_with(&server, &good);
+        } else {
+            server.restart(|files| files.restore(&older));
+        }
+        assert_eq!(server.ask(&later, "record")["reasons"], why, "{text}");
+        // As before the restore, a newer one does not lift it.
+        server.press(&later, 0, &json!({"record": true})).expect("filed");
+        assert_eq!(server.ask(&later, "record")["reasons"], why, "{text}, a newer yes");
+        // It keeps nothing of the other calls.
+        server.post("switchboard", &format!("/v1/sessions/{first}/end"), &json!({})).expect("over");
+        let body = json!({"by": "Ann", "reason": "asked"});
+        let done = server.post("staff", &format!("/v1/sessions/{first}/delete"), &body);
+        assert_eq!(done.expect("done")["own_data"]["state"], "removed", "{text}");
+        assert_eq!(server.ask(&later, "record")["allow"], false, "{text}");
+        let calls = if outcome == "other-person" { json!([disputed]) } else { json!([]) };
+        close(&server, &open, &json!({"outcome": outcome, "calls": calls})).expect("closed");
+        assert_eq!(server.ask(&later, "record")["allow"], true, "{text}, closed");
+    }
+}
+
+/// Without an earlier yes of the same person, what they agree to after the restore counts.
+#[test]
+fn a_dispute_about_one_call_leaves_what_is_said_after_a_restore() {
+    let mut server = server("said-after-restore");
+    let [disputed, later] = [(); 2].map(|()| {
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.john_confirms(&call, &json!({"party": 0, "link": true}));
+        server.advance(MINUTE);
+        call
+    });
+    let older = copy(&mut server);
+    dispute(&server, &disputed, 0);
+    server.advance(MINUTE);
+    server.restart(|files| files.restore(&older));
+    server.advance(MINUTE);
+    server.press(&later, 0, &json!({"record": true})).expect("filed");
+    assert_eq!(server.ask(&later, "record")["allow"], true);
+    assert_eq!(server.ask(&disputed, "record")["allow"], false);
 }
 
 #[test]

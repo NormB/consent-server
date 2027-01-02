@@ -333,9 +333,9 @@ fn a_dispute_about_all_keeps_a_call_whose_yes_a_copy_lacks() {
         let end = format!("/v1/sessions/{call}/end");
         server.post("switchboard", &end, &json!({})).expect("over");
         server.restart(|_| ());
-        let body = json!({"by": "Ann", "reason": "asked"});
+        let body_of_deletion = json!({"by": "Ann", "reason": "asked"});
         let path = format!("/v1/sessions/{call}/delete");
-        let told = server.post("staff", &path, &body).expect("told");
+        let told = server.post("staff", &path, &body_of_deletion).expect("told");
         assert_eq!(told["own_data"], json!({"state": "held", "why": "dispute"}), "{way}");
         let next = list(&server, None)["next"].as_str().expect("a place").to_owned();
         let calls = if outcome == "other-person" { json!([call]) } else { json!([]) };
@@ -345,6 +345,9 @@ fn a_dispute_about_all_keeps_a_call_whose_yes_a_copy_lacks() {
         let news = words(&list(&server, Some(&next)));
         assert!(news.contains(&(call.clone(), "deleted".to_owned())), "{way}: {news:?}");
         assert_eq!(agreed(&server, &call).get("held"), None, "{way}");
+        server.restart(|_| ());
+        let told = server.post("staff", &path, &body_of_deletion).expect("told");
+        assert_eq!(told["own_data"]["state"], "removed", "{way}");
     }
 }
 

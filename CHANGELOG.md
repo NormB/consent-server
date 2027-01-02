@@ -47,9 +47,13 @@ where to read more.
 
 ### Changed
 
+- **`consent-server`: after a restore, a dispute about one call stops each earlier yes.**
+  - Effect: Until staff close it, no yes counts that the same person gave before the restore.
+  - Limit: It can stop more than before the restore. Where such a yes reaches a call, a newer one does not count either.
+  - Docs: [If a dispute is open](https://consent-server.com/docs/restore/#dispute-after-restore)
 - **`consent-server`: a dispute about all calls keeps each call with the person's name.**
   - Effect: A deletion waits until staff close the dispute, also if nobody said anything in the call, and after a restore.
-  - Limit: A call in which the person said nothing still goes when it is too old (`record_days`).
+  - Limit: A call in which the person said nothing still goes when it is too old (`record_days`), and a recorder cannot confirm a deletion meanwhile.
   - Docs: [Disputes](https://consent-server.com/docs/disputes/)
 
 ## [consent-server 0.5.0] - 2027-01-02

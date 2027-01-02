@@ -302,13 +302,14 @@ mod tests {
     use rustls::crypto::aws_lc_rs::default_provider;
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
     use rustls::{
-        ClientConfig, ClientConnection, Connection, DigitallySignedStruct, ProtocolVersion,
-        ServerConfig, ServerConnection, SignatureScheme, SupportedProtocolVersion,
+        CipherSuite, ClientConfig, ClientConnection, Connection, DigitallySignedStruct,
+        ProtocolVersion, ServerConfig, ServerConnection, SignatureScheme, SupportedCipherSuite,
+        SupportedProtocolVersion,
     };
 
     use x509_parser::x509::X509Version;
 
-    use super::{ML_DSA, Tls, can_vouch, read};
+    use super::{ML_DSA, Tls, can_vouch, has_ml_kem, provider, read};
     use crate::files;
 
     /// A certificate, the authority between it and the root, the root, and its key.
@@ -453,6 +454,29 @@ mod tests {
 
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
             self.0.clone()
+        }
+    }
+
+    /// Without classical algorithms no TLS 1.2 and no key exchange that has no ML-KEM.
+    #[test]
+    fn a_server_offers_only_what_is_named() {
+        for allow_classical in [false, true] {
+            let provider = provider(allow_classical);
+            let suites: Vec<_> =
+                provider.cipher_suites.iter().map(SupportedCipherSuite::suite).collect();
+            let mut named =
+                vec![CipherSuite::TLS13_AES_256_GCM_SHA384, CipherSuite::TLS13_AES_128_GCM_SHA256];
+            if allow_classical {
+                named.extend([
+                    CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+                    CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+                    CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+                    CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+                ]);
+            }
+            assert_eq!(suites, named, "{allow_classical}");
+            let has_others = provider.kx_groups.iter().any(|group| !has_ml_kem(group.name()));
+            assert_eq!(has_others, allow_classical);
         }
     }
 
