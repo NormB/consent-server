@@ -212,10 +212,12 @@ impl RefusedYes<'_> {
         Ok(std::iter::once(of_line).chain(of_person.into_iter().flatten()).collect())
     }
 
-    /// Whether they said something else after it. A time from before the call says nothing.
+    /// Whether they said something else after it. A time from before the call says nothing, and what was
+    /// for another call alone says nothing of this one.
     fn is_overtaken(&self, store: &Store) -> Result<bool, Refusal> {
         let Some(at) = self.at.filter(|at| *at >= self.session.began) else { return Ok(false) };
-        let records = store.records(self.session, Some(&[self.purpose]))?;
+        let mut records = store.records(self.session, Some(&[self.purpose]))?;
+        records.retain(|one| one.about.session().is_none_or(|call| call == self.session.id));
         let (line, purpose, recipient) = (self.line, self.purpose, self.recipient);
         Ok(self.abouts()?.iter().any(|about| {
             NewYes { about, line, purpose, recipient, at }.is_too_early(

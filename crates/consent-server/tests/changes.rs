@@ -126,6 +126,9 @@ fn each_change_after_the_last_look_is_in_the_list() {
     let body = json!({"session": other, "party": 1});
     let objection = server.post("website", "/v1/objections", &body).expect("filed");
     news("an objection", &other, "check");
+    let again = server.post("website", "/v1/objections", &body).expect("filed");
+    assert_eq!(again["objection"], objection["objection"]);
+    assert!(words(&list(&server, Some(&next.borrow()))).is_empty(), "the same objection again");
     let path = format!("/v1/objections/{}/overrule", objection["objection"].as_str().expect("one"));
     let body = json!({"by": "Ann", "reason": "legal-claims"});
     server.post("staff", &path, &body).expect("overruled");
@@ -138,6 +141,8 @@ fn each_change_after_the_last_look_is_in_the_list() {
     news("its end", &one, "check");
     delete(&server, &one);
     news("a deletion", &one, "deleted");
+    delete(&server, &one);
+    assert!(words(&list(&server, Some(&next.borrow()))).is_empty(), "the same deletion again");
 }
 
 /// The call is gone, and its recorder still hears of it. A confirmation takes it out of the list, and

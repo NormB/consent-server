@@ -1855,6 +1855,46 @@ fn a_refused_yes_for_less_ends_nothing_that_was_said_after_it() {
     assert!(is_yes(&server, &call, "train", None, "full"));
 }
 
+/// Somebody is on two calls, and says no in the other one, for that one alone. It is no later word
+/// about this one, whatever way the yes for less came.
+#[test]
+fn a_no_to_another_call_alone_saves_no_yes_from_a_refused_one_for_less() {
+    for (name, code, change) in [
+        ("summary", "bad-request", json!({"detail": "summary", "by": "nodding"})),
+        ("days", "bad-request", json!({"days": 1, "by": "nodding"})),
+        ("early", "said-before", json!({"detail": "summary"})),
+        ("by-code", "", json!(null)),
+    ] {
+        let server = start(&format!("less-refused-other-{name}"));
+        let (other, call) = (johns(&server), johns(&server));
+        for call in [&other, &call] {
+            say(&server, call, "train", &json!({}));
+        }
+        server.advance(MINUTE);
+        let asked = (name == "by-code").then(|| {
+            let items = json!([{"purpose": "train", "detail": "summary"}]);
+            let code = server.confirm(&call, &json!({"party": 0, "items": items})).expect("a code");
+            format!("{} {code}", server.word())
+        });
+        server.press(&other, 0, &json!({"train": false})).expect("a no");
+        server.advance(SECOND);
+        assert!(!is_yes(&server, &other, "train", None, "full"), "{name}");
+        assert!(is_yes(&server, &call, "train", None, "full"), "{name}: it is for the other call");
+        if let Some(text) = asked {
+            let body = json!({"channel": "text-message", "from": JOHNS_NUMBER, "text": text});
+            let answer = server.post("messages", "/v1/replies", &body).expect("an answer");
+            assert_eq!(answer["result"], "not-confirmed", "{name}: {answer}");
+        } else {
+            let answer = refused(&server, &call, "train", &change);
+            assert_eq!(answer["code"], code, "{name}: {answer}");
+        }
+        assert!(!is_yes(&server, &call, "train", None, "full"), "{name}");
+        server.advance(MINUTE);
+        say(&server, &call, "train", &json!({}));
+        assert!(is_yes(&server, &call, "train", None, "full"), "{name}: a new yes");
+    }
+}
+
 /// The report was on its way during the restore. Nobody can file its yes, and what it takes back is over.
 #[test]
 fn a_yes_for_less_from_before_a_restore_ends_the_one_for_more() {

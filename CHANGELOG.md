@@ -57,6 +57,14 @@ where to read more.
   - Do: Ask the person again in that call, or in a new one.
   - Limit: A release and a crash count as a restore. It also holds if nothing was lost, and if the name was corrected before it.
   - Docs: [Restore](https://consent-server.com/docs/restore/), [disputes](https://consent-server.com/docs/disputes/)
+- **`consent-server`: a refused yes for less counts, whatever was said in another call.**
+  - Effect: A no to another call alone, a moment before, does not keep the yes for more in this call.
+- **`consent-server`: after a restore, a line that waits for a person always gets the name.**
+  - Effect: It gets it when they are on file again, also if the copy had noes in their name. A no on it reaches all calls.
+  - Do: At `409 ask-again`, also for a later name or one more party, put the person on file and begin a new call.
+- **`consent-server`: an orderly stop frees the directories at once.**
+  - Effect: A start right after it works, also if the program for messages was starting at that moment.
+  - Limit: After a kill the start can say for a moment that another process uses them. Start again then.
 
 ## [consent-server 0.5.0] - 2027-01-02
 

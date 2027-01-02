@@ -546,6 +546,7 @@ impl Service {
             return Err(Refusal::new(503, "not-ready", why));
         }
         if self.is_overtaken(store, &asked)? {
+            hear_less(store, &asked, &self.settings().rules, now)?;
             store.change(now, |change| {
                 let sql = "UPDATE asked SET state = 'failed' WHERE id = ?1";
                 change.db.execute(sql, [&asked.id])?;
@@ -697,7 +698,7 @@ fn about_all(
     Ok((acts, disputes))
 }
 
-/// The server is closed, and somebody sent the right code for a summary: their yes to all of it is
+/// Somebody sent the right code for a summary, and no yes comes of it: their yes to all of it is
 /// over, as with an answer in the call.
 fn hear_less(store: &mut Store, asked: &Asked, rules: &RulesFile, now: u64) -> Result<(), Refusal> {
     let Some(session) = asked.session.as_ref().map(|id| store.session(id)).transpose()? else {

@@ -839,14 +839,22 @@ impl Store {
         Ok(acts)
     }
 
-    /// The act that keeps a line for somebody who has a mark and is not on file, if it is not kept yet.
+    /// Whether this person has a mark and is not on file. What an older copy has in their name without
+    /// their file puts nobody on file.
+    pub(crate) fn waits(&self, person: &str) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM person WHERE id = ?1)";
+        let is_on_file: bool = self.db.query_row(sql, [person], |row| row.get(0))?;
+        Ok(!is_on_file && self.mark_of(person)?.is_some())
+    }
+
+    /// The act that keeps a line for somebody who waits, if it is not kept yet.
     pub(crate) fn line_that_waits(
         &self,
         person: &str,
         session: &str,
         party: usize,
     ) -> Result<Option<Act>, Error> {
-        if self.knows(person)? {
+        if !self.waits(person)? {
             return Ok(None);
         }
         let line = (session.to_owned(), party);

@@ -23,7 +23,7 @@ use crate::model::{
 };
 use crate::store::{
     CallIds, Change, Filed, Filing, MAX_PARTIES, OPEN_SESSIONS, Party, Session, Store, call_code,
-    is_yes, person_code, person_key,
+    is_yes, person_key,
 };
 
 /// Evidence that was seen so long before or after it came is late, in milliseconds.
@@ -326,15 +326,6 @@ impl Change<'_> {
         self.take_for(session, place, new.taken_for.as_deref(), new.staff_login)
     }
 
-    /// Whether this person has a mark and is not on file.
-    fn waits(&self, person: &str) -> Result<bool, Refusal> {
-        let sql = "SELECT EXISTS (SELECT 1 FROM mark WHERE person = ?1
-                AND words ->> '$.name_only' IS NULL)
-            AND NOT EXISTS (SELECT 1 FROM person WHERE id = ?2)";
-        let code = person_code(self.keys, person);
-        Ok(self.db.query_row(sql, [code.as_str(), person], |row| row.get(0))?)
-    }
-
     /// Takes a party for a person.
     fn take_for(
         &self,
@@ -451,11 +442,16 @@ impl Service {
             return Ok(answer);
         }
         // Whoever is put on file again gets the lines that they were named for until then.
-        let mut acts = Vec::new();
+        let (mut acts, mut waiting) = (Vec::new(), Vec::new());
         for (place, party) in new.parties.iter().enumerate() {
-            if let Some(person) = &party.taken_for {
-                acts.extend(store.line_that_waits(person, &id, place)?);
-            }
+            let waits = match &party.taken_for {
+                Some(person) if store.waits(person)? => {
+                    acts.extend(store.line_that_waits(person, &id, place)?);
+                    true
+                }
+                _ => false,
+            };
+            waiting.push(waits);
         }
         let (answer, _) = store.stop(now, &acts, |change| {
             let calls = json!(new.call_ids).to_string();
@@ -467,11 +463,7 @@ impl Service {
                 keyed.write(change, &id)?;
             }
             let mut is_in_doubt = false;
-            for (place, party) in new.parties.iter().enumerate() {
-                let waits = match &party.taken_for {
-                    Some(person) => change.waits(person)?,
-                    None => false,
-                };
+            for (place, (party, waits)) in new.parties.iter().zip(waiting).enumerate() {
                 change.add_party(&id, place, party, waits)?;
                 if waits {
                     // Nothing was recorded yet, so there is nothing to hold.
@@ -531,12 +523,12 @@ impl Service {
         let mut waits = false;
         if let Some(person) = new.taken_for.clone().filter(|_| place < MAX_PARTIES) {
             let session = id.to_owned();
-            if store.knows(&person)? {
-                acts.push(Act::TakenFor { session, party: place, person, again: false });
-            } else if store.mark_of(&person)?.is_some() {
+            if store.waits(&person)? {
                 waits = true;
                 acts.push(Act::InDoubt { session, held: Some(store.act_time(now)) });
                 acts.extend(store.line_that_waits(&person, id, place)?);
+            } else if store.knows(&person)? {
+                acts.push(Act::TakenFor { session, party: place, person, again: false });
             } else if store.closed.is_some() {
                 acts.push(store.name_that_waits(&person, id, place));
             }
@@ -581,16 +573,15 @@ impl Service {
         if let Some(person) = new.taken_for.clone().filter(is_new) {
             not_known = person_key(store.db(), &store.keys, &person).err();
             let session = id.to_owned();
-            if store.knows(&person)? {
-                let again = known.person.is_some();
-                acts.push(Act::TakenFor { session, party: place, person, again });
-            } else if store.mark_of(&person)?.is_some() {
+            if store.waits(&person)? {
                 let held = Some(store.act_time(self.clock.now()));
                 acts.push(Act::InDoubt { session, held });
-                if known.person.is_none() {
-                    acts.extend(store.line_that_waits(&person, id, place)?);
-                }
+                // Also if it has the name: the lost part can have taken that off.
+                acts.extend(store.line_that_waits(&person, id, place)?);
                 not_known = Some(ask_again());
+            } else if store.knows(&person)? {
+                let again = known.person.is_some();
+                acts.push(Act::TakenFor { session, party: place, person, again });
             } else if store.closed.is_some() {
                 acts.push(store.name_that_waits(&person, id, place));
             }
@@ -894,7 +885,7 @@ impl Service {
                 let new =
                     NewYes { about, line: place, purpose: word, recipient: rest.recipient, at };
                 let sources = settings.rules.with_sources(word);
-                let records = match store.records(&session_now, Some(&sources)) {
+                let mut records = match store.records(&session_now, Some(&sources)) {
                     Ok(records) => records,
                     Err(error) => {
                         damaged.get_or_insert(error);
@@ -909,7 +900,11 @@ impl Service {
                 let Some(known) = new.known(&records, &code, says_the_same) else {
                     if new.is_too_early(&records, &session_now, &sources, &code) {
                         is_early = true;
-                        early.insert(*word);
+                        // What was said in another call alone is no later word about this one.
+                        records.retain(|one| one.about.session().is_none_or(|call| call == id));
+                        if new.is_too_early(&records, &session_now, &sources, &code) {
+                            early.insert(*word);
+                        }
                     }
                     return true;
                 };

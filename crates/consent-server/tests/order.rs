@@ -2106,6 +2106,172 @@ fn a_line_gets_the_name_that_was_refused_when_they_are_on_file_again() {
     assert_eq!((on(&server, JOHN), on(&server, JANE)), (2, 1));
 }
 
+/// An older copy gets noes in the name of somebody from the stop log, and not their file. The line of a call
+/// waits for them all the same, and what is said on it then is for all of their calls.
+#[test]
+fn a_line_waits_for_somebody_of_whom_the_copy_has_only_noes() {
+    let contacts = json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]);
+    for (name, others) in
+        [("one", json!([])), ("two", json!([{"kind": "human", "taken_for": "clerk"}]))]
+    {
+        let (mut server, hers) = with_john(&format!("waits-known-{name}"));
+        let staff = json!({"contacts": [], "staff": true});
+        server.send("customers", "PUT", "/v1/people/clerk", &staff).expect("on file");
+        let older = copy(&mut server);
+        erase_john(&server);
+        server.put(JOHN, &contacts);
+        let good = close_beside(&mut server, &older);
+        let line = format!("/v1/sessions/{hers}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        release_with(&server, &good);
+        server.put(JOHN, &contacts);
+        server.restart(|files| files.restore(&older));
+        let count = |table: &str, whose: &str| {
+            number(&server, &format!("SELECT count(*) FROM {table} WHERE {whose} = '{JOHN}'"))
+        };
+        assert_eq!(count("person", "id"), 0, "{name}");
+        assert!(count("record", "person") > 0, "{name}");
+
+        server.advance(MINUTE);
+        let mut parties = vec![human(Some(JOHN)), json!({"kind": "machine"})];
+        parties.extend(others.as_array().expect("a list").iter().cloned());
+        let report = json!({"call_ids": ["a@pbx"], "parties": parties});
+        let begun = server.post("switchboard", "/v1/sessions", &report).expect("begun");
+        assert_eq!(begun["ask_again"], true, "{name}");
+        // A line that gets the name later, and one that comes later: the call is no for good.
+        let others = [(); 2].map(|()| server.call(None, JANES_NUMBER));
+        let [named, joined] = &others;
+        for call in &others {
+            server.press(call, 0, &json!({"record": true})).expect("a yes");
+        }
+        let line = format!("/v1/sessions/{named}/parties/0");
+        let answer = server.post("switchboard", &line, &json!({"taken_for": JOHN}));
+        assert_eq!(answer, refused(409, "ask-again"), "{name}");
+        let line = format!("/v1/sessions/{joined}/parties");
+        let answer = server.post("switchboard", &line, &human(Some(JOHN)));
+        assert_eq!(answer, refused(409, "ask-again"), "{name}");
+        for call in &others {
+            assert!(!server.is_yes(call, "record"), "{name}: at once");
+        }
+        server.put(JOHN, &contacts);
+        for call in &others {
+            assert!(!server.is_yes(call, "record"), "{name}");
+            let sql = format!(
+                "SELECT count(*) FROM party WHERE session = '{call}' AND person = '{JOHN}'"
+            );
+            assert_eq!(number(&server, &sql), 1, "{name}");
+        }
+        server.advance(MINUTE);
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.press(&call, 0, &json!({"record": true})).expect("a yes");
+        assert!(server.is_yes(&call, "record"), "{name}");
+        server.advance(MINUTE);
+        let no = json!({"session": begun["session"], "party": 0});
+        let answer = server.post("website", "/v1/withdrawals", &no).expect("a no");
+        assert_eq!(answer["reached"], "person", "{name}");
+        assert!(!server.is_yes(&call, "record"), "{name}");
+    }
+}
+
+/// Most noes of somebody who waits are gone from the copy, or their mark has an objection or a dispute. Two
+/// calls agreed to something, and then a line of each gets the name.
+#[test]
+fn a_call_with_somebody_who_waits_stops_whatever_the_copy_has_of_them() {
+    let contacts = json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]);
+    let rules = with_basis().replace("\nabout = ", "\nparties = 'one'\nabout = ");
+    for how in ["noes-gone", "objection", "dispute"] {
+        let mut server = Server::plain(&format!("waits-with-{how}"), &rules);
+        server.john_is_known();
+        let hers = server.call(None, JANES_NUMBER);
+        let his = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.john_confirms(&his, &json!({"party": 0, "link": true}));
+        let older = copy(&mut server);
+        if how == "objection" {
+            let body = json!({"session": his, "party": 0});
+            server.post("website", "/v1/objections", &body).expect("filed");
+        }
+        erase_john(&server);
+        server.put(JOHN, &contacts);
+        let good = close_beside(&mut server, &older);
+        let line = format!("/v1/sessions/{hers}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+        if how == "dispute" {
+            let body = json!({"session": hers, "party": 0});
+            server.post("website", "/v1/disputes", &body).expect("opened");
+        }
+        release_with(&server, &good);
+        server.put(JOHN, &contacts);
+        server.restart(|files| files.restore(&older));
+        if how == "noes-gone" {
+            server.stop();
+            let path = server.files.place.join("data").join("consent.sqlite");
+            let database = rusqlite::Connection::open(path).expect("the database");
+            let sql = "DELETE FROM record WHERE person = ?1
+                AND seq < (SELECT max(seq) FROM record WHERE person = ?1)";
+            assert!(database.execute(sql, [JOHN]).expect("gone") > 0);
+            drop(database);
+            server.restart(|_| ());
+        }
+        server.advance(MINUTE);
+        let calls = [(); 2].map(|()| server.call(None, JANES_NUMBER));
+        let is_kept =
+            |call: &str| server.ask(call, "call-data")["other_basis"].to_string().contains("fraud");
+        for call in &calls {
+            server.press(call, 0, &json!({"record": true})).expect("a yes");
+            assert!(server.is_yes(call, "record") && is_kept(call), "{how}");
+        }
+        let [named, joined] = &calls;
+        let line = format!("/v1/sessions/{named}/parties/0");
+        let answer = server.post("switchboard", &line, &json!({"taken_for": JOHN}));
+        assert_eq!(answer, refused(409, "ask-again"), "{how}");
+        assert_eq!(join(&server, joined, &human(Some(JOHN))), refused(409, "ask-again"), "{how}");
+        for when in ["at once", "on file again"] {
+            for call in &calls {
+                assert!(!server.is_yes(call, "record") && !is_kept(call), "{how}, {when}");
+            }
+            server.put(JOHN, &contacts);
+        }
+    }
+}
+
+/// The line has his name in the copy, and he is not on file. The lost part took the name off, and then the
+/// closed server hears it once more.
+#[test]
+fn a_name_said_again_to_a_closed_server_is_on_the_line_of_somebody_who_waits() {
+    let contacts = json!([{"kind": "personal-mobile", "value": JOHNS_NUMBER}]);
+    let (mut server, hers) = with_john("waits-said-again");
+    let other = server.call(None, JANES_NUMBER);
+    let older = copy(&mut server);
+    erase_john(&server);
+    server.put(JOHN, &contacts);
+    let good = close_beside(&mut server, &older);
+    let name = |server: &Server, call: &str| {
+        let line = format!("/v1/sessions/{call}/parties/0");
+        server.post("switchboard", &line, &json!({"taken_for": JOHN}))
+    };
+    name(&server, &hers).expect("named");
+    release_with(&server, &good);
+    server.put(JOHN, &contacts);
+    name(&server, &other).expect("named");
+    server.restart(|files| files.restore(&older));
+    let named =
+        format!("SELECT count(*) FROM party WHERE session = '{other}' AND person = '{JOHN}'");
+    let on_file = format!("SELECT count(*) FROM person WHERE id = '{JOHN}'");
+    assert_eq!((number(&server, &named), number(&server, &on_file)), (1, 0));
+    let second = copy(&mut server);
+    server.put(JOHN, &contacts);
+    was_somebody_else(&server, &[&other]);
+    assert_eq!(number(&server, &named), 0);
+
+    let good = close_beside(&mut server, &second);
+    assert_eq!(name(&server, &other), refused(409, "ask-again"));
+    release_with(&server, &good);
+    server.put(JOHN, &contacts);
+    assert_eq!(number(&server, &named), 1);
+    server.advance(MINUTE);
+    assert_eq!(withdraw(&server, &other, 0)["reached"], "person");
+}
+
 /// The power goes while the acts of this request are written: for each number of them that the stop log
 /// can have then, the server starts with these and gets the request again. What it shows has to be the same as
 /// without that.
