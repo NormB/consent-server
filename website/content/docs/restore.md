@@ -169,7 +169,7 @@ name for the time since the last restore. When it changes, recorders throw away 
   which question it belongs to. So look at `./as staff GET /v1/holds`.
 - **A dispute about a call from before the restore stops more here,** whenever it was opened. Until your staff close it, no yes counts in any call
   that the same person gave before the restore: [why](#dispute-after-restore).
-- **Was it somebody else on a line?** In a call from before the restore, [give that line no new name](@/docs/disputes.md#old-call).
+- **Was it somebody else on a line?** In a call from before the restore, [ask the right person again](@/docs/disputes.md#old-call).
 - **If the machine lost its power,** what came in the last ten minutes before that can be missing.
 
 ### If a dispute is open {#dispute-after-restore}

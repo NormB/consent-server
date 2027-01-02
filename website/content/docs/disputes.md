@@ -227,9 +227,10 @@ Say which line it was in `lines`, counted from 0:
 
 ### The call began before a restore {#old-call}
 
-You can close the dispute with `other-person` as always. **But give that line no new name afterwards.** After a [restore](@/docs/restore.md) the
-server can lack what was said in that call since the backup. Whoever is on the line can say yes again there. For a purpose that is
-[about a person](@/docs/rules.md), and so needs the name, begin a new call.
+You can close the dispute with `other-person` as always, and give the line its right name. This is so from 0.5.1 on: install it first.
+After a [restore](@/docs/restore.md) the server can lack what was said in that call since the backup. So no yes from before the restore
+counts in that call for the person whose name the line gets. They can say yes again there, or in a new call. A release and a crash
+count as a restore here.
 
 ## If you never find out
 
