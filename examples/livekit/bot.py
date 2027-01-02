@@ -97,7 +97,8 @@ class Gate(AudioInput):
     """Stands before all of the session and the recorder. Each piece of sound goes on only if there is a yes now.
 
     If the bot was busy, sound from before the yes can still wait in front of the gate. Such pieces come at once, and new ones
-    have to be waited for. So each gate opens after three pieces in a row that were new.
+    have to be waited for. So each gate opens after three pieces in a row that were new. A piece is 50 ms long, and on a very busy
+    machine an old one could still look new.
     """
 
     def __init__(self, source, call, recorder):
@@ -108,15 +109,15 @@ class Gate(AudioInput):
         while True:
             begin = time.monotonic()
             frame = await super().__anext__()
-            waited = time.monotonic() - begin > 0.002
+            waited = time.monotonic() - begin > 0.02
             for purpose, new in self.new.items():
                 if not self.call.may(purpose):
                     self.new[purpose] = 0
                 elif new < 3:
                     self.new[purpose] = new + 1 if waited else 0
-            if self.new["record"] == 3:
-                self.recorder.write(frame)
             if self.new["assist"] == 3:
+                if self.new["record"] == 3:  # never alone: without `assist` the bot says that nothing is recorded
+                    self.recorder.write(frame)
                 return frame
 
 
@@ -129,7 +130,8 @@ class Speaker:
     async def publish(self):
         track = rtc.LocalAudioTrack.create_audio_track("questions", self.source)
         publication = await self.room.local_participant.publish_track(track)
-        await publication.wait_for_subscription()  # before that nobody hears a question
+        # Before that nobody hears a question. A bot that nobody hears ends.
+        await asyncio.wait_for(publication.wait_for_subscription(), 15)
 
     async def play(self, *names):
         """Returns when it was played to its end."""
@@ -180,7 +182,6 @@ class Words:
 class Conversation:
     def __init__(self, ctx):
         self.ctx, self.room, self.events, self.session = ctx, ctx.room, asyncio.Queue(), None
-        self.caller = None
         server = Server(URL, TRIAL / "phone.token", TRIAL / "recorder.token", TRIAL / "outbox", ca=TRIAL / "tls/ca.pem", used_by="bot")
         self.call = Call(server, yes_by_word=bool(MODEL), on_change=self.changed)
         self.recorder, self.speaker = Recorder(TRIAL / "recordings"), Speaker(ctx.room)
@@ -202,9 +203,7 @@ class Conversation:
         for task in self.tasks:
             task.cancel()
         self.recorder.stop()
-        # If others go on with the call, only the bot has left.
-        others = [name for name in self.people() if self.caller and name != self.caller.identity]
-        await (self.call.hand_over() if others else self.call.end())
+        await self.call.end()  # nobody else reports this call. If your telephone system goes on with that: hand_over()
 
     def people(self):
         return [one.identity for one in self.room.remote_participants.values() if KIND.get(one.kind) != "machine"]

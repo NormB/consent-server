@@ -256,7 +256,7 @@ speech service. We have not tried Pipecat.
   company if you give it. Other users of the same machine can see them. So let the bot run on a machine, or in a container, of its own.
 - **Whoever knows the ten digits can stop the use, and have the call deleted.** So the example does not write them into the log, and reads them
   only if nobody else is in the call.
-- **When the first caller leaves,** the bot of the example leaves too, also if others stay.
+- **When the first caller leaves,** the bot of the example leaves too, and reports the end of the call, also if others stay.
 
 ## Questions for somebody who knows the law {#law}
 
