@@ -4,7 +4,6 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::File;
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
@@ -425,7 +424,7 @@ pub(crate) struct Store {
     pub(crate) last_yes: u64,
     /// The day on which all that was too old was last removed, and under which rules.
     swept: Option<(u64, Keep)>,
-    _lock: File,
+    _lock: files::Lock,
 }
 
 fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {

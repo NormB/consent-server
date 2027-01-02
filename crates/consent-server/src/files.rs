@@ -95,18 +95,47 @@ pub(crate) fn toml_error(text: &str, error: &toml::de::Error) -> String {
     format!("line {}: {what}", before.matches('\n').count() + 1)
 }
 
+/// The right to write to a directory.
+#[derive(Debug)]
+pub(crate) struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // A child that starts right now has the file too, until its own program runs.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Takes the right to write to a directory, which one process has at a time. The
 /// system takes it back when the process ends, however that happens.
-pub(crate) fn lock(directory: &Path) -> Result<File, Error> {
+pub(crate) fn lock(directory: &Path) -> Result<Lock, Error> {
     let path = directory.join("lock");
     let mut options = OpenOptions::new();
     let options = options.write(true).create(true).truncate(false).mode(0o600);
     let file = options.open(&path).map_err(Error::file(&path))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Lock(file)),
         Err(TryLockError::WouldBlock) => {
             Err(Error::new(format!("{}: another process uses it", directory.display())))
         }
         Err(TryLockError::Error(error)) => Err(Error::file(&path)(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_ends_also_if_a_child_still_has_the_file() {
+        let place = std::env::temp_dir().join(format!("consent-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&place).expect("a directory");
+        let held = lock(&place).expect("free");
+        assert!(lock(&place).is_err(), "one at a time");
+        let of_child = held.0.try_clone().expect("the same file");
+        drop(held);
+        lock(&place).expect("free again");
+        drop(of_child);
+        std::fs::remove_dir_all(&place).expect("removed");
     }
 }
