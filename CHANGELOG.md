@@ -45,17 +45,6 @@ where to read more.
   - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
   - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
 
-### Changed
-
-- **`consent-server`: after a restore, a dispute about one call stops each earlier yes.**
-  - Effect: Until staff close it, no yes counts that the same person gave before the restore.
-  - Limit: It can stop more than before the restore. Where such a yes reaches a call, a newer one does not count either.
-  - Docs: [If a dispute is open](https://consent-server.com/docs/restore/#dispute-after-restore)
-- **`consent-server`: a dispute about all calls keeps each call with the person's name.**
-  - Effect: A deletion waits until staff close the dispute, also if nobody said anything in the call, and after a restore.
-  - Limit: A call in which the person said nothing still goes when it is too old (`record_days`), and a recorder cannot confirm a deletion meanwhile.
-  - Docs: [Disputes](https://consent-server.com/docs/disputes/)
-
 ## [consent-server 0.5.0] - 2027-01-02
 
 This release contains security fixes. Install it.
@@ -116,6 +105,7 @@ This release contains security fixes. Install it.
   - Limit: The call can end earlier if the yes is missing there, as one for a single call can be, or if staff found somebody else.
 - **`consent-server`: an act leaves the stop log by the day it was filed.**
   - Effect: With `record_days`, that is these days and a year later. What came with a restore, a release or the update stays longer.
+  - Limit: So a backup may not be older than these days and a year. The server does not notice it.
 - **`consent-server`: an erasure leaves a line alone on which staff found somebody else.**
   - Effect: The line keeps its number, and no recorder is asked to erase it.
 - **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**
@@ -149,11 +139,14 @@ This release contains security fixes. Install it.
   - Effect: After the release the line gets it if the stop log knows them, else when they are on file. Their no then counts.
   - Limit: If two names came for one line, the call can be no for good, and `GET /v1/holds` has it.
   - Docs: [Restore](https://consent-server.com/docs/restore/)
-- **`consent-server`: after a restore, a dispute about one call can stop only that call.**
-  - Effect: If a yes for all calls was said in it and is lost, each other yes of this person counts until staff act.
-  - Do: After a restore look at `GET /v1/holds`. For each open dispute with a `session`, open one more without `about`.
-  - Limit: It needs a call that the copy has, with a line that was taken for this person.
+- **`consent-server`: after a restore, a dispute about one call stops each earlier yes.**
+  - Effect: Until staff close it, no yes counts that the same person gave before the restore.
+  - Limit: It can stop more than before the restore. Where such a yes reaches a call, a newer one does not count either.
   - Docs: [If a dispute is open](https://consent-server.com/docs/restore/#dispute-after-restore)
+- **`consent-server`: a dispute about all calls keeps each call with the person's name.**
+  - Effect: A deletion waits until staff close the dispute, also if nobody said anything in the call, and after a restore.
+  - Limit: A call in which the person said nothing still goes when it is too old (`record_days`), and a recorder cannot confirm a deletion meanwhile.
+  - Docs: [Disputes](https://consent-server.com/docs/disputes/)
 - **`consent-server`: after a release that loses acts, calls deleted since then are on hold.**
   - Effect: `GET /v1/holds` has them with the reason `can-be-lost`, and calls with an erasure that no recorder confirmed. Also after a backup.
   - Do: Look at each. Leave the hold on if the recording has to be kept, and end it with this reason if not.

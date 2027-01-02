@@ -104,8 +104,8 @@ deleted
 - **Give each recorder a token of its own,** with `--right record --recorder NAME`. Only with that it can say that a file is gone.
 - **Let `watch` run [as a service](#service),** without `--once`. It ends with an error if somebody has to look: the server has another name, was
   [restored](#restored) or is an older copy, or the token is not good. So let your monitoring tell you when it has ended.
-- **Keep the file of `--state`.** It has how far the list was read, and what is not done yet. A command that fails is started again
-  after a minute.
+- **Keep the file of `--state`.** It has how far the list was read, and what is not done yet. Without it `watch` cannot see that the server was
+  [restored](#restored). A command that fails is started again after a minute.
 - **After a backup of the recordings was put back,** start it once with `--from-start`. It reads the whole list, but what was confirmed
   before is not in it. So ask about each file that came back, with [`/agreed`](@/docs/requests.md#agreed). If the answer is
   `404 unknown-session`, the server knows nothing of this call any more, for example because the deletion is older than `record_days`. That is no word
@@ -175,10 +175,18 @@ A yes that was said after the backup is lost. For your command, such a call look
 
 1. Is it the right server, and has your staff [opened it again](@/docs/restore.md)?
 2. From when is the backup? For the calls since then you may want a copy of the files, or a [hold](@/docs/stop.md#hold) on the call.
-3. Start `watch` with the option as the message names it. It forgets what waited, and reads the list from its beginning.
+3. [Is a dispute open?](#restored-dispute) Then look for old files that you still need.
+4. Start `watch` with the option as the message names it. It forgets what waited, and reads the list from its beginning.
    Deletions and noes are in it, because the [stop log](@/docs/restore.md) has them.
 
 The option is good for this one restore. After the next one the message names another word.
+
+### If a dispute is open {#restored-dispute}
+
+The restored database keeps the same files for it as before, until your staff close it. **One kind of file can go all the same:** it had
+to go already, by a deletion or an erasure that nobody has confirmed, and its call is too old ([`record_days`](@/docs/rules.md#how-long-it-is-kept)).
+The dispute does not name a call whose data is gone, or whose line has lost the name. So look for it in your own records. If you need the file,
+copy it to another place before you start `watch`.
 
 ## Somebody was erased {#erased}
 

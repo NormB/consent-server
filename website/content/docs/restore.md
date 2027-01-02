@@ -102,6 +102,9 @@ mv backup/store-key store-key.copy
 
 While the server is stopped, no recorder gets a yes. So do it when there are few calls.
 
+**How old may a backup be?** With [`record_days`](@/docs/rules.md#how-long-it-is-kept), not older than these days and a year. The stop log does
+not keep a no for longer, and the server does not notice that it is missing. Better take the newest backup that is good, and make one each day.
+
 Is the backup readable? This looks at each entry and each signature:
 
 ```sh
