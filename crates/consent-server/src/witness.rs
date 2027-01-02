@@ -1011,7 +1011,11 @@ impl Told {
                 }
             }
             ("POST", ["v1", "sessions", call, "delete"]) => self.is_gone(number, call, order),
-            ("POST", ["v1", "withdrawals"]) if !good["own_data"].is_null() => {
+            // Without a deletion it can say that the data was gone before.
+            ("POST", ["v1", "withdrawals"])
+                if !good["own_data"].is_null()
+                    && one(body, "delete") == Ok(Some(&Value::Bool(true))) =>
+            {
                 let digits = text(body, "reference").unwrap_or_default();
                 let digits: String = digits.chars().filter(char::is_ascii_digit).collect();
                 if let Some((call, _)) = self.references.get(&digits).cloned() {
@@ -1074,7 +1078,36 @@ impl Told {
                 name.person == *person && !name.is_away && !self.mixed.contains(&name.number)
             })
         };
-        self.kept_by_dispute(call, until, has_name)
+        self.kept_by_dispute(call, until, has_name).or_else(|| self.kept_by_name(call, until))
+    }
+
+    /// The dispute about all of a person that keeps this call because a line in it has their name, also
+    /// if nothing that they said there is left. It does so only until the call is too old.
+    fn kept_by_name(&self, call: &str, until: usize) -> Option<String> {
+        let began = self.began.get(call)?;
+        let names = self.files.lines.get(call)?;
+        if self.now > began + YOUNG_MS {
+            return None;
+        }
+        let has_name = |person: &Person| {
+            names.iter().enumerate().any(|(place, name)| {
+                let spot = (call.to_owned(), place);
+                let now = self.line(call, place).and_then(Line::name);
+                name.as_deref() == Some(person.0.as_str())
+                    && !self.files.vague.contains(&spot)
+                    && now.is_some_and(|now| {
+                        now.person == *person && !now.is_away && !self.mixed.contains(&now.number)
+                    })
+            })
+        };
+        let keeps = |one: &Dispute| {
+            one.is_open
+                && one.number < until
+                && one.call.is_none()
+                && one.person.as_ref().is_some_and(has_name)
+        };
+        let (id, _) = self.disputes.iter().find(|(_, one)| keeps(one))?;
+        Some(format!("it has the name of somebody who disputes all: {id}"))
     }
 
     /// What staff read of the recordings that nobody has removed yet. It is what the list says to each
@@ -4103,6 +4136,46 @@ impl Told {
         })
     }
 
+    /// Why this yes is not enough for the question, or no more one.
+    fn falls_short(
+        &self,
+        asked: &Question,
+        yes: &Yes,
+        spot: (&str, usize, &Line),
+    ) -> Option<String> {
+        let is_for_all_of_it = asked.is_for_all_of_it && yes.purpose == asked.purpose;
+        let recipient = asked.recipient.as_ref();
+        self.is_too_little(yes, spot, recipient, is_for_all_of_it, self.now)
+            .or_else(|| self.replaced_in_dispute(yes, spot.0))
+    }
+
+    /// The open dispute about a later yes of the same person for all of their calls. Before a restore
+    /// nothing was allowed by that one, so what it took the place of must not come back with a copy that
+    /// has neither the later yes nor what was said of it. It took no place in a call that began before
+    /// the one in which it was said.
+    fn replaced_in_dispute(&self, yes: &Yes, call: &str) -> Option<String> {
+        let person = yes.person.as_ref().filter(|_| yes.is_for_all)?;
+        let began = self.began.get(call)?;
+        let mut later = self.yeses.iter().filter(|later| {
+            later.number > yes.number
+                && later.is_for_all
+                && self.began.get(&later.line.0).is_some_and(|since| since + 1000 < *began)
+                && later.person.as_ref() == Some(person)
+                && (&later.purpose, &later.recipient) == (&yes.purpose, &yes.recipient)
+        });
+        later.find_map(|later| {
+            let is_about = |dispute: &Dispute| {
+                dispute.is_open
+                    && dispute.number > later.number
+                    && dispute.person.as_ref() == Some(person)
+                    && dispute.call.as_ref().is_none_or(|call| *call == later.line.0)
+            };
+            let (id, _) = self.disputes.iter().find(|(_, dispute)| is_about(dispute))?;
+            let number = later.number;
+            Some(format!("the one of request {number} took its place, and is disputed: {id}"))
+        })
+    }
+
     /// Why nobody may say yes to anything in this call.
     fn is_over(&self, call: &str) -> Option<String> {
         if self.deleted.contains(call) {
@@ -4788,10 +4861,7 @@ impl Told {
                 return Some(format!("line {place}: nothing says that it agreed"));
             }
             let spot = (call.as_str(), place, line);
-            let too_little = |yes: &Yes| {
-                let is_for_all_of_it = asked.is_for_all_of_it && yes.purpose == *purpose;
-                self.is_too_little(yes, spot, recipient.as_ref(), is_for_all_of_it, self.now)
-            };
+            let too_little = |yes: &Yes| self.falls_short(asked, yes, spot);
             if !basis.is_empty()
                 && let Some(why) = self.over_or_short(asked, &purposes, &basis, spot)
             {
@@ -5190,6 +5260,7 @@ impl Witness {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use consent::PurposeRule;
 
@@ -5331,8 +5402,11 @@ mod tests {
         rules: fn() -> (Rules, bool),
         steps: &[(u64, Value)],
     ) -> Option<&'static str> {
-        let place =
-            std::env::temp_dir().join(format!("consent-witness-{name}-{}", std::process::id()));
+        // Two tests can have a course with the same name, and run at the same time.
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let place = std::env::temp_dir()
+            .join(format!("consent-witness-{name}-{}-{number}", std::process::id()));
         let _ = std::fs::remove_file(&place);
         let witness = Witness::new(place.clone());
         let mut code = None;
@@ -6063,6 +6137,32 @@ mod tests {
             steps.push(allows("ses_a", "record", &[0]));
             let code = judged("looked-at", &steps.iter().collect::<Vec<_>>());
             assert_eq!(code, is_disputed.then_some("no-was-lost"), "{is_disputed}");
+        }
+    }
+
+    /// John says yes for all calls twice, and the copy has only the first one. The dispute about the
+    /// second call stops all of it in later calls until staff close it, in the copy too. In a call of
+    /// before the first one goes on.
+    #[test]
+    fn a_yes_whose_place_a_disputed_one_took_comes_back_with_no_copy() {
+        let all = json!({"scope": "all", "days": 100});
+        let about = json!({"session": "ses_b", "party": 0, "about": "ses_b"});
+        let same = json!({"by": "x", "reason": "x", "outcome": "same-person"});
+        let opens = (210, asks("POST", "/v1/disputes", &about, &json!({"dispute": "dis_a"})));
+        let closes = (215, asks("POST", "/v1/disputes/dis_a/close", &same, &json!({})));
+        for (name, is_open, is_closed) in
+            [("open", true, false), ("closed", true, true), ("none", false, false)]
+        {
+            let mut steps = vec![says(200, "ses_b", "record", "rec_two", &all)];
+            steps.extend(is_open.then(|| opens.clone()));
+            steps.extend(is_closed.then(|| closes.clone()));
+            steps.extend([(220, json!({"restore": "first"})), (220, json!({"start": ""}))]);
+            let steps = after_a_yes_for_all(steps, true);
+            for (call, is_later) in [("ses_a", false), ("ses_c", true)] {
+                let question = rests(call, "record", "rec_all", "full");
+                let is_found = is_found("took-its-place", &steps, 500, question);
+                assert_eq!(is_found, is_later && is_open && !is_closed, "{name} {call}");
+            }
         }
     }
 

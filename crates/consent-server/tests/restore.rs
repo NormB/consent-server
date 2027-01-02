@@ -14,7 +14,7 @@ use std::sync::{Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{DAY, Files, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, Outcome, Sent, Server};
+use common::{DAY, Files, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, Outcome, Sent, Server, why};
 use serde_json::{Value, json};
 
 const RULES: &str = "
@@ -1442,10 +1442,32 @@ fn generic(path: &str) -> String {
     parts.collect::<Vec<_>>().join("/")
 }
 
+/// Puts a copy back. With a good stop log it allows nothing that an open dispute or a deletion stopped
+/// right before, whichever copy it is. What was refused for another reason can be allowed again: this
+/// copy can have the later yes that an older one had lost.
+fn put_back_and_look(server: &mut Server, random: &mut Random, world: &mut World, copy: &Copy) {
+    let stops = |call: &String, purpose: &str| {
+        let body = json!({"purpose": purpose, "session": call, "used_by": "x"});
+        let answer = server.post("recorder", "/v1/decisions", &body).ok();
+        let is_stop = |code: &String| code == "disputed" || code == "deleted";
+        answer.is_some_and(|answer| answer["allow"] == false && why(&answer).iter().any(is_stop))
+    };
+    let stopped = |call: &String| {
+        PURPOSES[..3].iter().copied().filter(|one| stops(call, one)).collect::<BTreeSet<_>>()
+    };
+    let before: Vec<_> = world.calls.iter().map(stopped).collect();
+    let is_good = put_back(server, random, world, copy);
+    let (after, ..) = look(server, &world.calls);
+    for ((call, stopped), after) in world.calls.iter().zip(&before).zip(&after) {
+        let is_kept = !is_good || after.allowed.is_disjoint(stopped);
+        assert!(is_kept, "allowed: {call}\n{stopped:?}\n{after:?}\n{:#?}", world.log);
+    }
+}
+
 /// Puts a copy in the place of the database. Sometimes something of the stop log is lost or damaged
 /// too. Then the server is closed, until somebody has put a good file back, or without it. Nothing
-/// that the files still have is lost.
-fn put_back(server: &mut Server, random: &mut Random, world: &mut World, copy: &Copy) {
+/// that the files still have is lost. It says whether nothing was wrong with the stop log.
+fn put_back(server: &mut Server, random: &mut Random, world: &mut World, copy: &Copy) -> bool {
     let log = server.files.place.join("stop-log");
     let (acts, repeated) = (log.join("stops.log"), log.join("repeated.log"));
     let anew = copy.scene.as_ref().filter(|(scene, _)| *scene == Scene::JohnIsAnew);
@@ -1490,11 +1512,13 @@ fn put_back(server: &mut Server, random: &mut Random, world: &mut World, copy: &
         }
     });
     if how.is_empty() {
-        return open_again(server, random, world, false);
+        open_again(server, random, world, false);
+        return true;
     }
     world.log.push(format!("restore beside: {how}"));
     if what == 6 {
-        return replace_under(server, random, world, &good);
+        replace_under(server, random, world, &good);
+        return false;
     }
     // Nobody knows yet that the end is missing. So the good one is there before anything is said.
     let mut is_back = false;
@@ -1536,6 +1560,7 @@ fn put_back(server: &mut Server, random: &mut Random, world: &mut World, copy: &
         std::fs::write(&acts, good).expect("written");
     }
     open_again(server, random, world, what == 2 || what == 3);
+    false
 }
 
 /// Somebody puts an older stop log in the place of the one that a running server writes. What was
@@ -2152,8 +2177,7 @@ fn restore_more(
         }
         let copy = random.one_of(copies).cloned().expect("a copy");
         world.log.push("restored again".to_owned());
-        put_back(server, random, world, &copy);
-        look(server, &world.calls);
+        put_back_and_look(server, random, world, &copy);
         if let Some((scene, call)) = &copy.scene {
             world.after_restore(server, *scene, call);
         }
@@ -2277,8 +2301,7 @@ fn run(seed: u64, steps: u64, counts: &mut Counts) {
         world.ask_all(&server);
     }
     let second = &copies[1];
-    put_back(&mut server, &mut random, &mut world, second);
-    look(&mut server, &world.calls);
+    put_back_and_look(&mut server, &mut random, &mut world, second);
     if let Some((scene, call)) = &second.scene {
         world.after_restore(&server, *scene, call);
     }
