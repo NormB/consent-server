@@ -225,6 +225,12 @@ Say which line it was in `lines`, counted from 0:
 {"second_copy":true}
 ```
 
+### The call began before a restore {#old-call}
+
+You can close the dispute with `other-person` as always. **But give that line no new name afterwards.** After a [restore](@/docs/restore.md) the
+server can lack what was said in that call since the backup. Whoever is on the line can say yes again there. For a purpose that is
+[about a person](@/docs/rules.md), and so needs the name, begin a new call.
+
 ## If you never find out
 
 Do not close it with a guess. While it is open, nothing is used and nothing is deleted. If that takes too long, ask

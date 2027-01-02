@@ -27,9 +27,9 @@ is no box **Output**, the command prints nothing.
 ```sh
 url=https://github.com/NormB/consent-server/releases/download
 cpu=$(uname -m)-unknown-linux-musl
-curl -fsSL $url/consent-server-v0.4.3/consent-server-0.4.3-$cpu.tar.gz | tar -xz
-curl -fsSL $url/consent-client-v0.4.2/consent-client-0.4.2-$cpu.tar.gz | tar -xz
-export PATH="$PWD/consent-server-0.4.3-$cpu:$PWD/consent-client-0.4.2-$cpu:$PATH"
+curl -fsSL $url/consent-server-v0.5.0/consent-server-0.5.0-$cpu.tar.gz | tar -xz
+curl -fsSL $url/consent-client-v0.5.0/consent-client-0.5.0-$cpu.tar.gz | tar -xz
+export PATH="$PWD/consent-server-0.5.0-$cpu:$PWD/consent-client-0.5.0-$cpu:$PATH"
 ```
 
 This puts them into the directory where you are, for this terminal only. It is enough for a try. [Install](@/docs/install.md) has the way for a machine that
@@ -87,7 +87,7 @@ know the programs yet:
 <!-- docs-test: skip the test has the programs of this tree in its PATH -->
 ```sh
 cpu=$(uname -m)-unknown-linux-musl
-export PATH="$PWD/consent-server-0.4.3-$cpu:$PWD/consent-client-0.4.2-$cpu:$PATH"
+export PATH="$PWD/consent-server-0.5.0-$cpu:$PWD/consent-client-0.5.0-$cpu:$PATH"
 ```
 
 Then go into the folder of the trial:
