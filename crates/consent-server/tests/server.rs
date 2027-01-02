@@ -1021,7 +1021,16 @@ fn a_restore_begins_a_new_epoch() {
     assert_eq!(server.why(&call, "record"), ["disputed"]);
     assert_eq!(why(&share_(&server)), ["disputed"]);
     assert_eq!(server.why(&other, "record"), ["no-record"], "somebody joined");
-    assert_eq!(server.why(&late, "record"), ["withdrawn"], "it is his line");
+    // His line has a yes from before the backup, and that waits for the dispute too (SRV-450).
+    assert_eq!(server.why(&late, "record"), ["disputed"], "it is his line");
+    let holds = server.get("staff", "/v1/holds");
+    let body = json!({"by": "Ann", "reason": "x", "outcome": "same-person"});
+    // His NO was one to each of the two questions.
+    for one in holds["holds"].as_array().expect("a list") {
+        let name = one["dispute"].as_str().expect("a dispute");
+        server.post("staff", &format!("/v1/disputes/{name}/close"), &body).expect("closed");
+    }
+    assert_eq!(server.why(&late, "record"), ["withdrawn"], "and his no is there again");
     let erased = server.send("customers", "DELETE", "/v1/people/erased", &Value::Null);
     assert_eq!(erased, Err((404, "unknown-person".to_owned())));
     // The old number is no contact any more.
