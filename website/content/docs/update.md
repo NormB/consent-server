@@ -7,8 +7,10 @@ weight = 31
 group = "run"
 +++
 
-This page is for you if a server with an earlier version runs already. If you begin now, you do not need it. The steps are for
-0.3. **If you have 0.4, go to [update to 0.5](@/docs/update-0-5.md),** and with 0.4.0 read [from 0.4.0 to 0.4.1](#to-0-4-1) before. Which version do you have?
+This page is for you if a server with an earlier version runs already. If you begin now, you do not need it.
+
+**From 0.3 go straight to 0.5:** read here what your own programs have to know, and do the steps of [update to 0.5](@/docs/update-0-5.md).
+**If you have 0.4, go to that page too,** and with 0.4.0 read [from 0.4.0 to 0.4.1](#to-0-4-1) before. Which version do you have?
 
 ```sh
 consent-server --version
@@ -39,7 +41,7 @@ step, because the old program would still be the one that starts. After the upda
 
 <!-- docs-test: skip it changes the machine -->
 ```sh
-sudo install -m 755 consent-server-0.4.3-*/consent-server /usr/local/bin/consent-server-new
+sudo install -m 755 consent-server-0.5.0-*/consent-server /usr/local/bin/consent-server-new
 consent-server-new --version
 ```
 

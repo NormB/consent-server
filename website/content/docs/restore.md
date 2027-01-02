@@ -159,7 +159,7 @@ name for the time since the last restore. When it changes, recorders throw away 
 {"allow":false,"reasons":[{"code":"refused","party":0}]}
 ```
 
-**The no is there, and you decided nothing.** Five things are different from before:
+**The no is there, and you decided nothing.** Six things are different from before:
 
 - **Calls and yeses since the backup are lost.** A question about such a call gets `404 unknown-session`, and that is
   no yes.
@@ -169,6 +169,7 @@ name for the time since the last restore. When it changes, recorders throw away 
   which question it belongs to. So look at `./as staff GET /v1/holds`.
 - **A dispute about a call from before the restore stops more here,** whenever it was opened. Until your staff close it, no yes counts in any call
   that the same person gave before the restore: [why](#dispute-after-restore).
+- **Was it somebody else on a line?** In a call from before the restore, [give that line no new name](@/docs/disputes.md#old-call).
 - **If the machine lost its power,** what came in the last ten minutes before that can be missing.
 
 ### If a dispute is open {#dispute-after-restore}
@@ -266,6 +267,20 @@ does not look for it.
 
 If the database was a backup too, and the closed server took a no meanwhile, the two can contradict each other. Then the server stays closed, and
 the release says [`409 two-stories`](@/docs/two-stories.md).
+
+### One line of it is damaged {#damaged-line}
+
+The server says `stops.log: line <number> is damaged`, and it is closed. If you have no good copy of the file:
+
+1. **Copy the damaged file to another place.** The release renames it to `stops.log-before-<time>`, and a later erasure removes that.
+2. Send a release with the word for your database, as [below](#there-is-no-good-copy): `current` if nobody touched `data`, `restored` if it is a
+   backup or you are not sure. Without the word the answer is `409 which-database`.
+3. The server does everything that stands before the damaged line and that the database lacks. It does nothing of what stands after it. With
+   `current` the database has all of that itself. With `restored` each yes ends.
+4. After `restored`, do what [the list](#both-lost) says: ask again, do the deletions and erasures since the backup again from your own records, and
+   put the contacts on file again. Disputes, holds and objections from after the damaged line are lost too: send them again.
+
+If the answer is [`409 unread-acts`](@/docs/codes.md#unread-acts), the database cannot read one of these acts either.
 
 ### There is no good copy
 
