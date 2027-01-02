@@ -5165,6 +5165,49 @@ fn a_hold_and_a_dispute_stay_in_the_stop_log_until_it_has_their_end() {
     }
 }
 
+/// The copy is from before the call, and what is filed there makes the acts before it old.
+#[test]
+fn a_hold_stays_in_the_stop_log_while_the_copy_lacks_its_call() {
+    for is_over in [false, true] {
+        let rules = format!("{RULES}[keep]\nrecord_days = 10\n");
+        let mut server = Server::plain(&format!("held-elsewhere-{is_over}"), &rules);
+        server.john_is_known();
+        server.confirm_time();
+        let before = copy(&mut server);
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.press(&call, 0, &json!({"record": true})).expect("filed");
+        let later = copy(&mut server);
+        server.advance(MINUTE);
+        withdraw(&server, &call, 0);
+        let last = "SELECT max(number) FROM stop";
+        let no = number(&server, last);
+        let hold = format!("/v1/sessions/{call}/hold");
+        server.post("staff", &hold, &json!({"by": "x", "reason": "billing"})).expect("on hold");
+        let on_hold = number(&server, last);
+        if is_over {
+            server.post("staff", &format!("{hold}/end"), &json!({"by": "x"})).expect("ended");
+        }
+        server.advance(HOUR);
+        server.restart(|files| files.restore(&before));
+        let other = server.call(Some(JOHN), JOHNS_NUMBER);
+        withdraw(&server, &other, 0);
+        server.advance_and_confirm(400 * DAY);
+        server.restart(|_| ());
+        for at in [no, on_hold] {
+            let text = format!("SELECT count(act) FROM stop WHERE number = {at}");
+            assert_eq!(number(&server, &text), u64::from(!is_over), "{at}, {is_over}");
+        }
+        server.restart(|files| files.restore(&later));
+        server.confirm_time();
+        let has_it =
+            format!("SELECT count(*) FROM session WHERE id = '{call}' AND hold IS NOT NULL");
+        assert_eq!(number(&server, &has_it), u64::from(!is_over), "{is_over}");
+        if !is_over {
+            assert_eq!(server.ask(&call, "record")["allow"], false);
+        }
+    }
+}
+
 #[test]
 fn a_call_is_gone_when_its_time_is_over_and_not_only_after_the_sweep() {
     let server = Server::plain("past", &format!("{RULES}[keep]\nrecord_days = 10\n"));

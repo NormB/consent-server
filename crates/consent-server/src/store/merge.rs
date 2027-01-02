@@ -1474,6 +1474,28 @@ mod tests {
         std::fs::remove_dir_all(&place).expect("removed");
     }
 
+    /// Here he was erased, and the other story has a no of his, by itself or in an erasure of its own.
+    #[test]
+    fn a_no_of_the_other_story_is_known_for_whoever_goes_off_file() {
+        let (place, store) = store("no-of-the-other");
+        let john = person_code(&store.keys, "john");
+        let mut theirs = erased(&john, false);
+        let Act::Erase { noes, .. } = &mut theirs else { panic!("an erasure") };
+        noes.extend(noes_in(no_of("john", "record")));
+        for (there, text) in [(no_of("john", "record"), "a no"), (theirs, "an erasure")] {
+            let here = vec![erased(&john, false), taken_for("call", 0, "john")];
+            let merge = come_to(&store, &[], here, vec![there, no_of("jane", "share")]);
+            let noes: Vec<_> = merge
+                .noes
+                .iter()
+                .flat_map(|(code, noes)| noes.iter().map(move |no| (code, no.what.handle.as_str())))
+                .collect();
+            assert_eq!(noes, [(&john, "rec_john_record")], "{text}");
+        }
+        drop(store);
+        std::fs::remove_dir_all(&place).expect("removed");
+    }
+
     #[test]
     fn somebody_else_is_found_for_one_person_and_one_line() {
         let act = was_not("john", &[("call", 0)]);
