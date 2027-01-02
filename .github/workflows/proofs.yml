@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# SPDX-FileCopyrightText: The consent-server contributors
+name: Proofs
+
+on:
+  push:
+    branches: [try/count-p14]
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  sequences:
+    name: sequences ${{ matrix.kind }} ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        kind: [short, long]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run them
+        env:
+          KIND: ${{ matrix.kind }}
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          if [ "$KIND" = short ]; then
+            count=50 first=$((26000 + PART * 50))
+          else
+            count=30 first=$((27000 + PART * 30))
+            export CONSENT_STEPS=90
+          fi
+          mkdir -p target/tmp
+          sudo mount -t tmpfs -o size=6g,mode=1777 tmpfs target/tmp
+          export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32
+          cargo test --release --locked -p consent-server --features witness --test restore --no-run --message-format=json > build.json
+          BIN="$(jq -r 'select(.target.name == "restore" and .executable != null) | .executable' build.json | tail -n 1)"
+          OUT="$RUNNER_TEMP/out"
+          export BIN OUT CONSENT_SEQUENCES=1
+          mkdir -p "$OUT/counts"
+          touch "$OUT/green" "$OUT/red"
+          git rev-parse HEAD > "$OUT/commit"
+          cd crates/consent-server
+          one() {
+            if CONSENT_FIRST="$1" "$BIN" a_restore_allows --nocapture > "$OUT/$1.log" 2>&1; then
+              grep -a ' done .* refused ' "$OUT/$1.log" > "$OUT/counts/$1" || true
+              rm "$OUT/$1.log"
+              echo "$1" >> "$OUT/green"
+            else
+              echo "$1" >> "$OUT/red"
+            fi
+          }
+          export -f one
+          seq "$first" $((first + count - 1)) | xargs -P 4 -I {} bash -c 'one {}'
+          tar czf "$OUT/files.tgz" -C ../../target/tmp .
+          echo "green $(wc -l < "$OUT/green") of $count, red: $(tr '\n' ' ' < "$OUT/red")" | tee "$OUT/result"
+          [ "$(wc -l < "$OUT/green")" = "$count" ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sequences-${{ matrix.kind }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
