@@ -2676,6 +2676,15 @@ const CAN_STAND_FOR_LOST: &str = "(
             AND NOT EXISTS (SELECT 1 FROM session c WHERE c.id = x.session AND c.began > (
                 SELECT restored FROM epoch WHERE restored IS NOT 0 ORDER BY since DESC LIMIT 1))))";
 
+/// Whether the record `r` is from before the last restore, and its person got a line of the call `?1` that
+/// had another name before. If the call is from before that restore too, this copy can lack what the line had
+/// asked for less, and nothing would say so.
+const CAN_LACK_LESS: &str =
+    "(EXISTS (SELECT 1 FROM party p WHERE p.session = ?1 AND p.person = r.person AND p.lost)
+    AND r.seq < (SELECT coalesce(max(since), 0) FROM epoch WHERE restored IS NOT 0)
+    AND NOT EXISTS (SELECT 1 FROM session c WHERE c.id = ?1 AND c.began > (
+        SELECT restored FROM epoch WHERE restored IS NOT 0 ORDER BY since DESC LIMIT 1)))";
+
 /// The yeses for all calls in the dispute `?1` that were given in a call that is deleted. If it
 /// was somebody else, nobody can say of these who gave them. So they are no yes any more, and still
 /// limit the other ones.
@@ -2853,7 +2862,7 @@ fn records(
             ) OR EXISTS (SELECT 1 FROM dispute x INDEXED BY dispute_open
                 WHERE x.closed IS NULL AND {IS_ABOUT})
                 OR {CAN_STAND_FOR_LOST}, r.since, r.line, r.void, r.purpose, e.time,
-            r.said, r.ends_for, r.heard, r.old, r.origin
+            r.said, r.ends_for, r.heard, r.old, r.origin, {CAN_LACK_LESS}
         FROM record r JOIN event e USING (seq)
         WHERE (?2 IS NULL OR r.purpose IN (SELECT value FROM json_each(?2)))
             AND ((r.session = ?1 AND r.person IS NULL)
@@ -2894,7 +2903,8 @@ fn records(
         // An emulation says nothing about anybody. Its no does no harm.
         let is_cut_down = row.get::<_, Option<u64>>(14)?.is_some_and(|from| session.began >= from);
         let is_void: bool = row.get(10)?;
-        let has_ended = is_void || is_cut_down;
+        let can_lack_less = is_yes(body.answer) && row.get(18)?;
+        let has_ended = is_void || is_cut_down || can_lack_less;
         let is_emulated = body.test && is_yes(body.answer) && !is_test;
         if has_ended || is_emulated {
             left_out.push((body.handle.clone(), replaces));
@@ -3880,8 +3890,8 @@ impl Change<'_> {
             "DELETE FROM asked WHERE person = ?1",
             "DELETE FROM objection WHERE person = ?1",
             "UPDATE staff_act SET person = NULL WHERE person = ?1",
-            "UPDATE party SET person = NULL, number = NULL, link = '[]', signed = NULL, token = NULL
-                WHERE person = ?1",
+            "UPDATE party SET person = NULL, number = NULL, link = '[]', signed = NULL, token = NULL,
+                lost = 1 WHERE person = ?1",
             "DELETE FROM contact WHERE person = ?1",
             "DELETE FROM person WHERE id = ?1",
         ] {

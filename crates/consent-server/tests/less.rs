@@ -815,6 +815,113 @@ fn a_yes_for_less_stays_with_its_line_when_the_name_was_wrong() {
     }
 }
 
+/// The line had the name of somebody else when it said for less, and the copy lacks that. Whoever gets the
+/// line later has a yes for all calls from before the restore. It counts there no more, whether the stop log
+/// knows of the one for less or not, and however the wrong name went.
+#[test]
+fn a_line_that_had_a_wrong_name_has_no_yes_of_before_a_restore() {
+    for (purpose, has_more, is_erased) in [
+        ("record", false, false),
+        ("record", true, false),
+        ("train", false, false),
+        ("train", true, false),
+        ("record", false, true),
+        ("train", true, true),
+    ] {
+        let what = format!("{purpose}-{has_more}-{is_erased}");
+        let mut server = start(&format!("less-name-goes-{what}"));
+        server.put("per_jane", &json!([]));
+        let first = johns(&server);
+        say(&server, &first, purpose, &json!({"scope": "all"}));
+        server.advance(MINUTE);
+        let call = server.call(Some("per_jane"), JOHNS_NUMBER);
+        server.stop();
+        let older = server.files.back_up();
+        server.restart(|_| ());
+        if has_more {
+            say(&server, &call, purpose, &json!({}));
+            server.advance(MINUTE);
+        }
+        say(&server, &call, purpose, &json!({"detail": "summary"}));
+        server.advance(MINUTE);
+        server.restart(|files| files.restore(&older));
+        server.advance(MINUTE);
+        let is_johns = |server: &Server, call: &str| {
+            if is_erased {
+                erase(server, "per_jane");
+            } else {
+                close_as_other(server, call);
+            }
+            let line = format!("/v1/sessions/{call}/parties/0");
+            server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+            server.john_confirms(call, &json!({"party": 0, "link": true}));
+        };
+        is_johns(&server, &call);
+        for detail in ["full", "summary"] {
+            assert!(!is_yes(&server, &call, purpose, None, detail), "{what} {detail}");
+        }
+        let agreed = format!("/v1/sessions/{call}/agreed");
+        let agreed = server.post("recorder", &agreed, &json!({"purpose": purpose})).expect("told");
+        assert_eq!(agreed["intervals"], json!([]), "{what}");
+        assert!(is_yes(&server, &first, purpose, None, "full"), "{what}");
+        // In a call that began after it nothing is lost.
+        server.advance(MINUTE);
+        if is_erased {
+            server.put("per_jane", &json!([]));
+        }
+        let later = server.call(Some("per_jane"), JOHNS_NUMBER);
+        is_johns(&server, &later);
+        assert!(is_yes(&server, &later, purpose, None, "full"), "{what}, later");
+        // The line can say it again, and so can John in another call.
+        say(&server, &call, purpose, &json!({"detail": "summary"}));
+        server.advance(MINUTE);
+        assert!(is_yes(&server, &call, purpose, None, "summary"), "{what}, again");
+        assert!(!is_yes(&server, &call, purpose, None, "full"), "{what}, again");
+        // What they say there for all calls ends the older one in each later call.
+        say(&server, &call, purpose, &json!({"detail": "summary", "scope": "all"}));
+        server.advance(MINUTE);
+        assert!(is_yes(&server, &later, purpose, None, "summary"), "{what}, for all");
+        assert!(!is_yes(&server, &later, purpose, None, "full"), "{what}, for all");
+    }
+}
+
+/// John is on another line of the same call too, and said yes there. The line that gets his name had said
+/// for less, and the copy lacks that.
+#[test]
+fn a_yes_on_another_line_of_the_call_does_not_reach_a_line_that_had_a_wrong_name() {
+    let mut server = start("less-name-goes-beside");
+    server.put("per_jane", &json!([]));
+    let call = server.call_of(&json!([
+        {"kind": "human", "number": JOHNS_NUMBER, "taken_for": "per_jane"},
+        {"kind": "human", "number": JOHNS_NUMBER, "taken_for": JOHN},
+    ]));
+    server.john_confirms(&call, &json!({"party": 1, "link": true}));
+    say(&server, &call, "train", &json!({"party": 1}));
+    server.advance(MINUTE);
+    server.stop();
+    let older = server.files.back_up();
+    server.restart(|_| ());
+    say(&server, &call, "train", &json!({"detail": "summary"}));
+    server.advance(MINUTE);
+    server.restart(|files| files.restore(&older));
+    server.advance(MINUTE);
+    close_as_other(&server, &call);
+    let line = format!("/v1/sessions/{call}/parties/0");
+    server.post("switchboard", &line, &json!({"taken_for": JOHN})).expect("named");
+    server.john_confirms(&call, &json!({"party": 0, "link": true}));
+    assert!(!is_yes(&server, &call, "train", None, "full"));
+}
+
+/// Staff find that it was somebody else in this call.
+fn close_as_other(server: &Server, call: &str) {
+    let body = json!({"session": call, "party": 0});
+    let dispute = server.post("website", "/v1/disputes", &body).expect("opened");
+    let path = format!("/v1/disputes/{}/close", dispute["dispute"].as_str().expect("a name"));
+    let body =
+        json!({"by": "A. Clerk", "reason": "asked", "outcome": "other-person", "calls": [call]});
+    server.post("staff", &path, &body).expect("closed");
+}
+
 /// A restore by 0.4.0 has left a mark on the yes for less, and none on the other one.
 #[test]
 fn a_yes_for_less_that_an_earlier_restore_ended_limits_what_it_reached() {
