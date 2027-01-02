@@ -247,8 +247,8 @@ speech service. We have not tried Pipecat.
 - **The bot has two tokens:** `phone.token` may report, and `recorder.token` may ask. In one program this is order, and no wall: code that your AI can
   run freely can read both. So let it run no code in the bot.
 - **When the server goes away in a call,** the bot goes on with the yes that it has, for at most a minute. Then it stops, and says so.
-- **When somebody joins,** everything stops until they have agreed. LiveKit tells the bot of them a moment after they came, on our busy machine up
-  to 1.5 seconds. If they leave without an answer, the recording can go on. The speech
+- **When somebody joins,** everything stops until they have agreed. LiveKit tells the bot of them a moment after they came: half a
+  second in our runs, and 1.5 seconds on a busy machine. If they leave without an answer, the recording can go on. The speech
   service cannot, for the rest of this call: for every use but the recording, the server wants the answer of those who have left too.
 - **When a person takes the call,** `hand_over` ends what the bot does, and returns the name of the call. Whoever records from then on
   [asks for themselves](@/docs/recorder.md).
@@ -271,7 +271,7 @@ speech service. We have not tried Pipecat.
 
 ## What we saw {#tried}
 
-On 1 January 2027, on one machine with an ARM processor. LiveKit server and LiveKit Agents were the newest state of their main branch
+On 2 January 2027, on one machine with an ARM processor. LiveKit server and LiveKit Agents were the newest state of their main branch
 ([`924be2d`](https://github.com/livekit/livekit/commit/924be2d274b46f10da1a9a7d72ae95a2111133a8),
 [`14c31b0`](https://github.com/livekit/agents/commit/14c31b0b4cc21ff45173bc7d3fdbae40af809624)), and consent-server a build of 0.5.0. The caller was `phone.py`, with a voice
 from a file that talked all the time.
@@ -283,9 +283,11 @@ from a file that talked all the time.
 | Pressed 1, and then 2 for the recording | The speech service heard the voice from the yes on. There was no recording |
 | Pressed 1 twice, and `*` after 12 seconds | The recording has 12 seconds, and the speech service heard no voice after the key |
 | Stopped consent-server before the call | The bot said that it cannot note the answer. Nobody heard anything |
-| Stopped it in the middle of a call | After 41 seconds the bot stopped by itself, and said so |
+| Stopped it in the middle of a call | After 42 seconds the bot stopped by itself, and said so |
 | The same, and pressed `*` meanwhile | It stopped at once. The no arrived when the server was back, and its file was gone |
 | A second person joined | It stopped, and asked them. After their yes it went on, with a new recording |
+| A second person joined, agreed only to the speech service, and left | It went on without a recording. When they had left, it said that it records again, and did |
+| Said yes to both, was asked again, and pressed 2 at the first question | Both stopped: without the speech service the bot of the example records nothing |
 | Said "yes" and "no", with Vosk | Both were understood |
 | Played all that the bot says back into its ear | No answer was counted |
 
