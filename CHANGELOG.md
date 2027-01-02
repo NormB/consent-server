@@ -10,6 +10,11 @@ where to read more.
 
 ### Added
 
+- **A voice bot can ask before it listens and before it records.**
+  - Effect: One file for Python, `examples/consent_bot.py`, takes the key and says whether the voice may be used. `examples/livekit` has a whole bot.
+  - Do: Play the question as a sound file, and never let the AI decide what is a yes.
+  - Limit: It was not tried with a real telephone, nor with a real speech service.
+  - Docs: [Voice bots](https://consent-server.com/docs/voice-bots/)
 - **Website: a page lists the standards and drafts, each with its status.**
   - Effect: It says who wrote a document, whether it has expired, and what is used here. A weekly check reports what changed.
   - Docs: [Standards and drafts](https://consent-server.com/docs/standards/)

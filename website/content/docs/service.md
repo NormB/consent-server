@@ -1,7 +1,7 @@
 +++
 title = "Run it as a service"
 description = "A server that starts with the machine: install, directories, a unit for systemd, and what to watch."
-weight = 22
+weight = 23
 
 [extra]
 group = "run"

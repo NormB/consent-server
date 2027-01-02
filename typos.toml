@@ -38,5 +38,7 @@ iif = "iif"
 cose = "cose"
 # A line of a dial plan of Asterisk.
 exten = "exten"
+# A no in German.
+stopp = "stopp"
 # The file name of an in-toto attestation.
 intoto = "intoto"

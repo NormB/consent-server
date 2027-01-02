@@ -181,7 +181,7 @@ jq -r '.records[0].handle' first.json second.json | uniq | wc -l
 | They say later "please stop recording" | `false`, at any time in the call |
 
 Do not let a program with AI decide what counts as a yes, because a caller can talk it into things. A token for such
-a program, made with `--agent`, cannot report answers.
+a program, made with `--agent`, cannot report answers. [Voice bots](@/docs/voice-bots.md) says what to do instead.
 
 ### A no
 

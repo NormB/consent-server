@@ -1,7 +1,7 @@
 +++
 title = "What a yes means"
 description = "What an answer says, what it does not say, and what stays your responsibility."
-weight = 32
+weight = 33
 
 [extra]
 group = "concepts"

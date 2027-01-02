@@ -23,7 +23,10 @@ python3 -I scripts/try_it.py "$programs" crates/consent-server/README.md crates/
   "$docs/getting-started.md+$docs/stop.md+$docs/disputes.md+$docs/erase.md+$docs/requests.md+$docs/restore.md+$docs/two-stories.md" \
   "$docs/getting-started.md+$docs/tokens.md+$docs/rules.md+$docs/tls.md" "$docs/getting-started.md+$docs/confirm.md" \
   "$docs/getting-started.md+$docs/monitoring.md" "$docs/getting-started.md+$docs/files.md" \
-  "$docs/commands.md" "$docs/update.md" "$docs/update-0-5.md" "$docs/by-hand.md"
+  "$docs/commands.md" "$docs/voice-bots.md" "$docs/update.md" "$docs/update-0-5.md" "$docs/by-hand.md"
+
+# The example for voice bots, each course of a call against a server of its own.
+python3 -I scripts/test_consent_bot.py "$programs"
 
 place="$(mktemp -d)"
 trap 'rm -rf "$place"' EXIT
