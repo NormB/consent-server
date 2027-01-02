@@ -1573,7 +1573,7 @@ fn replace_under(server: &mut Server, random: &mut Random, world: &mut World, ol
     }
     let Some(call) = world.calls.iter().rev().find(|call| withdraw(server, call, 0, None).is_ok())
     else {
-        return;
+        return open_again(server, random, world, false);
     };
     ask_about(server, &call.clone());
     let has_more = !older.starts_with(&std::fs::read(&path).expect("the stop log"));
@@ -1585,8 +1585,10 @@ fn replace_under(server: &mut Server, random: &mut Random, world: &mut World, ol
         for call in &world.calls {
             assert!(!PURPOSES.iter().any(|one| is_allowed(server, call, one)), "{:#?}", world.log);
         }
-        open_again(server, random, world, false);
     }
+    // Also if it was open all the time. What was there before the copy is compared only now, and not
+    // after something else is lost.
+    open_again(server, random, world, false);
 }
 
 /// The last checkpoint has all acts then.

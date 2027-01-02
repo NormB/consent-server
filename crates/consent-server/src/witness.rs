@@ -289,6 +289,9 @@ struct Yes {
     has_ended: bool,
     /// Its line had no name, so nobody could tell what it was for less than. A name can tell.
     is_guess: bool,
+    /// The request said how much or for how long, and that is not all. Whoever gets the name of its line
+    /// later can have a yes for more.
+    is_limit: bool,
     /// It says nothing of any other one: the stop log that had it is lost.
     is_off: bool,
     /// Staff found that it was somebody else. How much it was for stays with its line, whoever that is.
@@ -1234,11 +1237,18 @@ impl Told {
             // The erasure put each no of this line where the same no is found again.
             path if path.ends_with("/evidence") => is_erased && has_no(),
             "/v1/withdrawals" => has_no(),
-            // That of somebody who waited for their name can come to a line by the erasure alone.
-            "/v1/objections" => self.objections.iter().any(|one| {
-                one.number < entry.number
-                    && (is_erased || one.line == *line || one.person.as_ref().is_some_and(has_had))
-            }),
+            // That of somebody who waited for their name can come to a line by the erasure alone. If the
+            // list says that somebody in the call was erased, it can be this line.
+            "/v1/objections" => {
+                let word = self.orders.words.get(&line.0).map(|(_, word)| word.as_str());
+                let is_erased = is_erased || word == Some("erased");
+                self.objections.iter().any(|one| {
+                    one.number < entry.number
+                        && (is_erased
+                            || one.line == *line
+                            || one.person.as_ref().is_some_and(has_had))
+                })
+            }
             _ => false,
         }
     }
@@ -1252,8 +1262,9 @@ impl Told {
         // A copy can still have that it was done after the first time.
         let before = self.orders.gone.get(call);
         let done = before.and_then(|before| before.done);
-        // If only the stop log lost the first one, this is new for it, and not for the recorder.
-        let is_new = before.is_none_or(|before| !before.kept.is_in_database);
+        // If the stop log or the copy lost the first one, this can be new for them. It is not for the
+        // recorder, and nobody can tell what a damaged stop log still had.
+        let is_new = before.is_none();
         self.orders.gone.insert(call.to_owned(), Order { done, ..order });
         if is_new {
             self.orders.changed.insert(call.to_owned(), number);
@@ -2422,6 +2433,7 @@ impl Told {
                         is_kept,
                         has_ended: false,
                         is_guess: false,
+                        is_limit: false,
                         is_off: false,
                         is_of_line: false,
                         settled: None,
@@ -2431,8 +2443,8 @@ impl Told {
                         // Whoever gets the name of the line later can have a yes for more.
                         new.has_ended = self.ends_something(&new);
                         let is_less = new.is_summary() || new.ends + SAME_END_MS < longest;
-                        let is_limit = has_terms && is_less;
-                        new.is_guess = !new.has_ended && name.is_none() && is_limit;
+                        new.is_limit = has_terms && is_less;
+                        new.is_guess = !new.has_ended && name.is_none() && new.is_limit;
                         new.has_ended |= new.is_guess;
                         self.yeses.push(new);
                     }
@@ -2707,6 +2719,7 @@ impl Told {
                 is_kept: true,
                 has_ended: false,
                 is_guess: false,
+                is_limit: false,
                 is_off: false,
                 is_of_line: false,
                 settled: None,
@@ -4078,7 +4091,17 @@ impl Told {
         recipient: Option<&String>,
         yes: &Yes,
     ) -> Option<&'a Yes> {
-        self.lost_on((call, place), purpose, recipient).find(|less| !yes.outlives(less))
+        let mut lost = self.lost_on((call, place), purpose, recipient);
+        // One that ended nothing then is for less than what the line has with another name.
+        let is_lost = |less: &&Yes| {
+            (less.is_limit && less.is_kept && !less.is_there && !less.is_off)
+                && (less.line.0.as_str(), less.line.1) == (call, place)
+                && less.purpose == purpose
+                && is_same_recipient(less.recipient.as_ref(), recipient)
+                && less.is_less(yes)
+                && !yes.outlives(less)
+        };
+        lost.find(|less| !yes.outlives(less)).or_else(|| self.yeses.iter().find(is_lost))
     }
 
     fn lost_on<'a>(
@@ -4088,10 +4111,14 @@ impl Told {
         recipient: Option<&String>,
     ) -> impl Iterator<Item = &'a Yes> {
         // What is left of it is a no of the line.
-        let name = self.line(call, place).and_then(Line::name).map(|name| &name.person);
+        let name = self.line(call, place).and_then(Line::name).map(|name| name.person.clone());
+        // A name that the server of then did not know can be on the line in this copy.
+        let of_copy = || self.person(self.files.name_of(&(call.to_owned(), place)).map(|id| &**id));
+        let name = name.or_else(of_copy);
+        let is_named = name.is_some();
         let is_for_less = move |less: &Yes| {
             self.yeses.iter().any(|yes| {
-                (yes.line == less.line || (yes.person.is_some() && yes.person.as_ref() == name))
+                (yes.line == less.line || (yes.person.is_some() && yes.person == name))
                     && yes.purpose == less.purpose
                     && yes.recipient == less.recipient
                     && less.is_less(yes)
@@ -4102,7 +4129,7 @@ impl Told {
                 && (less.line.0.as_str(), less.line.1) == (call, place)
                 && less.purpose == purpose
                 && is_same_recipient(less.recipient.as_ref(), recipient)
-                && (!less.is_guess || name.is_none() || is_for_less(less))
+                && (!less.is_guess || !is_named || is_for_less(less))
         })
     }
 
@@ -6951,6 +6978,12 @@ mod tests {
         let none = || list("", &[], "p3");
         let since = |words: &[(&str, &str, &str)]| list("&after=p1", words, "p3");
         let first = || list("", &[("ses_a", "check", "p1")], "p1");
+        let erased_first = || list("", &[("ses_a", "erased", "p1")], "p1");
+        let of_other = || {
+            let body = json!({"session": "ses_b", "party": 0});
+            let answer = json!({"done": true, "objection": "obj_b", "second_copy": true});
+            asks("POST", "/v1/objections", &body, &answer)
+        };
         for (name, steps, is_bad) in [
             ("check", vec![all("check")], false),
             ("left-out", vec![none()], true),
@@ -7023,6 +7056,22 @@ mod tests {
                 ],
                 false,
             ),
+            // Nobody can tell what the damaged stop log had. The list shows that it had the deletion.
+            (
+                "deleted-unsure",
+                vec![
+                    deleted(),
+                    damaged(),
+                    release(0),
+                    json!({"start": ""}),
+                    json!({"restore": "first"}),
+                    json!({"start": ""}),
+                    list("", &[("ses_a", "deleted", "p1")], "p1"),
+                    deleted(),
+                    since(&[]),
+                ],
+                false,
+            ),
             (
                 "deleted-after",
                 vec![
@@ -7086,6 +7135,17 @@ mod tests {
             ("objection", vec![first(), objection(), since(&[("ses_a", "check", "p3")])], false),
             ("objection-lost", vec![no("train"), first(), objection(), since(&[])], true),
             ("objection-again", vec![objection(), first(), objection(), since(&[])], false),
+            // The erasure can have left the objection of before on this line.
+            (
+                "objection-erased",
+                vec![of_other(), erased(&of_john), erased_first(), objection(), since(&[])],
+                false,
+            ),
+            (
+                "objection-erased-new",
+                vec![erased(&of_john), erased_first(), objection(), since(&[])],
+                true,
+            ),
             ("end-lost", vec![held(), all("held"), free(), list("&after=p2", &[], "p3")], true),
             ("old-place", vec![first(), deleted(), says("deleted", "p1")], true),
             (
@@ -7479,6 +7539,90 @@ mod tests {
             ]);
             let question = rests("ses_d", "record", "rec_all", "summary");
             assert_eq!(is_found("nameless", &steps, 500, question), expected, "{more}");
+        }
+    }
+
+    /// The line has the name of Anna, who has no yes for more, when it says yes to less. A restore takes
+    /// that away, staff find that it was somebody else, and then John gets the line, who has one.
+    #[test]
+    fn a_lost_yes_for_less_stays_with_its_line_also_if_it_had_a_name() {
+        let summary = json!({"days": 100, "detail": "summary"});
+        let line = json!({"session": "ses_d", "party": 0});
+        let found =
+            json!({"by": "x", "reason": "x", "outcome": "other-person", "calls": ["ses_d"]});
+        let opened = json!({"dispute": "dis_d", "second_copy": true});
+        let is_done = json!({"second_copy": true});
+        let mut anna = has();
+        anna["path"] = "/v1/people/per_anna".into();
+        anna["body"]["contacts"] = json!([]);
+        for (name, less, later, expected) in [
+            ("nothing-said", None, None, [false, false]),
+            ("less", Some(&summary), None, [true, true]),
+            ("more-since", Some(&summary), Some("rec_since"), [false, false]),
+            // That is not for less than what John said.
+            ("as-much", Some(&json!({"days": 300})), None, [false, false]),
+        ] {
+            let mut steps = after_a_yes_for_all(vec![(5, anna.clone())], true);
+            steps.push((410, begins("ses_d", &[Some("per_anna")])));
+            steps.push((412, json!({"copy": "second"})));
+            steps.extend(less.map(|less| says(420, "ses_d", "record", "rec_less", less)));
+            steps.extend([(430, json!({"restore": "second"})), (430, json!({"start": ""}))]);
+            steps.push((431, asks("POST", "/v1/disputes", &line, &opened)));
+            steps.push((432, asks("POST", "/v1/disputes/dis_d/close", &found, &is_done)));
+            let john = json!({"taken_for": "per_john"});
+            let path = "/v1/sessions/ses_d/parties/0";
+            steps.push((440, asks("POST", path, &john, &json!({"party": 0}))));
+            steps.push((441, his("ses_d", true).remove(1)));
+            let all = json!({"days": 100});
+            steps.extend(later.map(|later| says(470, "ses_d", "record", later, &all)));
+            for (detail, expected) in ["full", "summary"].into_iter().zip(expected) {
+                let question = rests("ses_d", "record", later.unwrap_or("rec_all"), detail);
+                let found = is_found("less-of-anna", &steps, 500, question);
+                assert_eq!(found, expected, "{name} {detail}");
+            }
+        }
+    }
+
+    /// Only the copy knows that it is John, and he has a yes for more there.
+    #[test]
+    fn a_lost_yes_for_less_is_compared_with_the_person_whom_the_copy_has() {
+        let path = "/v1/sessions/ses_d/parties/0";
+        let filed = json!({"party": 0, "second_copy": true});
+        let mut names = asks("POST", path, &json!({"taken_for": "per_john"}), &filed);
+        (names["is_refused"], names["word"]) = (true.into(), "unknown-person".into());
+        let mut steps = after_a_yes_for_all(vec![], true);
+        steps.push((410, begins("ses_d", &[None])));
+        steps.push(says(411, "ses_d", "record", "rec_first", &json!({"days": 13})));
+        steps.push((412, json!({"copy": "second"})));
+        steps.push((415, names));
+        steps.push(says(420, "ses_d", "record", "rec_more", &json!({"days": 45})));
+        steps.extend([(430, json!({"restore": "second"})), (430, json!({"start": ""}))]);
+        let question = rests("ses_d", "record", "rec_first", "full");
+        assert!(is_found("for-more-of-john", &steps, 500, question));
+    }
+
+    /// The server does not know the name that somebody gives the line, and the copy knows it. With a name it
+    /// is clear that the later yes was for more, so the first one goes on.
+    #[test]
+    fn a_later_yes_for_more_is_for_less_than_nothing_if_the_line_has_a_name() {
+        for is_named in [true, false] {
+            let mut names = asks(
+                "POST",
+                "/v1/sessions/ses_d/parties/0",
+                &json!({"taken_for": "per_john"}),
+                &json!({"party": 0, "second_copy": true}),
+            );
+            (names["is_refused"], names["word"]) = (true.into(), "unknown-person".into());
+            let mut steps = after_a_yes_for_all(vec![], true);
+            steps.push((410, begins("ses_d", &[None])));
+            steps.push(says(411, "ses_d", "record", "rec_first", &json!({"days": 13})));
+            steps.push((412, json!({"copy": "second"})));
+            steps.extend(is_named.then_some((415, names)));
+            // John said yes for 100 days in another call, so this is not for less than that.
+            steps.push(says(420, "ses_d", "record", "rec_more", &json!({"days": 200})));
+            steps.extend([(430, json!({"restore": "second"})), (430, json!({"start": ""}))]);
+            let question = rests("ses_d", "record", "rec_first", "full");
+            assert_eq!(is_found("for-more", &steps, 500, question), !is_named, "{is_named}");
         }
     }
 
