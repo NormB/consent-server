@@ -575,6 +575,15 @@ struct Order {
     lines: BTreeSet<usize>,
 }
 
+/// Whether a server that starts with this has done all acts of the stop log. A clock that somebody has to
+/// confirm closes nothing, and without the file of what was said again it does them before it closes.
+fn is_all_done(why: &str) -> bool {
+    why.is_empty()
+        || why.starts_with("the clock is")
+        || why.contains("repeated.log")
+        || why.contains("was said again")
+}
+
 /// What the list for a recorder has to say of each call. In doubt a file stays.
 #[expect(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
 #[derive(Clone, Default)]
@@ -633,10 +642,11 @@ impl Orders {
 
     /// The server starts. Of a damaged stop log nobody knows how much it has.
     fn start(&mut self, why: &str) {
+        if is_all_done(why) {
+            self.all_kept().for_each(|kept| kept.is_in_database |= kept.is_in_log);
+        }
         if why.contains("damaged") {
             self.lose_log();
-        } else if why.is_empty() {
-            self.all_kept().for_each(|kept| kept.is_in_database |= kept.is_in_log);
         }
     }
 
@@ -752,6 +762,8 @@ struct Told {
     objected: BTreeSet<String>,
     /// When each call began.
     began: BTreeMap<String, u64>,
+    /// And the request with which it did.
+    begun: BTreeMap<String, usize>,
     /// All deeds, in their order.
     deeds: Vec<Deed>,
     /// What the database of now has to have, that of each copy, and the stop log.
@@ -796,6 +808,12 @@ struct Told {
     backed_up: usize,
     /// The database in use came from a copy since the last release that took it for a backup.
     is_from_copy: bool,
+    /// The last epoch that an answer named.
+    epoch: Option<String>,
+    /// The first start after the last restore, or none yet.
+    restarted: Option<usize>,
+    /// What came before this start is from before a restore, and the server knows that it was one.
+    renewed: usize,
     /// The requests that gave a line a name which it can have had already. Then the stop log does not
     /// have it as a new one.
     perhaps_again: BTreeSet<usize>,
@@ -911,6 +929,7 @@ impl Told {
             old_calls: BTreeSet::new(),
             objected: BTreeSet::new(),
             began: BTreeMap::new(),
+            begun: BTreeMap::new(),
             deeds: Vec::new(),
             files: Files::default(),
             files_of: BTreeMap::new(),
@@ -922,6 +941,9 @@ impl Told {
             erasures: Vec::new(),
             backed_up: 0,
             is_from_copy: false,
+            epoch: None,
+            restarted: Some(0),
+            renewed: 0,
             perhaps_again: BTreeSet::new(),
             mixed: BTreeSet::new(),
             log: BTreeMap::new(),
@@ -1228,9 +1250,14 @@ impl Told {
             return;
         }
         // A copy can still have that it was done after the first time.
-        let done = self.orders.gone.get(call).and_then(|before| before.done);
+        let before = self.orders.gone.get(call);
+        let done = before.and_then(|before| before.done);
+        // If only the stop log lost the first one, this is new for it, and not for the recorder.
+        let is_new = before.is_none_or(|before| !before.kept.is_in_database);
         self.orders.gone.insert(call.to_owned(), Order { done, ..order });
-        self.orders.changed.insert(call.to_owned(), number);
+        if is_new {
+            self.orders.changed.insert(call.to_owned(), number);
+        }
     }
 
     /// The answer has to name each call of the person, with its recorder: nobody can say it later.
@@ -1468,6 +1495,7 @@ impl Told {
                 if self.clock.1.is_none() {
                     self.clock.0 = entry.number;
                 }
+                self.restarted.get_or_insert(entry.number);
                 return self.sweep(entry.number);
             }
             _ => {}
@@ -1478,6 +1506,9 @@ impl Told {
             return;
         };
         let (number, body) = (entry.number, &entry.body);
+        if let Ok(answer) = answer {
+            self.hears_epoch(answer);
+        }
         let is_release = entry.path == "/v1/release" && answer.is_ok();
         if is_release {
             self.sweep(number);
@@ -1609,6 +1640,7 @@ impl Told {
                 }
                 self.calls.insert(call.to_owned(), Vec::new());
                 self.began.insert(call.to_owned(), self.now);
+                self.begun.insert(call.to_owned(), number);
                 let ids = body.all("call_ids").flat_map(Tree::items);
                 let ids = ids.filter_map(|id| id.value()?.as_str());
                 self.call_ids.insert(call.to_owned(), ids.map(ToOwned::to_owned).collect());
@@ -1980,6 +2012,17 @@ impl Told {
         line.names.push(Name { person, has_login, is_linked, is_away, number, end });
     }
 
+    /// A new epoch after a restore says that the server knows of it. Without one the copy lacked nothing.
+    fn hears_epoch(&mut self, answer: &Value) {
+        let Some(epoch) = answer["position"]["epoch"].as_str() else { return };
+        if self.epoch.as_deref() == Some(epoch) {
+            return;
+        }
+        if self.epoch.replace(epoch.to_owned()).is_some() {
+            self.renewed = self.restarted.unwrap_or(self.renewed);
+        }
+    }
+
     /// The server looks for data that has to go.
     fn sweep(&mut self, number: usize) {
         // What is on hold or disputed does not go.
@@ -2007,6 +2050,7 @@ impl Told {
     /// A restore takes yeses and links away, and no stop that the stop log has. A newer copy can
     /// have again what an older one did not have.
     fn restore(&mut self, name: &str) {
+        self.restarted = None;
         let count = self.noes.len();
         self.noes.retain(|no| no.is_kept);
         self.lost += count - self.noes.len();
@@ -2905,8 +2949,7 @@ impl Told {
     fn start(&mut self, why: &str) {
         // A clock that somebody has to confirm closes nothing.
         self.is_closed = !why.is_empty() && !why.starts_with("the clock is");
-        // Without the file of what was said again it has done all acts before it closes.
-        if !self.is_closed || why.contains("repeated.log") || why.contains("was said again") {
+        if is_all_done(why) {
             self.catch_up();
         } else if why.contains("damaged") {
             // It has done what is before the damage.
@@ -4146,34 +4189,26 @@ impl Told {
         let is_for_all_of_it = asked.is_for_all_of_it && yes.purpose == asked.purpose;
         let recipient = asked.recipient.as_ref();
         self.is_too_little(yes, spot, recipient, is_for_all_of_it, self.now)
-            .or_else(|| self.replaced_in_dispute(yes, spot.0))
+            .or_else(|| self.waits_for_dispute(yes, spot.2))
     }
 
-    /// The open dispute about a later yes of the same person for all of their calls. Before a restore
-    /// nothing was allowed by that one, so what it took the place of must not come back with a copy that
-    /// has neither the later yes nor what was said of it. It took no place in a call that began before
-    /// the one in which it was said.
-    fn replaced_in_dispute(&self, yes: &Yes, call: &str) -> Option<String> {
-        let person = yes.person.as_ref().filter(|_| yes.is_for_all)?;
-        let began = self.began.get(call)?;
-        let mut later = self.yeses.iter().filter(|later| {
-            later.number > yes.number
-                && later.is_for_all
-                && self.began.get(&later.line.0).is_some_and(|since| since + 1000 < *began)
-                && later.person.as_ref() == Some(person)
-                && (&later.purpose, &later.recipient) == (&yes.purpose, &yes.recipient)
-        });
-        later.find_map(|later| {
-            let is_about = |dispute: &Dispute| {
-                dispute.is_open
-                    && dispute.number > later.number
-                    && dispute.person.as_ref() == Some(person)
-                    && dispute.call.as_ref().is_none_or(|call| *call == later.line.0)
-            };
-            let (id, _) = self.disputes.iter().find(|(_, dispute)| is_about(dispute))?;
-            let number = later.number;
-            Some(format!("the one of request {number} took its place, and is disputed: {id}"))
-        })
+    /// The open dispute about one call of the person who gave this yes before a restore. A later yes of
+    /// theirs can be lost that the dispute reached, and no server can tell. So none of before counts until
+    /// staff close it, whenever somebody opened it. In a call that began after the restore nothing is lost.
+    fn waits_for_dispute(&self, yes: &Yes, line: &Line) -> Option<String> {
+        if yes.number >= self.renewed {
+            return None;
+        }
+        let name = line.name().map(|name| &name.person);
+        let person = if yes.is_for_all { yes.person.as_ref() } else { name }?;
+        let is_older = |call: &String| self.begun.get(call).is_some_and(|at| *at < self.renewed);
+        let is_theirs = |dispute: &Dispute| {
+            dispute.is_open
+                && dispute.call.as_ref().is_some_and(is_older)
+                && dispute.person.as_ref() == Some(person)
+        };
+        let (id, _) = self.disputes.iter().find(|(_, dispute)| is_theirs(dispute))?;
+        Some(format!("it is from before a restore, and a call of its person is disputed: {id}"))
     }
 
     /// Why nobody may say yes to anything in this call.
@@ -6140,9 +6175,10 @@ mod tests {
         }
     }
 
-    /// John says yes for all calls twice, and the copy has only the first one. The dispute about the
-    /// second call stops all of it in later calls until staff close it, in the copy too. In a call of
-    /// before the first one goes on.
+    /// John says yes for all calls twice, and the copy has only the first one. While a dispute about the
+    /// second call is open, the first one counts in no call after the restore, whether the dispute is older
+    /// than the copy or from after the restore. Without a new epoch nothing was lost, and then it goes on,
+    /// and so it does if the dispute is about a call that began since.
     #[test]
     fn a_yes_whose_place_a_disputed_one_took_comes_back_with_no_copy() {
         let all = json!({"scope": "all", "days": 100});
@@ -6150,18 +6186,45 @@ mod tests {
         let same = json!({"by": "x", "reason": "x", "outcome": "same-person"});
         let opens = (210, asks("POST", "/v1/disputes", &about, &json!({"dispute": "dis_a"})));
         let closes = (215, asks("POST", "/v1/disputes/dis_a/close", &same, &json!({})));
-        for (name, is_open, is_closed) in
-            [("open", true, false), ("closed", true, true), ("none", false, false)]
-        {
+        for (name, is_open, is_closed) in [
+            ("open", true, false),
+            ("open-before", true, false),
+            ("open-same-epoch", true, false),
+            ("open-after", true, false),
+            ("open-later-call", true, false),
+            ("closed", true, true),
+            ("none", false, false),
+        ] {
+            let (is_before, is_later) = (name == "open-before", name == "open-later-call");
+            let is_after = name == "open-after" || is_later;
+            let epoch = if name == "open-same-epoch" { "one" } else { "two" };
             let mut steps = vec![says(200, "ses_b", "record", "rec_two", &all)];
-            steps.extend(is_open.then(|| opens.clone()));
+            steps.extend((is_open && !is_before && !is_after).then(|| opens.clone()));
             steps.extend(is_closed.then(|| closes.clone()));
             steps.extend([(220, json!({"restore": "first"})), (220, json!({"start": ""}))]);
-            let steps = after_a_yes_for_all(steps, true);
-            for (call, is_later) in [("ses_a", false), ("ses_c", true)] {
-                let question = rests(call, "record", "rec_all", "full");
-                let is_found = is_found("took-its-place", &steps, 500, question);
-                assert_eq!(is_found, is_later && is_open && !is_closed, "{name} {call}");
+            let mut steps = after_a_yes_for_all(steps, true);
+            let of_later = json!({"session": "ses_c", "party": 0, "about": "ses_c"});
+            let of_later =
+                asks("POST", "/v1/disputes", &of_later, &json!({"dispute": "dis_later"}));
+            let opened = if is_later { of_later } else { opens.1.clone() };
+            steps.extend(is_after.then_some((450, opened)));
+            let copy = steps.iter().position(|(_, step)| step.get("copy").is_some());
+            let copy = copy.expect("a copy");
+            if is_before {
+                steps.insert(copy, (140, opens.1.clone()));
+            }
+            let asks_in = |call: &str, epoch: &str| {
+                let mut question = rests(call, "record", "rec_all", "full");
+                question["answer"]["position"] = json!({"epoch": epoch, "seq": 1});
+                question
+            };
+            steps.insert(copy, (130, asks_in("ses_a", "one")));
+            // In the disputed call itself it counts for nobody.
+            let calls = if is_later { &["ses_a"][..] } else { &["ses_a", "ses_c"] };
+            for call in calls {
+                let is_found = is_found("took-its-place", &steps, 500, asks_in(call, epoch));
+                let is_expected = is_open && !is_closed && !is_later && epoch == "two";
+                assert_eq!(is_found, is_expected, "{name} {call}");
             }
         }
     }
@@ -6945,6 +7008,32 @@ mod tests {
                     all("deleted"),
                 ],
                 false,
+            ),
+            // The server has done all of the stop log before it closes, so the same again is no change.
+            (
+                "deleted-again",
+                vec![
+                    deleted(),
+                    json!({"restore": "first"}),
+                    json!({"start": "repeated.log: line 2 is damaged"}),
+                    restored(),
+                    list("", &[("ses_a", "deleted", "p1")], "p1"),
+                    deleted(),
+                    since(&[]),
+                ],
+                false,
+            ),
+            (
+                "deleted-after",
+                vec![
+                    json!({"restore": "first"}),
+                    json!({"start": "repeated.log: line 2 is damaged"}),
+                    restored(),
+                    first(),
+                    deleted(),
+                    since(&[]),
+                ],
+                true,
             ),
             ("disputed", vec![dispute(), all("held")], false),
             ("disputed-check", vec![dispute(), all("check")], true),
