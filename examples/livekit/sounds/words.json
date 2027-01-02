@@ -1,0 +1,9 @@
+{
+  "assist-en": "Hello. This is the voice bot of Example Bank. To answer you, it sends your voice to a speech service. May it do that, for you and anyone with you on this line? Press 1 or say yes, or press 2 or say no. With the star key you stop it at any time.",
+  "record-en": "May we also record this call? We can go on without that. Press 1 or say yes, or press 2 or say no. With the star key you stop it at any time.",
+  "recording": "Thank you. I am listening, and the call is recorded.",
+  "hearing": "I am listening, and nothing is recorded.",
+  "deaf": "I am not listening to you, and nothing is recorded. If you want to be asked again, press 0.",
+  "not-noted": "I cannot note your answer at the moment. So I am not listening to you, and nothing is recorded. Press 0 to try again.",
+  "number": "With this number you can stop the use of this call later."
+}

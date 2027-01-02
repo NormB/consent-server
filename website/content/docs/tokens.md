@@ -1,7 +1,7 @@
 +++
 title = "Tokens and rights"
 description = "Which program needs which right, how to make a token, and how to take one back."
-weight = 24
+weight = 25
 
 [extra]
 group = "run"

@@ -1,7 +1,7 @@
 +++
 title = "Backup and restore"
 description = "A disk is broken. What to copy before, what to put back, and which of two words to say: current or restored."
-weight = 26
+weight = 27
 
 [extra]
 group = "run"

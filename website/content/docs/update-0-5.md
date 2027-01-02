@@ -1,7 +1,7 @@
 +++
 title = "Update to 0.5"
 description = "From 0.4 to 0.5: look at your texts, copy three directories, check them, start, and look once for the files of old deletions."
-weight = 30
+weight = 31
 
 [extra]
 group = "run"

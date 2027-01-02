@@ -16,6 +16,7 @@ what is ready today.
 |---|---|
 | **The reports** with [Kamailio](@/docs/kamailio.md) or [OpenSIPS](@/docs/opensips.md), and rtpengine | Two guides with the whole configuration. They were tried with test calls on one machine |
 | **The reports and the recording** with [Asterisk](@/docs/asterisk.md) | A guide with the whole dial plan. It was tried in the same way |
+| **The reports, and who may hear the voice,** in a [voice bot](@/docs/voice-bots.md) | A file for Python, and an example with LiveKit Agents. It was tried on one machine |
 | **The reports** with another system | You build them. There is no ready module, and no tried guide for [FreeSWITCH](#freeswitch) |
 | **The recording with rtpengine** | [The gate](#rtpengine), a part of `consent-client`. Its tests run with a real rtpengine, built from its branch `master` |
 | **The recording with another program** | `consent-client run` starts [any command](@/docs/recorder.md) after a yes, and ends it |

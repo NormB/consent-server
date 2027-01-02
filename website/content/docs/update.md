@@ -1,7 +1,7 @@
 +++
 title = "Update to 0.4"
 description = "From 0.3 to 0.4: copy both directories, check them, change the program, and what your own programs have to know."
-weight = 31
+weight = 32
 
 [extra]
 group = "run"

@@ -17,7 +17,7 @@ you, look into [when something goes wrong](@/docs/errors.md), and for a word int
 **For real calls** you need three things: [ask people, and report the answer](@/docs/asking.md),
 [a recorder that asks and stops](@/docs/recorder.md), and [your telephone system](@/docs/connect.md).
 There are whole guides for [Asterisk](@/docs/asterisk.md), and for [Kamailio](@/docs/kamailio.md) and
-[OpenSIPS](@/docs/opensips.md) with rtpengine.
+[OpenSIPS](@/docs/opensips.md) with rtpengine. If you build a [voice bot](@/docs/voice-bots.md), begin there.
 
 **When somebody wants out:** [stop, delete, hold](@/docs/stop.md), ["that was not me"](@/docs/disputes.md), and
 [a person asks to be erased](@/docs/erase.md). **When it is not sure who is on the line:**

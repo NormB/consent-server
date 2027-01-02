@@ -1,7 +1,7 @@
 +++
 title = "Run it in a container"
 description = "The same server with Docker: two directories, a certificate, tokens, and what a health check says and what not."
-weight = 29
+weight = 30
 
 [extra]
 group = "run"
