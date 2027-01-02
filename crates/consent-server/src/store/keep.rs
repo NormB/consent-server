@@ -55,14 +55,17 @@ const LAST_END: &str = "max(coalesce(s.ended, s.began), s.ends,
         FROM record r JOIN event e USING (seq) WHERE r.session = s.id
             AND coalesce(e.body ->> '$.record.by', '') NOT IN ('name-removed', 'cut-down')), 0),
     coalesce((SELECT max(ends) FROM receipt WHERE session = s.id), 0))";
-/// Whether the conversation `s` is one of these. Each answer asks for it, so it reads only what is
-/// stored of this one.
+/// Whether the conversation `s` is one of these, or a line in it has the name of somebody with a dispute
+/// about all calls: what they said in it can be lost in a restore. Each answer asks for it, so it reads
+/// only what is stored of this one.
 pub(super) const IS_DISPUTED: &str = "(
     EXISTS (SELECT 1 FROM dispute WHERE closed IS NULL AND session = s.id)
     OR EXISTS (SELECT 1 FROM record r JOIN disputed d ON d.record = r.seq
         JOIN dispute x ON x.id = d.dispute WHERE r.session = s.id AND x.closed IS NULL)
     OR EXISTS (SELECT 1 FROM record r JOIN disputed d ON d.record = r.seq
-        JOIN dispute x ON x.id = d.dispute WHERE r.origin = s.id AND x.closed IS NULL))";
+        JOIN dispute x ON x.id = d.dispute WHERE r.origin = s.id AND x.closed IS NULL)
+    OR EXISTS (SELECT 1 FROM party p JOIN dispute x ON x.person = p.person
+        WHERE p.session = s.id AND x.closed IS NULL AND x.session IS NULL))";
 /// The conversations on hold, and the persons in them. An answer for all conversations of such a
 /// person can be what one on hold rests on.
 const HELD: &str = "(SELECT id FROM session WHERE hold IS NOT NULL
@@ -248,7 +251,7 @@ impl Store {
     fn waiting(&self, now: u64) -> Result<Vec<String>, Refusal> {
         let sql = format!(
             "SELECT s.id FROM session s WHERE s.deleted AND NOT s.removed AND coalesce(s.hold, s.stories) IS NULL
-                AND NOT (s.ended IS NULL AND s.began > ?1) AND s.id NOT IN {DISPUTED}
+                AND NOT (s.ended IS NULL AND s.began > ?1) AND NOT {IS_DISPUTED}
             ORDER BY s.id LIMIT {MAX_AT_ONCE}"
         );
         let mut statement = self.db.prepare(&sql)?;

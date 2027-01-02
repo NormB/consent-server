@@ -296,6 +296,58 @@ fn nothing_keeps_a_file_that_is_gone() {
     assert_eq!(word(&server, &gone), None);
 }
 
+/// John agreed in this call after the backup, and then says of all of his calls that it was not him. The
+/// copy has the call without his yes. His name on the line is enough to keep the file and the data, and the
+/// end of the dispute lets both go.
+#[test]
+fn a_dispute_about_all_keeps_a_call_whose_yes_a_copy_lacks() {
+    for (is_asked_first, outcome) in
+        [(true, "same-person"), (false, "same-person"), (false, "other-person")]
+    {
+        let way = format!("{is_asked_first}-{outcome}");
+        let mut server = start(&format!("changes-lost-yes-{way}"));
+        let his = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.john_confirms(&his, &json!({"party": 0, "link": true}));
+        let body = json!({
+            "call_ids": ["a@pbx"], "recorder": "relay-1",
+            "parties": [{"kind": "human", "taken_for": JOHN, "number": JOHNS_NUMBER}],
+        });
+        let begun = server.post("switchboard", "/v1/sessions", &body).expect("begun");
+        let call = begun["session"].as_str().expect("a name").to_owned();
+        server.stop();
+        let backup = server.files.back_up();
+        server.restart(|_| ());
+        server.press(&call, 0, &json!({"record": true})).expect("filed");
+        if is_asked_first {
+            delete(&server, &call);
+        }
+        let whose = json!({"session": his, "party": 0});
+        let opened = server.post("website", "/v1/disputes", &whose).expect("opened");
+        if !is_asked_first {
+            delete(&server, &call);
+        }
+        assert_eq!(word(&server, &call).as_deref(), Some("held"), "{way}");
+        server.restart(|files| files.restore(&backup));
+        assert_eq!(word(&server, &call).as_deref(), Some("held"), "{way}: in the copy");
+        assert_eq!(agreed(&server, &call)["held"], true, "{way}");
+        let end = format!("/v1/sessions/{call}/end");
+        server.post("switchboard", &end, &json!({})).expect("over");
+        server.restart(|_| ());
+        let body = json!({"by": "Ann", "reason": "asked"});
+        let path = format!("/v1/sessions/{call}/delete");
+        let told = server.post("staff", &path, &body).expect("told");
+        assert_eq!(told["own_data"], json!({"state": "held", "why": "dispute"}), "{way}");
+        let next = list(&server, None)["next"].as_str().expect("a place").to_owned();
+        let calls = if outcome == "other-person" { json!([call]) } else { json!([]) };
+        let body = json!({"by": "Ann", "reason": "x", "outcome": outcome, "calls": calls});
+        let name = opened["dispute"].as_str().expect("a name");
+        server.post("staff", &format!("/v1/disputes/{name}/close"), &body).expect("closed");
+        let news = words(&list(&server, Some(&next)));
+        assert!(news.contains(&(call.clone(), "deleted".to_owned())), "{way}: {news:?}");
+        assert_eq!(agreed(&server, &call).get("held"), None, "{way}");
+    }
+}
+
 /// Somebody else of the call was erased, and the copy lacks it. Whether the dispute of John or the
 /// erasure comes first, the file stays until it is closed.
 /// One about this call alone keeps it by itself, and the two about all calls by what the erasure or the

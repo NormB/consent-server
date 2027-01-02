@@ -45,6 +45,13 @@ where to read more.
   - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
   - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
 
+### Changed
+
+- **`consent-server`: a dispute about all calls keeps each call with the person's name.**
+  - Effect: A deletion waits until staff close the dispute, also if nobody said anything in the call, and after a restore.
+  - Limit: A call in which the person said nothing still goes when it is too old (`record_days`).
+  - Docs: [Disputes](https://consent-server.com/docs/disputes/)
+
 ## [consent-server 0.5.0] - 2027-01-02
 
 This release contains security fixes. Install it.
