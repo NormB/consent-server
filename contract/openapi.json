@@ -25,7 +25,7 @@
       "post": {
         "operationId": "newSession",
         "summary": "A call begins",
-        "description": "It is not the same if you send it twice: then there are two calls with one Call-ID, and nobody may record either.",
+        "description": "Without a key it is not the same if you send it twice: then there are two calls with one Call-ID, and nobody may record either. With a key, the same report within a minute gets the same call.",
         "security": [
           {
             "token": []
@@ -65,6 +65,11 @@
                     ],
                     "description": "The name of the gate that records this call.",
                     "maxLength": 64
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "A new random value for each call, made by your system and never from anything that the caller sends. It needs a Call-ID in the report. The same report with it within a minute gets the same session, until a request has named that session.",
+                    "pattern": "^[A-Za-z0-9_-]{22,64}$"
                   }
                 },
                 "additionalProperties": false
@@ -97,6 +102,10 @@
                     "test": {
                       "type": "boolean",
                       "description": "The server emulates signed numbers: nothing of it is about real people."
+                    },
+                    "already": {
+                      "type": "boolean",
+                      "description": "This report came before, and this is the call that it began."
                     }
                   },
                   "additionalProperties": false
@@ -973,6 +982,8 @@
                         "not-confirmed",
                         "disputed",
                         "stopped",
+                        "started",
+                        "not-stopped",
                         "kept",
                         "not-on-file",
                         "nothing-asked"
@@ -1301,6 +1312,21 @@
                       "type": "boolean",
                       "description": "Remove nothing."
                     },
+                    "server": {
+                      "type": "string",
+                      "description": "The name of this server, from --name. A copy of its data has another one."
+                    },
+                    "erased": {
+                      "type": "array",
+                      "description": "The lines of people who were erased. The intervals do not say that this voice may be kept.",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "recording_removed": {
+                      "type": "boolean",
+                      "description": "The recorder said that the recording is gone."
+                    },
                     "test": {
                       "type": "boolean",
                       "description": "The server emulates signed numbers: nothing of it is about real people."
@@ -1381,6 +1407,307 @@
                         },
                         "additionalProperties": false
                       }
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/recordings/changes": {
+      "get": {
+        "operationId": "changes",
+        "summary": "What changed for my recordings?",
+        "description": "In the order of the last change. In doubt a file stays. Before a file is deleted, /agreed has to say deleted, without held.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "record",
+        "parameters": [
+          {
+            "name": "recorder",
+            "in": "query",
+            "required": true,
+            "description": "The name that is in the report of the call.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "next of the last answer. Without it the list is there from its beginning.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "server",
+                    "position",
+                    "changes",
+                    "more",
+                    "next"
+                  ],
+                  "properties": {
+                    "server": {
+                      "type": "string",
+                      "description": "The name of this server. A copy of its data has another one: delete nothing for it."
+                    },
+                    "position": {
+                      "$ref": "#/components/schemas/Position"
+                    },
+                    "changes": {
+                      "type": "array",
+                      "maxItems": 1000,
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "session",
+                          "state",
+                          "place"
+                        ],
+                        "properties": {
+                          "session": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "description": "deleted: the files have to go. held: nothing goes. erased: somebody in it was erased. check: ask again what may be kept.",
+                            "enum": [
+                              "deleted",
+                              "held",
+                              "erased",
+                              "check"
+                            ]
+                          },
+                          "place": {
+                            "type": "string",
+                            "description": "Where this entry is in the list. Send it back as it is."
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "more": {
+                      "type": "boolean",
+                      "description": "Ask again at once."
+                    },
+                    "next": {
+                      "type": "string"
+                    },
+                    "again": {
+                      "type": "boolean",
+                      "description": "after was of the time before a restore, so this is the list from its beginning."
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/recordings/{session}/done": {
+      "post": {
+        "operationId": "recordingDone",
+        "summary": "The files of this call are gone",
+        "description": "Only with a token for the recorder of the call (token create --recorder).",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "record",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "what",
+                  "place"
+                ],
+                "properties": {
+                  "what": {
+                    "type": "string",
+                    "description": "deleted: the files are gone. erased: what follows from the erasure is done.",
+                    "enum": [
+                      "deleted",
+                      "erased"
+                    ]
+                  },
+                  "place": {
+                    "type": "string",
+                    "description": "Where this entry is in the list. Send it back as it is."
+                  },
+                  "by": {
+                    "type": "string",
+                    "maxLength": 128
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "done",
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "done": {
+                      "type": "boolean"
+                    },
+                    "already": {
+                      "type": "boolean",
+                      "description": "It was said before."
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/recordings/{session}/looked-at": {
+      "post": {
+        "operationId": "recordingLookedAt",
+        "summary": "Staff looked for the files of this call",
+        "description": "For a call whose recorder does not say it itself, or of which nobody knows the recorder.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "resolve",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "what",
+                  "place",
+                  "by"
+                ],
+                "properties": {
+                  "what": {
+                    "type": "string",
+                    "description": "deleted: the files are gone. erased: what follows from the erasure is done.",
+                    "enum": [
+                      "deleted",
+                      "erased"
+                    ]
+                  },
+                  "place": {
+                    "type": "string",
+                    "description": "Where this entry is in the list. Send it back as it is."
+                  },
+                  "by": {
+                    "type": "string",
+                    "maxLength": 128
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "done",
+                    "second_copy"
+                  ],
+                  "properties": {
+                    "done": {
+                      "type": "boolean"
+                    },
+                    "already": {
+                      "type": "boolean",
+                      "description": "It was said before."
+                    },
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
                     },
                     "test": {
                       "type": "boolean",
@@ -1726,7 +2053,8 @@
                   "type": "object",
                   "required": [
                     "count",
-                    "holds"
+                    "holds",
+                    "unconfirmed"
                   ],
                   "properties": {
                     "count": {
@@ -1769,7 +2097,8 @@
                               "legal-hold",
                               "dispute",
                               "billing",
-                              "two-stories"
+                              "two-stories",
+                              "can-be-lost"
                             ]
                           },
                           "by": {
@@ -1789,6 +2118,64 @@
                         "additionalProperties": false
                       },
                       "maxItems": 1000
+                    },
+                    "unconfirmed": {
+                      "type": "object",
+                      "description": "Deletions and erasures that no recorder has confirmed.",
+                      "required": [
+                        "count",
+                        "recordings"
+                      ],
+                      "properties": {
+                        "count": {
+                          "type": "integer"
+                        },
+                        "recordings": {
+                          "type": "array",
+                          "maxItems": 1000,
+                          "description": "The oldest first.",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "session",
+                              "recorder",
+                              "state",
+                              "day",
+                              "place"
+                            ],
+                            "properties": {
+                              "session": {
+                                "type": "string"
+                              },
+                              "recorder": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "description": "null: the report of the call named nobody."
+                              },
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "deleted",
+                                  "erased"
+                                ]
+                              },
+                              "day": {
+                                "type": "string",
+                                "format": "date",
+                                "description": "The day of the call."
+                              },
+                              "place": {
+                                "type": "string",
+                                "description": "Where this entry is in the list. Send it back as it is."
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "additionalProperties": false
                     },
                     "test": {
                       "type": "boolean",
@@ -2606,7 +2993,8 @@
                       "legal-hold",
                       "dispute",
                       "billing",
-                      "two-stories"
+                      "two-stories",
+                      "can-be-lost"
                     ]
                   },
                   "note": {
@@ -2640,6 +3028,119 @@
                     "second_copy": {
                       "type": "boolean",
                       "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "test": {
+                      "type": "boolean",
+                      "description": "The server emulates signed numbers: nothing of it is about real people."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/sessions/{session}/delete": {
+      "post": {
+        "operationId": "deleteCall",
+        "summary": "Delete a call without its reference",
+        "description": "For staff, when nobody has the ten digits. It waits for the same as a deletion with them: a hold, a dispute, and the end of the call.",
+        "security": [
+          {
+            "token": []
+          }
+        ],
+        "x-right": "resolve",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "description": "The name that the server gave the call.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "by",
+                  "reason"
+                ],
+                "properties": {
+                  "by": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 1000,
+                    "description": "For your staff."
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or the answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "second_copy",
+                    "own_data"
+                  ],
+                  "properties": {
+                    "second_copy": {
+                      "type": "boolean",
+                      "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "own_data": {
+                      "type": "object",
+                      "description": "What became of the data on this server.",
+                      "required": [
+                        "state"
+                      ],
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "removed",
+                            "later",
+                            "held"
+                          ]
+                        },
+                        "why": {
+                          "type": "string"
+                        },
+                        "all_calls": {
+                          "type": "string",
+                          "enum": [
+                            "still-agreed"
+                          ]
+                        },
+                        "withdraw": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "unread_acts": {
+                      "type": "integer"
                     },
                     "test": {
                       "type": "boolean",
@@ -2879,6 +3380,13 @@
                     "test": {
                       "type": "boolean",
                       "description": "The server emulates signed numbers: nothing of it is about real people."
+                    },
+                    "stopped": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      },
+                      "description": "The places in contacts, from 0, of numbers from which STOP came. No message goes there before START comes from the number."
                     }
                   },
                   "additionalProperties": false
@@ -2931,12 +3439,51 @@
                 "schema": {
                   "type": "object",
                   "required": [
-                    "second_copy"
+                    "second_copy",
+                    "count",
+                    "calls"
                   ],
                   "properties": {
                     "second_copy": {
                       "type": "boolean",
                       "description": "Whether it is in the stop log too. false: it counts, and somebody has to look at the server."
+                    },
+                    "count": {
+                      "type": "integer",
+                      "description": "How many calls of this person the server had."
+                    },
+                    "calls": {
+                      "type": "array",
+                      "maxItems": 1000,
+                      "description": "These calls, the first 1000. Look for files of them elsewhere: the server does not know whether there are any, and nothing says later that these were the calls of this person.",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "session",
+                          "recorder",
+                          "used_by"
+                        ],
+                        "properties": {
+                          "session": {
+                            "type": "string"
+                          },
+                          "recorder": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Who records it, by its report. null: the report named nobody."
+                          },
+                          "used_by": {
+                            "type": "array",
+                            "description": "Who was told yes.",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "additionalProperties": false
+                      }
                     },
                     "unread_acts": {
                       "type": "integer"
@@ -3368,6 +3915,10 @@
           "position": {
             "$ref": "#/components/schemas/Position"
           },
+          "old_rule": {
+            "type": "boolean",
+            "description": "True if somebody agreed to the transcript and not to the recording, in a call from before the update to 0.5. In a newer call the answer is no."
+          },
           "sources": {
             "type": "array",
             "description": "What this use is made from.",
@@ -3654,19 +4205,23 @@
               "bad-channel",
               "bad-days",
               "bad-items",
+              "bad-key",
               "bad-lines",
               "bad-name",
               "bad-number",
               "bad-objection",
               "bad-person",
+              "bad-place",
               "bad-purpose",
               "bad-recipient",
               "bad-request",
               "bad-time",
               "bad-withdrawal",
+              "changed",
               "closed",
               "failed",
               "held",
+              "key-used",
               "known",
               "late",
               "left",
@@ -3675,6 +4230,7 @@
               "no-calls",
               "no-contact",
               "no-messages",
+              "no-name",
               "no-operator",
               "no-person",
               "no-right",
@@ -3688,6 +4244,7 @@
               "not-linked",
               "not-ready",
               "not-staff",
+              "not-yours",
               "older-database",
               "overruled",
               "purpose-not-configured",

@@ -48,6 +48,8 @@ Many answers have one of these members:
 | [`POST /v1/decisions/ID/end`](#end-decision) | ask | I have stopped |
 | [`POST /v1/sessions/ID/agreed`](#agreed) | record | Which part of the call may I keep? |
 | [`GET /v1/recordings?recorder=NAME`](#recordings) | record | Which calls are mine to record? |
+| [`GET /v1/recordings/changes?recorder=NAME`](#changes) | record | What changed for my files? |
+| [`POST /v1/recordings/ID/done`](#recording-done) | record | The files of this call are gone |
 | [`POST /v1/withdrawals`](#withdraw) | stop | Stop a use, or delete a call |
 | [`POST /v1/disputes`](#dispute) | stop | "That was not me" |
 | [`POST /v1/objections`](#object) | stop | Somebody objects to call data that you keep without a yes |
@@ -59,6 +61,8 @@ Many answers have one of these members:
 | [`GET /v1/records/ID/decisions`](#relied-on) | audit | Who was told yes because of one answer |
 | [`POST /v1/sessions/ID/hold`](#hold) | resolve | Delete nothing of this call yet |
 | [`POST /v1/sessions/ID/hold/end`](#end-hold) | resolve | It may be deleted again |
+| [`POST /v1/sessions/ID/delete`](#delete-call) | resolve | Delete a call without its ten digits |
+| [`POST /v1/recordings/ID/looked-at`](#recording-looked-at) | resolve | Your staff has looked for the files of this call |
 | [`POST /v1/disputes/ID/close`](#close-dispute) | resolve | Your staff has decided |
 | [`POST /v1/objections/ID/overrule`](#overrule) | resolve | Keep the call data all the same |
 | [`POST /v1/release`](#release) | resolve | Open a server that is closed |
@@ -117,6 +121,15 @@ jq -r .session call.json > call
 | `parties` | Required, at most 64. Each has `kind`: `human`, `machine` or `unknown`. If wanted `taken_for` (the id of a known person), `number` (the calling number), `leg` (your name for this line), `staff_login` and `child` |
 | `call_ids` | The Call-IDs of SIP, at most 16. A gate finds the call by them |
 | `recorder` | The name of the gate that records this call |
+| `key` | A random word of 22 to 64 characters from `A-Z a-z 0-9 - _`, new for each call. It needs a Call-ID beside it |
+
+**If the answer gets lost, send the same report again, with the same `key`.** Within a minute you get the same session, with `"already":true`. Without
+a key the second report is a second call with the same Call-ID, and then nobody records either.
+
+- **Make the key at random in your own system,** never from the Call-ID or anything else that comes from outside: who calls would choose it.
+- **The key is used** as soon as any other request names the call, also a refused one, after a minute, and after a restore. The answer is
+  [`key-used`](@/docs/codes.md#key-used). With a new key you get a new session, and nobody records this call as long as the first session goes on.
+- After a restore that lost the session, the same report begins a new one. A no that was said only in the lost one is not on it: send it again.
 
 `staff_login: true` says that this member of your staff is logged in at this telephone. `child: true` says that a child is on the
 line: then every answer about this call is no.
@@ -315,6 +328,8 @@ jq -r .decision decision.json > decision
 ```
 
 `state` is `ok`, `deleted`, `disputed` or `not-ready`: [what to do](@/docs/recorder.md#keep).
+`server` is the name from `--name`. `erased` has the lines of people who were [erased](@/docs/files.md#erased), and
+`recording_removed` says that the recorder has deleted its files.
 If another call that began within a day of this one had the same Call-ID, the time in which both ran is in no interval. A yes for less, such as one for
 a summary only, ends the yes for more at the time at which it was said, also if one was for this call and the other one for all calls.
 
@@ -329,6 +344,35 @@ a summary only, ends the yes for more at the time at which it was said, also if 
 ```
 
 The calls with this name in `recorder` that are not over, of the last day. The [gate for rtpengine](@/docs/connect.md#rtpengine) asks this.
+
+### What changed for my files? {#changes}
+
+[`consent-client watch`](@/docs/files.md) does this for you. In a program of your own ask again and again, each time with
+`next` of the last answer as `after`:
+
+```text
+GET /v1/recordings/changes?recorder=relay-1&after=PLACE
+{"changes":[{"place":"<place>","session":"ses_<letters>","state":"deleted"}],"more":false,"next":"<place>",
+ "position":{"epoch":"<letters>","seq":<number>},"server":"main"}
+```
+
+- `state` is `deleted`, `held`, `erased` or `check`: [what each means](@/docs/files.md#in-short). Do nothing for a word that you do not know.
+- With `more` there are further entries. Ask again at once.
+- **Before you delete, ask [`/agreed`](#agreed).** Go on only if `state` is `deleted`, `held` is not there, `server` is the name that you
+  expect, the epoch in `position` is that of the list, and its `seq` is not below one that you have seen.
+- `"again": true` says that the database was restored. The list begins from its start, and what you still had to do counts no more.
+  [First somebody has to look](@/docs/files.md#restored).
+- A call can come more than once.
+
+### The files are gone {#recording-done}
+
+```text
+POST /v1/recordings/ID/done {"what": "deleted", "place": "<place>"}
+{"done":true,"second_copy":true}
+```
+
+`what` is `deleted` or `erased`, and `place` is that of the entry. The answer is `409 changed` if something else came since: read the list again.
+The token has to be [for this recorder](@/docs/files.md#set-it-up).
 
 ## The call is over {#end-session}
 
@@ -388,6 +432,9 @@ jq -r .dispute dispute.json > dispute
 `count` is the number of all. `holds` has at most 1000, the oldest first. A hold has the `reason`, and who set it: `by` and
 `note`. They are `null` if a restore lost them, or if [a release](@/docs/two-stories.md) set the hold.
 
+`unconfirmed` are the deletions and erasures that no hold keeps, and of which [nobody has said](@/docs/files.md#what-nobody-has-confirmed) that the files were looked at: the `count`, and at most 1000 in
+`recordings`.
+
 ### One dispute {#dispute-details}
 
 ```sh
@@ -435,7 +482,35 @@ jq -r .dispute dispute.json > dispute
 {"held":false,"second_copy":true}
 ```
 
-A hold that a release made has the reason `two-stories`. It ends only if you add `"reason": "two-stories"`: [why](@/docs/two-stories.md).
+A hold that a release made has the reason `two-stories` or `can-be-lost`. It ends only if you say this reason, as in
+`"reason": "two-stories"`: [why](@/docs/two-stories.md).
+
+### Delete a call without its ten digits {#delete-call}
+
+For a letter without the reference, or for a call whose reference a restore has lost. First make sure that whoever asks was in this call.
+
+```sh
+./phone POST /v1/sessions '{"parties": [{"kind": "human"}]}' | jq -r .session > other
+./as staff POST "/v1/sessions/$(cat other)/delete" '{"by": "Ann", "reason": "asked by letter"}'
+```
+
+```text
+{"own_data":{"state":"later","why":"not-over"},"second_copy":true}
+```
+
+From now on every answer about the call is no. `own_data` says [the same as for a deletion with the digits](@/docs/stop.md#delete-the-call): this
+call is not over, so its data goes later.
+
+### Your staff has looked for the files {#recording-looked-at}
+
+For a call whose recorder does not say it itself, or whose report named none. [What waits](#holds) has the `place`:
+
+```text
+POST /v1/recordings/ID/looked-at {"what": "deleted", "place": "<place>", "by": "Ann"}
+{"done":true,"second_copy":true}
+```
+
+`what` is the `state` of the entry: `deleted` or `erased`.
 
 ### Open a server that is closed {#release}
 
@@ -517,9 +592,9 @@ the list is empty.
 
 The id in the address has 1 to 64 letters, digits, `_`, `.` and `-`. It should say nothing about the person. Never give it to somebody else later.
 
-If you take a number out, and put it in again later, an earlier STOP from it does not count any more. So ask the person first.
-A STOP is about the contact for which it came. Before you put a number on file for somebody else, look in your own records whether
-STOP came from it.
+**A STOP holds for the number,** whoever has it now or later. `"stopped":[0]` in the answer says at which place in `contacts` such a
+number is. No message goes there and it confirms nothing, until START comes from it. You cannot end a STOP yourself. It also ends when
+the last person who had the number is erased.
 
 `"ask_again":true` in the answer comes only after some [restores](@/docs/two-stories.md): ask this person again.
 
@@ -530,10 +605,10 @@ STOP came from it.
 ```
 
 ```text
-{"second_copy":true}
+{"calls":[],"count":0,"second_copy":true}
 ```
 
-[This does not delete their calls](@/docs/erase.md).
+`calls` are the first 1000 calls of this person, each with `session`, `recorder` and `used_by`: who was told yes. [This does not delete their calls](@/docs/erase.md).
 
 ## Look back
 

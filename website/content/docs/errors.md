@@ -340,7 +340,7 @@ server has no call with this name: perhaps the file `call` is empty, or it is fr
 ```
 
 ```text
-consent-client: 400 bad-request: a member has a name that is not known here: `partys`, expected one of `call_ids`, `recorder`, `parties` at line 1 column 9
+consent-client: 400 bad-request: a member has a name that is not known here: `partys`, expected one of `call_ids`, `recorder`, `key`, `parties` at line 1 column 9
 ```
 
 The JSON has a wrong or a missing word. The message names it, and the words that can stand there. If a value has a wrong
@@ -401,8 +401,9 @@ consent-client: 409 late: at is more than 10 seconds away from the clock of this
 the server. Send the answer at once, and let both machines get the time from the network. `date -u` on both
 shows the difference. A no is never too late.
 
-If somebody agreed to everything before, and now only to a summary, a refused report changes nothing: the earlier yes goes on until you ask
-again. If you cannot ask, send a no.
+If somebody agreed to everything before, and now only to a summary or for fewer days, the refused report ends the
+earlier yes: this call is a no until somebody agrees again. `records` in the answer names the noes. Ask again more than
+10 seconds later.
 
 ### `409 said-before` {#said-before}
 
@@ -576,6 +577,7 @@ ones come first:
 | `not-linked` | A person agreed for all calls, but it is not sure that they are on this line | The same as for `level-too-low` |
 | `stated-child` | Somebody said that a child is on the line | Do not record. No answer ends this |
 | `not-yet-valid` | The yes begins later | Wait, or ask again |
+| `source-missing` | They agreed to the transcript and not to the recording | Ask for both, with a text that names both |
 | `source-refused`, `source-withdrawn`, `source-disputed`, `source-expired` | The same as above, for what this use is made from. A transcript, for example, is made from the recording | As above, for the recording |
 | `ended` | Your program said itself that it does not use this yes any more | Ask a new question |
 | `test` | The server runs with [made-up signed numbers](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#an-emulation-for-tests), for tests only | Do not use such a server for real calls |

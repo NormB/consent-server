@@ -1,7 +1,7 @@
 +++
 title = "Asterisk"
 description = "Asterisk asks both people before they talk, records after both have pressed 1, and stops when one presses star 2."
-weight = 20
+weight = 21
 
 [extra]
 group = "guides"

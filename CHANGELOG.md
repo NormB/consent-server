@@ -45,6 +45,142 @@ where to read more.
   - Limit: They were tried with test calls and development versions, not with real telephones or released versions.
   - Docs: [Kamailio](https://consent-server.com/docs/kamailio/), [OpenSIPS](https://consent-server.com/docs/opensips/), [Asterisk](https://consent-server.com/docs/asterisk/)
 
+## [consent-server 0.5.0] - 2027-01-02
+
+This release contains security fixes. Install it.
+
+### Changed
+
+- **`consent-server`: the first start changes the format of the database, and 0.4 cannot open it.**
+  - Effect: The start prints how many more contacts get no messages, because a STOP holds for the number.
+  - Do: Stop the server and copy the data, the stop log and the tokens together before the update.
+  - Limit: The way back is all three copies. What was taken back since then has to be sent again.
+  - Docs: [Update to 0.5](https://consent-server.com/docs/update-0-5/)
+- **`consent-server`: a transcript needs a yes to the recording too.**
+  - Effect: Without it the reason is `source-missing`, also for captions that nobody stores and for what is made from a transcript.
+  - Do: Let each text that names `transcribe` name `record` too, before the update. Each start names those that do not.
+  - Limit: Calls from before the update keep the old rule for each yes of then, with `old_rule` in the answer.
+  - Docs: [A transcript](crates/consent-server/README.md#a-transcript-is-like-the-recording), [the update](crates/consent-server/README.md#before-an-update-to-05)
+- **`consent-server`: a STOP holds for the number, whoever has it, until START comes from it.**
+  - Effect: `POST /v1/replies` can answer `started` and `not-stopped`. `PUT /v1/people/ID` says in `stopped` which contacts get no messages.
+  - Do: Tell people that START allows messages again. Staff cannot end a STOP.
+  - Limit: It also ends when the last person who had the number is erased.
+  - Docs: [Put a person on file](https://consent-server.com/docs/requests/)
+- **`consent-server`: calls that 0.4 deleted wait for your staff after the update.**
+  - Effect: `GET /v1/holds` has them in `unconfirmed`, because 0.4 did not keep who recorded them. The first start says how many.
+  - Do: Look once for their files, and confirm each call.
+  - Docs: [Files of old deletions](https://consent-server.com/docs/update-0-5/#6-look-for-the-files-of-old-deletions)
+- **`consent-server`: a report of a new call can be sent twice, with a `key`.**
+  - Effect: The same report within a minute gets the same session, with `already`. Else the answer is `key-used` or `bad-key`.
+  - Do: Make a random key for each call, and never from the Call-ID. Update the server first: 0.4 refuses the member.
+  - Limit: After an answer or any other request about the call, the key is used.
+  - Docs: [A call begins](https://consent-server.com/docs/requests/#new-session)
+- **`consent-server`: an erasure says which calls the person had.**
+  - Effect: `calls` has each session, its recorder and who was told yes. The `reason` and `note` of your staff go with the person.
+  - Do: Look for files of these calls in your other systems. Afterwards the server cannot name them.
+  - Docs: [Erase a person](https://consent-server.com/docs/erase/)
+- **`consent-server`: staff can delete a call without the ten digits.**
+  - Effect: `POST /v1/sessions/ID/delete` with `by` and `reason`. It needs the right `resolve`.
+  - Limit: It waits for a hold, a dispute and the end of the call, as with the digits.
+  - Docs: [Delete a call](https://consent-server.com/docs/requests/#delete-call)
+- **`consent-server`: a yes for less that is refused ends the yes for more.**
+  - Effect: After "a summary only" that came too late, the call is a no. The refusal names the noes in `records`.
+  - Do: Ask again after each refused yes. After `late`, wait more than 10 seconds.
+  - Limit: For all calls it reaches this one and later ones, and no older one.
+  - Docs: [Which came first](crates/consent-server/README.md#which-came-first-a-yes-or-a-no)
+- **`consent-server`: a yes for less to a recording limits the transcript after a restore too.**
+  - Effect: It ends a yes for more to the transcript, and to each purpose with `from`. So does such a yes that is refused.
+  - Do: Ask for both again if you need more than a summary.
+  - Limit: When staff confirm the clock, such a yes for more can end for all calls. Then ask again.
+- **`consent-server`: each NO from another call holds as long after an erasure as before.**
+  - Effect: A yes on a line without a name has to be later than each of them. Else the answer is 409 `said-before`.
+- **`consent-server`: an erasure leaves the same in an older copy as in the live one.**
+  - Effect: Also on a line that had no name when the copy was made: no number, no Call-ID, and each objection stays.
+- **`consent-server`: a yes for all calls counts for its own call and later ones only.**
+  - Effect: Also if an earlier call began in the same second.
+- **`consent-server`: a yes for less reaches a line that gets the name later.**
+  - Effect: If it is for all calls, it limits what the line agreed to before, also when it was refused.
+- **`consent-server`: with `record_days`, a copy without a yes for less keeps its call.**
+  - Effect: If the stop log has that yes, the call ends there on the same day as in use, and then gets 404.
+  - Limit: The call can end earlier if the yes is missing there, as one for a single call can be, or if staff found somebody else.
+- **`consent-server`: an act leaves the stop log by the day it was filed.**
+  - Effect: With `record_days`, that is these days and a year later. What came with a restore, a release or the update stays longer.
+  - Limit: So a backup may not be older than these days and a year. The server does not notice it.
+- **`consent-server`: an erasure leaves a line alone on which staff found somebody else.**
+  - Effect: The line keeps its number, and no recorder is asked to erase it.
+- **`consent-server`: after two stories, a NO or STOP waits for each person with this number.**
+  - Effect: Also if somebody else has the number on file. It is done for each of them who is put on file again.
+  - Docs: [Two stories](crates/consent-server/README.md#two-stories)
+- **`consent-server`: after two stories, a line gets the name that was refused with `ask-again`.**
+  - Effect: It comes with `PUT /v1/people/ID`. Their no counts from when it was said, for `/agreed` too.
+  - Limit: A line that has another name by then keeps that. A no of 0.4 without a time counts from the request.
+  - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
+- **`consent-server`: after two stories, a dispute that staff closed stays closed.**
+  - Effect: `PUT /v1/people/ID` opens one again only if one about everything that this person said was still open.
+  - Limit: If you close one without a name while they are off file, it opens once more. Then close it for good.
+  - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
+- **`consent-server`: after `restored`, a new file is as unsure as an old one.**
+  - Effect: Somebody whom the backup knew gets no basis to which they can object, also after an erasure. Their calls get none after it either.
+  - Docs: [Restore](https://consent-server.com/docs/restore/)
+- **`consent-server`: a no at the time of a yes stays when a name goes.**
+  - Effect: No interval begins with that yes after an erasure or the close of a dispute.
+- **`consent-server`: a release is quick also if somebody said no very often before it.**
+  - Effect: Each other line of that person gets the first and the last of these noes, and not all of them.
+  - Limit: With 20 calls and 2,000 noes of one person an erasure can take longer than a client waits. Ask again then.
+- **`consent-server`: a request sent again after a power cut does all of it.**
+  - Effect: This holds for a file of a person, the close of a dispute, and a yes for less.
+  - Do: If a request got no answer, send the same one again.
+  - Limit: Who closed a dispute, and the message about an old contact, can be missing.
+- **`consent-server`: a closed server says if it kept nothing of a no.**
+  - Effect: If it lacks the call, the line or the reference, the answer is 503 `not-ready`, and not 404.
+  - Do: Send the request again after the release. For a call that began since the backup, say it on another line of that person.
+  - Docs: [Restore](https://consent-server.com/docs/restore/)
+- **`consent-server`: a name that a closed server does not know waits for its person.**
+  - Effect: After the release the line gets it if the stop log knows them, else when they are on file. Their no then counts.
+  - Limit: If two names came for one line, the call can be no for good, and `GET /v1/holds` has it.
+  - Docs: [Restore](https://consent-server.com/docs/restore/)
+- **`consent-server`: after a restore, a dispute about an older call stops each earlier yes.**
+  - Effect: Until staff close it, no yes counts that the same person gave before the restore. A crash can count as one.
+  - Limit: It stops more than before the restore. Where such a yes reaches a call, a newer one does not count either.
+  - Docs: [If a dispute is open](https://consent-server.com/docs/restore/#dispute-after-restore)
+- **`consent-server`: a dispute about all calls keeps each call with the person's name.**
+  - Effect: A deletion waits until staff close the dispute, also if nobody said anything in the call, and after a restore.
+  - Limit: A call in which nothing of theirs is stored still goes when it is too old (`record_days`), and no recorder can confirm a deletion meanwhile.
+  - Docs: [Disputes](https://consent-server.com/docs/disputes/)
+- **`consent-server`: after a release that loses acts, calls deleted since then are on hold.**
+  - Effect: `GET /v1/holds` has them with the reason `can-be-lost`, and calls with an erasure that no recorder confirmed. Also after a backup.
+  - Do: Look at each. Leave the hold on if the recording has to be kept, and end it with this reason if not.
+  - Docs: [Two stories](https://consent-server.com/docs/two-stories/)
+
+### Added
+
+- **`consent-server`: the unit takes more options from `CONSENT_OPTIONS`.**
+  - Effect: `--name` needs two lines in a file of your own, and no copy of the whole command.
+  - Docs: [The unit](https://consent-server.com/docs/service/#4-the-unit)
+- **`consent-server`: a recorder hears which files have to go after the call.**
+  - Effect: `consent-client watch` starts your command with `deleted`, `held` or `check`, and tells the server when a file is gone.
+  - Do: Start the server with `--name`, make a token with `--recorder`, and name the recorder in each report. After a restore, `--after-restore`.
+  - Limit: What an erasure means for a file you decide. Without `watch` each deletion waits for your staff in `unconfirmed` of `/v1/holds`.
+  - Docs: [Delete the files afterwards](https://consent-server.com/docs/files/)
+
+## [consent-client 0.5.0] - 2027-01-02
+
+### Added
+
+- **`consent-client`: `watch` has files deleted whose call was deleted.**
+  - Effect: It starts your command with `deleted`, `held` or `check`, and tells the server when a file is gone.
+  - Do: Give it a token made with `--recorder`, and the name of the server. After a restore, look first, then `--after-restore`.
+  - Limit: It needs a server from 0.5.0 with `--name`. What an erasure means for a file you decide.
+  - Docs: [Delete the files afterwards](https://consent-server.com/docs/files/)
+
+## [consent 0.5.0] - 2027-01-02
+
+### Changed
+
+- **`consent`: `PurposeRule::needs_source` asks for a yes to the source.**
+  - Effect: The new reason is `Code::SourceMissing`. `Question::old_until` leaves out each yes up to a number.
+  - Docs: [`PurposeRule`](https://docs.rs/consent/latest/consent/struct.PurposeRule.html)
+
 ## [consent-server 0.4.3] - 2027-01-01
 
 This release contains security fixes. Install it.

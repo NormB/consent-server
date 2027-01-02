@@ -3,14 +3,19 @@
 //! What the server does with a request, without HTTP.
 
 mod answers;
+mod changes;
 mod confirm;
 mod keep;
+mod keyed;
 mod noes;
 mod number;
 mod objections;
 mod people;
+mod refused;
 mod sessions;
 mod stops;
+
+pub(crate) use keyed::named_in;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -55,6 +60,8 @@ pub struct Service {
     rules: PathBuf,
     tokens: PathBuf,
     data: PathBuf,
+    /// What tells this server from a copy of its data on another machine.
+    name: Option<String>,
     messages: Option<Box<dyn Messages>>,
     clock: Clock,
     /// The check of signed numbers, if the operator wants it.
@@ -115,6 +122,7 @@ impl Service {
             rules: places.rules.clone(),
             tokens: places.tokens.clone(),
             data: places.data.clone(),
+            name: None,
             messages,
             clock,
             stir,
@@ -131,6 +139,17 @@ impl Service {
         }
         drop(store);
         Ok(service)
+    }
+
+    /// Gives this server the name by which a recorder knows it, see `GET /v1/recordings/changes`.
+    ///
+    /// # Errors
+    ///
+    /// If the name is not 1 to 64 letters, digits, `_`, `.` and `-`.
+    pub fn with_name(mut self, name: String) -> Result<Self, Error> {
+        crate::tokens::check_word("the name of the server", &name)?;
+        self.name = Some(name);
+        Ok(self)
     }
 
     /// Writes all that is said to this server into `list`, and reads that before each yes: is no
@@ -282,6 +301,11 @@ impl Service {
         };
         let filed = Some(json!({"ready": false, "reason": why.word()}));
         Err(Refusal { filed, ..Refusal::new(503, "not-ready", why.text()) })
+    }
+
+    /// Whether it waits for a release.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.store().closed.is_some()
     }
 
     pub(crate) fn metrics(&self) -> String {

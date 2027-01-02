@@ -23,6 +23,7 @@ There are two programs. `consent-server` is the server. `consent-client` asks it
 | Ask "may I?" once | [`consent-client ask`](#ask) |
 | Run a recorder only while there is a yes | [`consent-client run`](#run) |
 | Let rtpengine record only while there is a yes | [`consent-client gate`](#gate) |
+| Have the files deleted whose call was deleted | [`consent-client watch`](#watch) |
 | Stop a use, or delete a call | [`consent-client withdraw`](#withdraw) |
 | Know whether the server can say yes, for a script | [`consent-client ready`](#ready) |
 | Send any other request | [`consent-client request`](#request) |
@@ -143,6 +144,9 @@ Options:
       --agent
           It is for a program with AI: it can ask and stop, and nothing else
 
+      --recorder <NAME>
+          It is for this recorder alone, by the name that the reports of its calls give. Only with this it can say that a file is gone
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -211,6 +215,8 @@ Options:
           Fetch these certificates also from hosts without ML-KEM. They are public, and checked against the trust list
       --stir-test-trust <DIR>
           FOR TESTS ONLY: check signed numbers with the lists that `stir-test create` made. They say nothing about anybody. Every answer and every record is marked as a test, and no yes of it counts for a server without this option
+      --name <NAME>
+          The name of this server, for whoever deletes files at its word. It has to be another one for each copy of the data, so give it here and nowhere in the data. Without it there is no list of changes
       --allow-stop-log-on-same-volume
           Start although the stop log is on the volume of the database. A restored backup of that volume can then bring back what was withdrawn
       --checkpoint-interval <SECONDS>
@@ -413,6 +419,37 @@ consent-client gate --help | sed -n '/^ *--recorder/,$p'
           Allow an rtpengine that is not on this machine. The protocol ng has no protection: anybody on the way can start and stop recordings
       --stop-only
           Only stop the recordings that an earlier gate left open, and end. For the service manager, after the gate has ended
+  -h, --help
+          Print help
+```
+
+### watch {#watch}
+
+[Delete the files afterwards](@/docs/files.md) shows it.
+
+The seven options from above, and these:
+
+```sh
+consent-client watch --help | sed -n '/^ *--server/,$p'
+```
+
+```text
+      --server <NAME>
+          The name of the server, as its option --name gives it. Nothing is done at the word of another one
+      --recorder <RECORDER>
+          The name of the recorder, as the reports of its calls give it. The token has to be for it
+      --purpose <PURPOSE>
+          The purpose to ask about before a file goes [default: record]
+      --state <FILE>
+          The file that keeps how far the list was read and what is not done yet
+      --from-start
+          Read the list from its beginning, as after a backup of the recordings was put back
+      --after-restore <EPOCH>
+          Go on after the database of the server was restored, when somebody has looked: a yes that was said after the backup is lost, and the list begins again. The message names the EPOCH
+      --once
+          Look once and end. The exit status is 1 if something is left to do
+      --on-erased <PROGRAM>
+          The program for a call in which somebody was erased. It gets the session, and on standard input a JSON object with `intervals` and the lines in `erased`. Without it such a call is reported
   -h, --help
           Print help
 ```

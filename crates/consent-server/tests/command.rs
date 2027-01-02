@@ -100,6 +100,7 @@ fn no_option_of_serve_is_about_answers() {
             "listen",
             "message-command",
             "metrics",
+            "name",
             "rules",
             "stir-cert-host",
             "stir-test-trust",

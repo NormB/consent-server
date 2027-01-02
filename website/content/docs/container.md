@@ -1,7 +1,7 @@
 +++
 title = "Run it in a container"
 description = "The same server with Docker: two directories, a certificate, tokens, and what a health check says and what not."
-weight = 28
+weight = 29
 
 [extra]
 group = "run"
@@ -69,13 +69,15 @@ docker run -d --name consent --restart on-failure:5 --stop-timeout 30 \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/data:/var/lib/consent-server" -v "$PWD/stop-log:/var/lib/consent-stop-log" \
   -p 127.0.0.1:8445:8445 ghcr.io/normb/consent-server:0.4.3 \
-  serve --data data --stop-log /var/lib/consent-stop-log/log \
+  serve --name main --data data --stop-log /var/lib/consent-stop-log/log \
   --rules rules.toml --tokens tokens.toml --tls-cert tls/cert.pem --tls-key tls/key.pem \
   --listen 0.0.0.0:8445 --metrics 127.0.0.1:9095 --allow-stop-log-on-same-volume
 ```
 
 `--listen 0.0.0.0:8445` is the address inside the container. `-p 127.0.0.1:8445:8445` makes it reachable from this machine
 only. **Leave the last option out when `stop-log` is on another disk.** It is for a try with one disk.
+`--name` is for [a program that deletes files](@/docs/files.md) after the call. A copy of the data needs another name. That program runs where the files
+are, and not in this container.
 
 <!-- docs-test: skip it needs the published image -->
 ```sh
@@ -99,7 +101,7 @@ services:
   consent:
     image: ghcr.io/normb/consent-server:0.4.3
     command: >-
-      serve --data data --stop-log /var/lib/consent-stop-log/log
+      serve --name main --data data --stop-log /var/lib/consent-stop-log/log
       --rules rules.toml --tokens tokens.toml
       --tls-cert tls/cert.pem --tls-key tls/key.pem
       --listen 0.0.0.0:8445 --metrics 127.0.0.1:9095
@@ -125,6 +127,18 @@ echo "CONSENT_USER=$(id -u):$(id -g)" > .env
 docker rm --force consent
 docker compose up --detach --wait
 ```
+
+## Update {#update}
+
+**A new tag changes the database at its first start,** and the old image may not read it after that. So copy first:
+
+1. Read the [changelog](@/docs/changelog.md), and for a step from 0.4 to 0.5 [its page](@/docs/update-0-5.md): your texts, and the lines of the first start.
+2. Stop the server: `docker compose stop`.
+3. Copy `data` **and** the directory of the stop log, both now. The rules and the tokens are in `data` here.
+4. Write the new version into `compose.yaml`, and start it: `docker compose up --detach --wait`.
+5. Read `docker compose logs consent` once.
+
+The way back is the old tag with both copies, never with one alone.
 
 ## What to know
 

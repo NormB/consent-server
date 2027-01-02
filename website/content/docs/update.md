@@ -1,14 +1,14 @@
 +++
 title = "Update to 0.4"
 description = "From 0.3 to 0.4: copy both directories, check them, change the program, and what your own programs have to know."
-weight = 26
+weight = 31
 
 [extra]
 group = "run"
 +++
 
 This page is for you if a server with an earlier version runs already. If you begin now, you do not need it. The steps are for
-0.3. **If you have 0.4.0, go to [from 0.4.0 to 0.4.1](#to-0-4-1).** Which version do you have?
+0.3. **If you have 0.4, go to [update to 0.5](@/docs/update-0-5.md),** and with 0.4.0 read [from 0.4.0 to 0.4.1](#to-0-4-1) before. Which version do you have?
 
 ```sh
 consent-server --version

@@ -1,7 +1,7 @@
 +++
 title = "Kamailio with rtpengine"
 description = "Kamailio asks both people of a call, reports the keys that they press, and the gate records only after a yes."
-weight = 18
+weight = 19
 
 [extra]
 group = "guides"
@@ -188,7 +188,8 @@ consent-client gate --url https://consent.example:8445 --token-file recorder.tok
   --recording-dir /var/spool/rtpengine --out /srv/recordings
 ```
 
-`relay-1` is the name that `report` sends as `recorder`. Both have to be the same. [More about the gate](@/docs/connect.md#rtpengine).
+`relay-1` is the name that `report` sends as `recorder`. Both have to be the same. [More about the gate](@/docs/connect.md#rtpengine),
+and [what deletes a recording later](@/docs/files.md#rtpengine).
 
 ## 6. The first call
 

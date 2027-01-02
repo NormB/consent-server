@@ -13,14 +13,27 @@ exclude_re = [
     # Whether a yes is between its two times. If none is, the second judgement has the same records
     # as the first one, so one more of it changes nothing.
     'answers\.rs:.*replace (&& with \|\||< with <=) in Service::agreed$',
+    # Only for a look in the very nanosecond in which the minute or the pause is over.
+    "watch\\.rs:.*replace (> with >= in Watch<'_>::work|< with <= in run)$",
     # A yes for less that limits itself is for no less than it was.
     'store\.rs:.*replace > with >= in limit$',
     # Up to its own number each yes limits anyway.
     'store\.rs:.*replace < with <= in lift$',
     # Only for two yeses of one line that end in the same millisecond. It is a no too many then.
-    'names\.rs:129:.*replace < with <= in is_less$',
-    # A no in the entry after the last one that was done again is kept too. It is a no too many then.
-    'names\.rs:238:.*replace < with <= in noes_of_line$',
-    # A no and a yes have no number in common, and one in a gap is asked for by the gap itself.
-    'names\.rs:244:.*replace > with >= in noes_of_line$',
+    'names\.rs:130:.*replace < with <= in is_less$',
+    # The same words are written again.
+    'store\.rs:.*replace < with <= in Change<.*>::forget_lines$',
+    # The yeses for more and those that say no more than this one have no number in common.
+    'less\.rs:.*replace > with >= in Store::takes_away$',
+    # It looks at the act itself too, and that is a closing and no name, or a hold and no end of one.
+    'merge\.rs:.*replace \+ with \* in (Store::to_do|left_out)$',
+    # Its only use is whether the call began at that time or later, and both values are later than its
+    # beginning. So it is as long as the clock is under 1.8e16 milliseconds, about the year 584,000.
+    'answers\.rs:.*replace \+ with \* in judge$',
+    # It is itself what the fuzzer runs, and no program and no test build has it.
+    'confirm\.rs:.*replace fuzz -> Option<String> with',
+    # An empty text is no JSON, and names no call either.
+    'keyed\.rs:.*replace match guard body\.is_empty\(\) with false in named_in$',
+    # The two words change places in a code, so two reports that had different names still have.
+    "refused\\.rs:.*replace == with != in RefusedYes<'_>::handle$",
 ]

@@ -4,6 +4,7 @@
 
 mod arguments;
 mod gate;
+mod watch;
 
 use std::ffi::OsString;
 use std::fs;
@@ -71,6 +72,8 @@ enum Task {
     },
     /// Let rtpengine record a call only while the server says yes.
     Gate(Gate),
+    /// Tell the program that keeps the recordings which of them have to go, stay or be looked at.
+    Watch(Watch),
     /// Take back what was agreed to: for a line of a call, or with a reference.
     Withdraw {
         #[command(flatten)]
@@ -198,6 +201,42 @@ struct Gate {
     stop_only: bool,
 }
 
+#[derive(Debug, Args)]
+struct Watch {
+    #[command(flatten)]
+    server: Server,
+    /// The name of the server, as its option --name gives it. Nothing is done at the word of another one.
+    #[arg(long = "server", value_name = "NAME")]
+    server_name: String,
+    /// The name of the recorder, as the reports of its calls give it. The token has to be for it.
+    #[arg(long)]
+    recorder: String,
+    /// The purpose to ask about before a file goes.
+    #[arg(long, default_value = "record")]
+    purpose: String,
+    /// The file that keeps how far the list was read and what is not done yet.
+    #[arg(long, value_name = "FILE")]
+    state: PathBuf,
+    /// Read the list from its beginning, as after a backup of the recordings was put back.
+    #[arg(long)]
+    from_start: bool,
+    /// Go on after the database of the server was restored, when somebody has looked: a yes that was said
+    /// after the backup is lost, and the list begins again. The message names the EPOCH.
+    #[arg(long, value_name = "EPOCH", allow_hyphen_values = true)]
+    after_restore: Option<String>,
+    /// Look once and end. The exit status is 1 if something is left to do.
+    #[arg(long)]
+    once: bool,
+    /// The program for a call in which somebody was erased. It gets the session, and on standard input
+    /// a JSON object with `intervals` and the lines in `erased`. Without it such a call is reported.
+    #[arg(long, value_name = "PROGRAM")]
+    on_erased: Option<PathBuf>,
+    /// The command with its arguments, after --. It gets two more: deleted, held or check, and
+    /// the session. Exit status 0 says that it is done.
+    #[arg(last = true, required = true)]
+    command: Vec<OsString>,
+}
+
 /// Why the program ends without a yes.
 enum Failure {
     /// The answer was printed.
@@ -297,6 +336,22 @@ fn run(task: Task) -> Result<(), Failure> {
             Ok(())
         }
         Task::Gate(gate) => run_gate(gate),
+        Task::Watch(watch) => {
+            let client = watch.server.client()?;
+            let ends = told_to_end(&[SIGINT, SIGTERM, SIGHUP]).map_err(Failure::Wrong)?;
+            let options = watch::Options {
+                server: watch.server_name,
+                recorder: watch.recorder,
+                purpose: watch.purpose,
+                state: watch.state,
+                from_start: watch.from_start,
+                after_restore: watch.after_restore,
+                once: watch.once,
+                on_erased: watch.on_erased,
+                command: watch.command,
+            };
+            watch::run(&client, &options, &ends).map_err(Failure::Refused)
+        }
         Task::Withdraw { server, session, party, reference, date, delete } => {
             let body = match reference {
                 Some(reference) => {

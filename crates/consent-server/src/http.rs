@@ -26,7 +26,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio_rustls::TlsAcceptor;
 
 use crate::error::Refusal;
-use crate::service::{Outcome, Service};
+use crate::service::{Outcome, Service, named_in};
 use crate::tls::{Loaded, Tls, has_ml_kem, notes_of_ends};
 use crate::tokens::{Caller, Right};
 use crate::{Error, json_error};
@@ -467,9 +467,10 @@ async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
                 let (method, rules) =
                     (head.method.as_str(), || (service.rules(), service.has_end()));
                 let now = service.now();
-                return witness.around(method, path, &body, now, rules, || asked.route(path));
+                let all = head.uri.path_and_query().map_or(path, |all| all.as_str());
+                return witness.around(method, all, &body, now, rules, || asked.outcome(path));
             }
-            asked.route(path)
+            asked.outcome(path)
         };
         tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| {
             Err(Refusal::new(500, "failed", "the server could not finish this request"))
@@ -485,7 +486,7 @@ async fn answer(service: Arc<Service>, request: Request<Incoming>) -> Answer {
 }
 
 fn number(text: &str) -> Result<usize, Refusal> {
-    text.parse().map_err(|_| Refusal::new(404, "unknown-party", "a party has a number"))
+    text.parse().map_err(|_| Refusal::new(404, "not-found", "a party has a number"))
 }
 
 struct Asked<'a> {
@@ -529,19 +530,49 @@ impl Asked<'_> {
         pairs.find(|(key, _)| *key == name).map(|(_, value)| value)
     }
 
+    fn outcome(&self, path: &str) -> Outcome {
+        self.route(path).map_err(|refusal| self.or_closed(refusal))
+    }
+
+    /// A closed server cannot say that a call, a line or a reference is not there: it can have begun since
+    /// the backup. Whoever takes something back has to know that it was not kept. A question gets no yes
+    /// by either answer.
+    fn or_closed(&self, refusal: Refusal) -> Refusal {
+        let is_unknown = matches!(
+            refusal.code,
+            "unknown-session"
+                | "unknown-party"
+                | "unknown-reference"
+                | "unknown-dispute"
+                | "unknown-objection"
+        );
+        // A question does not get here: a closed server answers it before it looks for what it is about.
+        if !is_unknown || self.method != Method::POST || !self.service.is_closed() {
+            return refusal;
+        }
+        let text = "the server is closed, and lacks what came since its backup. Nothing of this request \
+                    was kept: send it again after the release";
+        Refusal::new(503, "not-ready", text)
+    }
+
     #[expect(clippy::too_many_lines, reason = "one arm for each address")]
     fn route(&self, path: &str) -> Outcome {
         let service = self.service;
         let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
         let (get, post) = (self.method == Method::GET, self.method == Method::POST);
+        if self.caller.is_some() {
+            for id in &named_in(&parts, self.body) {
+                service.name_session(id);
+            }
+        }
         match parts[..] {
             ["health"] if get => Ok(service.health()),
             ["ready"] if get => service.ready(),
             ["v1", "keys"] if get => Ok(service.keys()),
 
             ["v1", "sessions"] if post => {
-                self.by(Right::Evidence)?;
-                service.new_session(&self.read()?)
+                let caller = self.by(Right::Evidence)?;
+                service.new_session(&caller.name, &self.read()?)
             }
             ["v1", "sessions", id, "parties"] if post => {
                 self.by(Right::Evidence)?;
@@ -603,10 +634,27 @@ impl Asked<'_> {
                 self.by(Right::Record)?;
                 service.recordings(self.parameter("recorder").unwrap_or_default())
             }
+            ["v1", "recordings", "changes"] if get => {
+                let caller = self.by(Right::Record)?;
+                let recorder = self.parameter("recorder").unwrap_or_default();
+                service.changes(caller, recorder, self.parameter("after"))
+            }
+            ["v1", "recordings", id, "done"] if post => {
+                let caller = self.by(Right::Record)?;
+                service.recording_done(Some(caller), id, &self.read()?)
+            }
+            ["v1", "recordings", id, "looked-at"] if post => {
+                self.by(Right::Resolve)?;
+                service.recording_done(None, id, &self.read()?)
+            }
 
             ["v1", "sessions", id, "hold"] if post => {
                 self.by(Right::Resolve)?;
                 service.hold(id, &self.read()?)
+            }
+            ["v1", "sessions", id, "delete"] if post => {
+                self.by(Right::Resolve)?;
+                service.delete_call(id, &self.read()?)
             }
             ["v1", "sessions", id, "hold", "end"] if post => {
                 self.by(Right::Resolve)?;
@@ -696,7 +744,7 @@ mod tests {
         init(&data, &stop_log, SigningAlgorithm::MlDsa65).expect("the directories");
         let text = "version = 1\n[purpose.record]\nabout = 'participant'\n";
         std::fs::write(&rules, text).expect("the rules");
-        create_token(&tokens, "x", &[Right::Ask], false).expect("a token");
+        create_token(&tokens, "x", &[Right::Ask], false, None).expect("a token");
         let places = Places { data, stop_log, rules, tokens };
         let service = Service::open(&places, None, Clock::default(), None).expect("a service");
         let address = Uri::from_static("/alive");

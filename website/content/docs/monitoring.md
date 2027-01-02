@@ -1,7 +1,7 @@
 +++
 title = "Monitoring"
 description = "Who hears of it when every answer is no: one command, numbers for Prometheus, and alarms to begin with."
-weight = 29
+weight = 28
 
 [extra]
 group = "run"
@@ -108,6 +108,9 @@ groups:
         for: 5m
       - alert: ConsentSomebodyWaits
         expr: consent_oldest_hold_timestamp_seconds > 0 and time() - consent_oldest_hold_timestamp_seconds > 7 * 86400
+      - alert: ConsentFilesNotConfirmed
+        expr: max by (instance, named) (consent_recordings_unconfirmed) > 0
+        for: 1d
       - alert: ConsentCertificateEnds
         expr: consent_tls_certificate_end_timestamp_seconds - time() < 14 * 86400
 ```
@@ -118,6 +121,7 @@ groups:
 | `ConsentEveryAnswerIsNo` | Do what the table [above](#ready) says for its `reason` |
 | `ConsentStopLogBehind` | Look at the disk of the stop log. The stops count, but a restore now would not know them |
 | `ConsentSomebodyWaits` | One of your staff has to decide: [the list](@/docs/stop.md#hold) |
+| `ConsentFilesNotConfirmed` | For a day nobody has said that a file is gone. With `yes` look at [`watch`](@/docs/files.md) of this recorder, and with `no` [your staff has to look](@/docs/files.md#what-nobody-has-confirmed) |
 | `ConsentCertificateEnds` | [Renew it](@/docs/tls.md#renew). After its end nobody can connect, and nobody can stop anything |
 
 ## All numbers
@@ -134,8 +138,9 @@ Those that end with `_total` count from the start of the server.
 | `consent_holds` | Calls on hold | It grows |
 | `consent_oldest_hold_timestamp_seconds` | Since when the oldest of both is there, in seconds since 1970, or 0 | It is more than some days ago |
 | `consent_deletions_waiting` | Calls that somebody wants deleted, and that a hold or a dispute keeps | It is not 0 for long: you owe somebody a deletion |
+| `consent_recordings_unconfirmed` | Deletions and erasures that no hold keeps, and of which [nobody has said](@/docs/files.md) that the files were looked at. `named` is `no` if the report of the call named no recorder | It is not 0 for long. With `no` your staff has to look |
 | `consent_stops_not_copied` | Stops that are not in the stop log yet | It is over 0 |
-| `consent_metrics_read_errors_total` | How often these numbers could not be read. The five before this one are missing then | It is over 0 |
+| `consent_metrics_read_errors_total` | How often these numbers could not be read. The six before this one are missing then | It is over 0 |
 | `consent_tls_certificate_end_timestamp_seconds` | When each `certificate`, `ml-dsa` or `classical`, or one that vouches for it ends | It is less than 14 days away |
 | `consent_build_info` | The version of the program | After an update |
 

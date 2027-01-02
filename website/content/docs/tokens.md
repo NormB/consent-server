@@ -1,7 +1,7 @@
 +++
 title = "Tokens and rights"
 description = "Which program needs which right, how to make a token, and how to take one back."
-weight = 23
+weight = 24
 
 [extra]
 group = "run"
@@ -16,6 +16,7 @@ own, with only what it needs. Then you see who did what, and you can take back o
 |---|---|---|
 | A telephone system | `evidence` | Reports calls, who is there, and what they answered |
 | A recorder | `ask`, `record` | Asks "may I?", and which part it may keep |
+| The program that keeps the recordings | `record`, made with `--recorder NAME` | Hears [which files have to go](@/docs/files.md), and says that they are gone |
 | A program that shares or transcribes recordings | `ask` | Asks "may I?" |
 | A web page or a menu where people say no | `stop` | Stops a use, and reports "that was not me" |
 | A customer system | `contacts` | Puts people and their numbers on file, and erases them |
@@ -46,7 +47,7 @@ consent-client request --url https://localhost:8445 --ca tls/ca.pem \
 ```
 
 ```text
-{"count":0,"holds":[]}
+{"count":0,"holds":[],"unconfirmed":{"count":0,"recordings":[]}}
 ```
 
 Then bring the file to the machine of that program, in a way that nobody else can read, and delete it here.

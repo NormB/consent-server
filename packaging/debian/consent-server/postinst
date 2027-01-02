@@ -19,8 +19,8 @@ if [ "$1" = configure ]; then
     # Not restarted here: a new version can change the format of the database, and the
     # only way back is a backup from before.
     if [ -n "$2" ] && systemctl --quiet is-active consent-server.service; then
-      echo "consent-server: version $2 still runs. Make a backup, then: systemctl restart consent-server"
-      echo "consent-server: https://consent-server.com/docs/restore/#make-a-backup"
+      echo "consent-server: version $2 still runs. Stop it, copy the database, the stop log and /etc/consent-server, then: systemctl restart consent-server"
+      echo "consent-server: https://consent-server.com/docs/install/#update"
     fi
   fi
 fi

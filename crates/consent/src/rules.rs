@@ -56,6 +56,10 @@ pub struct PurposeRule {
     /// this too, until a yes to this one in a later answer, and a yes holds only while that to
     /// the source does. The rule may not be weaker than that of the source.
     pub from: Option<Purpose>,
+    /// Whether each party who agrees needs a yes to the source that holds too, as for a transcript: who
+    /// did not agree to the recording did not agree to its text. Without it nobody has to be asked for
+    /// the source. What is made from this purpose needs that yes too.
+    pub needs_source: bool,
 }
 
 impl PurposeRule {
@@ -75,6 +79,7 @@ impl PurposeRule {
             refuse_same_number: false,
             allow_weak: false,
             from: None,
+            needs_source: false,
         }
     }
 

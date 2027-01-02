@@ -10,6 +10,9 @@ extend-exclude = [
   "crates/consent-server/tests/made-by-0.2.1/",
   "crates/consent-server/tests/made-by-0.3.1/",
   "crates/consent-server/tests/made-by-0.3.3/",
+  "crates/consent-server/tests/made-by-0.4.1/",
+  "crates/consent-server/tests/made-by-0.4.1-text/",
+  "crates/consent-server/tests/made-by-0.4.3/",
   "fuzz/seeds/",
 ]
 
@@ -27,6 +30,8 @@ extend-ignore-re = [
 levle = "levle"
 
 [default.extend-words]
+# A word that no yes can have, in the tests.
+sumary = "sumary"
 # A function of SQLite.
 iif = "iif"
 # CBOR Object Signing and Encryption, RFC 9052.

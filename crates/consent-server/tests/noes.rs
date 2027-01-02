@@ -7,7 +7,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{DAY, JANES_NUMBER, JOHN, JOHNS_NUMBER, MINUTE, Outcome, RULES, Server};
+use common::{DAY, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, MINUTE, Outcome, RULES, SECOND, Server};
 use serde_json::{Value, json};
 
 const JANE: &str = "per_jane";
@@ -548,6 +548,57 @@ fn repeated_noes_of_a_person_do_not_grow_with_the_yeses_of_others() {
     assert_eq!(sql(&server, &of_call), 6);
 }
 
+/// Before the update John agreed to a transcript of all his calls, and not to the recording. That goes on
+/// in the calls of then. A call that began later needs his yes to the recording too, although the yes
+/// to the transcript is an old one (SRV-373, SRV-390).
+#[test]
+fn an_old_yes_to_the_transcript_of_all_calls_is_not_enough_in_a_later_call() {
+    let rules = "
+version = 1
+operator = 'Example Bank'
+[purpose.record]
+about = 'participant'
+[purpose.transcribe]
+about = 'participant'
+";
+    let mut server = Server::plain("old-yes-later-call", rules);
+    server.john_is_known();
+    let johns = |server: &Server| {
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.john_confirms(&call, &json!({"party": 0, "link": true}));
+        call
+    };
+    let agree = |server: &Server, call: &str, purpose: &str| {
+        let answer = json!({
+            "party": 0, "answers": {purpose: true}, "scope": "all", "by": "key-press",
+            "at": server.time(), "prompt": {"id": "record-en", "version": 3, "language": "en"},
+        });
+        let path = format!("/v1/sessions/{call}/evidence");
+        server.post("switchboard", &path, &answer).expect("filed");
+    };
+    let then = johns(&server);
+    agree(&server, &then, "transcribe");
+    // What the update does with the calls and the records that are there.
+    assert!(sql(&server, "UPDATE session SET old = 1") > 0);
+    assert_eq!(sql(&server, "UPDATE head SET old_until = seq"), 1);
+    server.advance(MINUTE);
+    let later = johns(&server);
+    for is_again in [false, true] {
+        if is_again {
+            server.restart(|_| ());
+        }
+        let answer = server.ask(&then, "transcribe");
+        assert_eq!((&answer["allow"], &answer["old_rule"]), (&json!(true), &json!(true)));
+        assert_eq!(server.why(&later, "transcribe"), ["source-missing"], "{is_again}");
+    }
+    // It was only the yes to the recording that was missing, and with it no old rule is needed.
+    agree(&server, &later, "record");
+    let answer = server.ask(&later, "transcribe");
+    assert_eq!((&answer["allow"], &answer["old_rule"]), (&json!(true), &Value::Null), "{answer}");
+    let answer = server.ask(&then, "transcribe");
+    assert_eq!((&answer["allow"], &answer["old_rule"]), (&json!(true), &json!(true)), "{answer}");
+}
+
 #[test]
 fn a_closed_server_claims_no_second_copy() {
     let mut server = server("closed-copy");
@@ -738,7 +789,24 @@ fn an_act_that_no_copy_can_read_closes_the_server_and_stays() {
         assert_eq!(number(&server, &is_there), 0);
         server.restart(|_| ());
         assert!(is_ready(&server) && server.is_yes(&other, "record"));
+        assert_that_staff_look_at(&server, &call);
     }
+}
+
+/// What was given up can have been a hold of a call that was deleted. Staff end it by its reason.
+fn assert_that_staff_look_at(server: &Server, call: &str) {
+    let holds = || server.send("staff", "GET", "/v1/holds", &Value::Null).expect("a list");
+    let list = holds();
+    assert_eq!(list["count"], 1, "{list}");
+    let hold = &list["holds"][0];
+    assert_eq!((&hold["reason"], &hold["session"]), (&json!("can-be-lost"), &json!(call)));
+    let path = format!("/v1/sessions/{call}/hold/end");
+    let mut end = json!({"by": "A. Clerk", "reason": "two-stories"});
+    assert_eq!(server.post("staff", &path, &end), refused("not-held", 409));
+    end["reason"] = "can-be-lost".into();
+    assert_eq!(server.post("staff", &path, &end).expect("over")["held"], false);
+    assert_eq!(holds()["count"], 0);
+    assert_eq!(server.post("staff", &path, &end), refused("not-held", 409));
 }
 
 /// One release is enough, also if no line of the file can be read.
@@ -1051,4 +1119,272 @@ fn a_no_said_again_after_a_restored_erasure_is_in_the_stop_log() {
     stop(&server, &call, 0);
     restore(&mut server, &newer);
     assert_eq!(server.why(&call, "record"), ["withdrawn"]);
+}
+
+/// John and the others can agree to less than all, and a transcript is made from the recording.
+fn server_for_less(name: &str) -> Server {
+    let rules = "
+version = 1
+operator = 'Example Bank'
+[purpose.record]
+about = 'participant'
+[purpose.transcribe]
+about = 'participant'
+[purpose.train]
+about = 'person'
+level = 0
+allow_weak = true
+";
+    let server = Server::plain(name, rules);
+    server.john_is_known();
+    server
+}
+
+/// A call in which it is surely John.
+fn johns(server: &Server) -> String {
+    let call = server.call(Some(JOHN), JOHNS_NUMBER);
+    server.john_confirms(&call, &json!({"party": 0, "link": true}));
+    call
+}
+
+/// Sends that a line agreed, with `more` in the answer. Returns the refusal, if it is one.
+fn say(server: &Server, call: &str, purposes: &[&str], more: &Value) -> Option<String> {
+    let answers: serde_json::Map<_, _> =
+        purposes.iter().map(|purpose| ((*purpose).to_owned(), json!(true))).collect();
+    let mut body = json!({
+        "party": 0, "answers": answers, "by": "key-press", "at": server.time(),
+        "prompt": {"id": "record-en", "version": 3, "language": "en"},
+    });
+    body.as_object_mut().expect("an object").extend(more.as_object().expect("one").clone());
+    let filed = server.post("switchboard", &format!("/v1/sessions/{call}/evidence"), &body);
+    filed.err().map(|(_, code)| code)
+}
+
+fn allows(server: &Server, call: &str, purpose: &str, detail: &str) -> bool {
+    let asked = json!({"session": call, "purpose": purpose, "detail": detail, "used_by": "a test"});
+    server.post("recorder", "/v1/decisions", &asked).expect("told")["allow"] == true
+}
+
+/// He agreed for 30 days. That a yes for 60 came too late takes nothing of them away.
+#[test]
+fn a_refused_yes_for_more_days_leaves_the_one_for_fewer() {
+    let server = server_for_less("refused-days");
+    let call = johns(&server);
+    assert_eq!(say(&server, &call, &["train"], &json!({"days": 30})), None);
+    server.advance(MINUTE);
+    let late = common::text(server.now() - 30_000);
+    for (days, is_yes) in [(60, true), (31, true), (29, false)] {
+        let refused = say(&server, &call, &["train"], &json!({"days": days, "at": late}));
+        assert_eq!(refused.as_deref(), Some("late"));
+        assert_eq!(allows(&server, &call, "train", "full"), is_yes, "{days}");
+    }
+}
+
+/// He agreed to a summary for 30 days on his line. A report of one without an end comes too late after a
+/// restore. It is for no less than he agreed to, also in a copy that does not have it.
+#[test]
+fn a_refused_yes_for_as_much_leaves_a_line_with_its_name_alone() {
+    let mut server = server_for_less("refused-as-much");
+    let call = johns(&server);
+    let first = copy(&mut server);
+    // What the copy lacks shows that it is one.
+    let other = server.call(None, JANES_NUMBER);
+    let no = json!({"session": other, "party": 0});
+    server.post("website", "/v1/withdrawals", &no).expect("done");
+    restore(&mut server, &first);
+    let summary = json!({"detail": "summary", "days": 30});
+    assert_eq!(say(&server, &call, &["record"], &summary), None);
+    server.advance(MINUTE);
+    let older = copy(&mut server);
+    assert!(allows(&server, &call, "record", "summary"));
+    let late = common::text(server.now() - 30_000);
+    let refused = say(&server, &call, &["record"], &json!({"detail": "summary", "at": late}));
+    assert_eq!(refused.as_deref(), Some("late"));
+    assert!(allows(&server, &call, "record", "summary"), "at once");
+    restore(&mut server, &older);
+    assert!(allows(&server, &call, "record", "summary"), "in the copy");
+}
+
+/// The report of a summary comes again too late, and its yes is on file. So it takes nothing of what was
+/// said after it away, and not the summary itself.
+#[test]
+fn a_report_on_file_that_comes_again_too_late_ends_nothing() {
+    let server = server_for_less("again-too-late");
+    let call = server.call(None, JANES_NUMBER);
+    let summary = json!({"detail": "summary", "at": server.time()});
+    assert_eq!(say(&server, &call, &["record"], &summary), None);
+    server.advance(MINUTE);
+    assert_eq!(say(&server, &call, &["transcribe"], &json!({})), None);
+    for _ in 0..2 {
+        assert!(allows(&server, &call, "record", "summary"));
+        assert!(allows(&server, &call, "transcribe", "summary"));
+        let again = say(&server, &call, &["record"], &summary);
+        assert_eq!(again.as_deref(), Some("late"));
+    }
+}
+
+/// A report with two purposes, one of which came before and was said anew since. Only the other one
+/// takes away what was for more, also in a copy from before the report.
+#[test]
+fn a_report_of_which_half_is_known_takes_away_only_the_other_half() {
+    let mut server = server_for_less("half-known");
+    let before = johns(&server);
+    let all = json!({"scope": "all"});
+    assert_eq!(say(&server, &before, &["record", "train"], &all), None);
+    server.advance(MINUTE);
+    let call = johns(&server);
+    server.advance(MINUTE);
+    // A clock can be ten seconds ahead, which leaves the time for a copy.
+    let at = |ms: u64| common::text(server.now() + ms);
+    let (said, anew) = (at(4000), at(6000));
+    let summary = json!({"scope": "all", "detail": "summary", "at": said});
+    assert_eq!(say(&server, &call, &["train"], &summary), None);
+    assert_eq!(say(&server, &call, &["train"], &json!({"scope": "all", "at": anew})), None);
+    let older = copy(&mut server);
+    assert_eq!(say(&server, &call, &["train", "record"], &summary), None);
+    let looks = |server: &Server, when: &str| {
+        assert!(allows(server, &call, "train", "full"), "{when}: said anew");
+        assert!(!allows(server, &call, "record", "full"), "{when}: a summary");
+        assert!(allows(server, &before, "record", "full"), "{when}: an earlier call");
+    };
+    looks(&server, "at once");
+    restore(&mut server, &older);
+    looks(&server, "in the copy");
+}
+
+/// The right code for a summary of this call, or of all of them, comes to a closed server.
+#[test]
+fn a_code_for_less_to_a_closed_server_reaches_as_far_as_was_asked() {
+    for scope in ["this", "all"] {
+        let mut server = server_for_less(&format!("closed-code-{scope}"));
+        let first = johns(&server);
+        assert_eq!(say(&server, &first, &["train"], &json!({"scope": "all"})), None);
+        server.advance(MINUTE);
+        let call = johns(&server);
+        let other = johns(&server);
+        server.advance(HOUR);
+        let mut item = json!({"purpose": "train", "detail": "summary"});
+        if scope == "all" {
+            item["scope"] = "all".into();
+        }
+        let code = server.confirm(&call, &json!({"party": 0, "items": [item]})).expect("a code");
+        let text = format!("{} {code}", server.word());
+        let good = close_the_server(&mut server);
+        let body = json!({"channel": "text-message", "from": JOHNS_NUMBER, "text": text});
+        let answer = server.post("messages", "/v1/replies", &body);
+        assert_eq!(answer, refused("not-ready", 503));
+        open_the_server(&server, &good);
+        assert!(!allows(&server, &call, "train", "full"), "{scope}");
+        assert_eq!(allows(&server, &other, "train", "full"), scope == "this");
+        assert!(allows(&server, &first, "train", "full"), "{scope}: it began before");
+    }
+}
+
+/// Its stop log cannot be read. Returns what was in it.
+fn close_the_server(server: &mut Server) -> Vec<u8> {
+    let path = server.files.place.join("stop-log").join("stops.log");
+    let good = std::fs::read(&path).expect("the stop log");
+    server.restart(|_| std::fs::write(&path, "1 - x y\n").expect("written"));
+    good
+}
+
+/// The good stop log is there again.
+fn open_the_server(server: &Server, good: &[u8]) {
+    let path = server.files.place.join("stop-log").join("stops.log");
+    std::fs::write(path, good).expect("written");
+    server.open(&json!({"by": "A. Clerk", "reason": "looked at it"})).expect("released");
+}
+
+/// A closed server cannot know whose numbers these are, so their messages wait. START from one of them
+/// is about that one, and about its STOP only.
+#[test]
+fn a_start_lifts_the_stop_of_its_own_number_and_no_no() {
+    let mut server = server_for_less("start-of-its-own");
+    let [stopped, other, said_no] = ["+12025550140", "+12025550141", "+12025550142"];
+    let good = close_the_server(&mut server);
+    assert_eq!(server.reply(stopped, "STOP"), "stopped");
+    assert_eq!(server.reply(said_no, "NO"), "disputed");
+    open_the_server(&server, &good);
+    for number in [other, said_no] {
+        assert_eq!(server.reply(number, "START"), "not-stopped", "{number}");
+    }
+    assert_eq!(server.reply(stopped, "START"), "started");
+    assert_eq!(server.reply(stopped, "START"), "not-stopped", "once");
+}
+
+/// A no in an answer is by the clock of the switchboard, and a message by ours. More than ten seconds
+/// later the message is surely the last word.
+#[test]
+fn a_code_counts_from_ten_seconds_after_a_no_in_the_call() {
+    for (seconds, result) in [(8, "not-confirmed"), (13, "confirmed")] {
+        let server = Server::plain(&format!("code-after-a-no-{seconds}"), RULES);
+        server.john_is_known();
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.press(&call, 0, &json!({"share": false})).expect("filed");
+        server.advance(seconds * SECOND);
+        let code = server.confirm(&call, &common::share()).expect("a code");
+        let text = format!("{} {code}", server.word());
+        assert_eq!(server.reply(JOHNS_NUMBER, &text), result, "{seconds}");
+        let answer = server.ask_for(&call, "share", Some("acme"));
+        assert_eq!(answer["allow"], result == "confirmed", "{seconds}: {answer}");
+    }
+}
+
+/// The program is here in the name of Jane. Nobody agreed to more in this database, and another copy has
+/// such a yes of John, so the report can mean him too. That is about this call and not about all of his.
+#[test]
+fn a_report_of_a_program_for_all_calls_is_about_this_call_of_everybody_else() {
+    let mut server = server_for_less("program-for-all");
+    let mobile = json!({"contacts": [{"kind": "personal-mobile", "value": JANES_NUMBER}]});
+    server.send("customers", "PUT", &format!("/v1/people/{JANE}"), &mobile).expect("on file");
+    let older = copy(&mut server);
+    let first = johns(&server);
+    assert_eq!(say(&server, &first, &["train"], &json!({"scope": "all"})), None);
+    // Something that the older copy lacks, so that it is found to be older.
+    stop(&server, &server.call(None, JANES_NUMBER), 0);
+    let newer = copy(&mut server);
+    restore(&mut server, &older);
+    server.advance(MINUTE);
+    let parties = json!([human(Some(JOHN)), {"kind": "machine", "taken_for": JANE}]);
+    let call = server.call_of(&parties);
+    let report = json!({"party": 1, "scope": "all", "detail": "summary"});
+    assert_eq!(say(&server, &call, &["train"], &report).as_deref(), Some("not-a-person"));
+    server.advance(MINUTE);
+    restore(&mut server, &newer);
+    assert!(allows(&server, &first, "train", "full"));
+    assert!(allows(&server, &johns(&server), "train", "full"));
+}
+
+/// A release of an earlier version put a backup back, and only the file of John says that an objection of
+/// his can be lost. After his erasure that holds for a new file of his too.
+#[test]
+fn a_new_file_is_as_unsure_as_the_one_from_before_an_update() {
+    let basis = "[basis.fraud]
+lawful_basis = 'legitimate_interests'
+fields = ['from']
+days = 90
+document = 'assessment 1'
+responsible = 'role:security'
+review = 2027-12-31
+";
+    let call_data = "[purpose.call-data]\nabout = 'participant'\n[purpose.record]";
+    let rules = RULES.replace("[purpose.record]", call_data) + basis;
+    let server = Server::plain("unsure-before-an-update", &rules);
+    let put = |person: &str| {
+        let path = format!("/v1/people/{person}");
+        server.send("customers", "PUT", &path, &json!({"contacts": []})).expect("on file");
+    };
+    let has_basis = |person: &str| {
+        let call = server.call(Some(person), JANES_NUMBER);
+        server.ask(&call, "call-data")["other_basis"].to_string().contains("fraud")
+    };
+    put(JOHN);
+    assert_eq!(sql(&server, "UPDATE person SET unsure = 1"), 1);
+    put(JANE);
+    assert!(!has_basis(JOHN) && has_basis(JANE));
+    for person in [JOHN, JANE] {
+        erase(&server, person).expect("erased");
+        put(person);
+    }
+    assert!(!has_basis(JOHN) && has_basis(JANE), "new files");
 }

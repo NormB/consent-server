@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::noes::NewYes;
+use super::refused::RefusedYes;
 use super::sessions::{Given, ScopeWord, replaced};
 use super::{Outcome, Service, ago_s, has_left, number, party, purpose, recipient, too_old};
 use crate::crypto::{StoreKeys, base64url, is_equal, random, random_below, random_name, unseal};
@@ -200,6 +201,8 @@ enum Said {
     No,
     /// The words with which people end text messages.
     Stop,
+    /// The words with which they want them again.
+    Start,
     Other(String),
 }
 
@@ -214,6 +217,7 @@ fn read(text: &str) -> Said {
         ["NO", ..] => Said::No,
         ["STOP" | "QUIT" | "END" | "REVOKE" | "OPTOUT" | "CANCEL" | "UNSUBSCRIBE", ..]
         | ["OPT", "OUT", ..] => Said::Stop,
+        ["START" | "UNSTOP", ..] => Said::Start,
         _ => Said::Other(words.concat()),
     }
 }
@@ -223,7 +227,7 @@ fn read_items(text: &str) -> Result<(Shown, Proof), Refusal> {
         .map_err(|error| crate::Error::new(crate::json_error::problem(&error)))?)
 }
 
-/// What was made of the text of a contact: `None` for no and for stop, or the letters and
+/// What was made of the text of a contact: `None` for no, for stop and for start, or the letters and
 /// digits that are compared with the word and the code. Reads the text as the uses that a
 /// question named, too.
 #[cfg(fuzzing)]
@@ -231,7 +235,7 @@ pub(crate) fn fuzz(text: &str) -> Option<String> {
     let _ = read_items(text);
     match read(text) {
         Said::Other(text) => Some(text),
-        Said::No | Said::Stop => None,
+        Said::No | Said::Stop | Said::Start => None,
     }
 }
 
@@ -396,27 +400,8 @@ impl Service {
         let from = search(&store.keys, &from);
         let now = self.clock.now();
         match read(&reply.text) {
-            Said::Stop => {
-                // One that was stopped already needs no second act.
-                let sql = "SELECT id, person FROM contact WHERE search = ?1 AND ended IS NULL
-                    AND NOT stopped";
-                let mut statement = store.db().prepare(sql)?;
-                let ids = statement.query_map([&from], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                let ids: Vec<(String, String)> = ids.collect::<Result<_, _>>()?;
-                drop(statement);
-                let mut acts: Vec<_> = ids
-                    .into_iter()
-                    .map(|(id, person)| Act::ContactStopped { id, person: Some(person) })
-                    .collect();
-                acts.extend(from_number(&store, &from, now, false)?);
-                if !acts.is_empty() {
-                    store.stop(now, &acts, |_| Ok(()))?;
-                }
-                // Whoever sent it has to know that it holds for nobody.
-                let is_done = store.closed.is_some() || store.has_number(&from)?;
-                let other = if acts.is_empty() { "not-on-file" } else { "kept" };
-                Ok(json!({"result": if is_done { "stopped" } else { other }}))
-            }
+            Said::Stop => stop_from(&mut store, &from, now),
+            Said::Start => start_from(&mut store, &from, now),
             Said::No => {
                 // Whoever says it says it to each question of the last day, on whatever way that
                 // went out and this came in, and as each person who has this contact.
@@ -480,6 +465,7 @@ impl Service {
                         refused,
                         lines: Vec::new(),
                         heard: Some(store.hearing(now, None)),
+                        through: None,
                     });
                 }
                 disputes.sort_unstable();
@@ -555,7 +541,10 @@ impl Service {
             })?;
             return Ok(json!({"result": "not-confirmed"}));
         };
-        store.ready(now).map_err(|why| Refusal::new(503, "not-ready", why))?;
+        if let Err(why) = store.ready(now) {
+            hear_less(store, &asked, &self.settings().rules, now)?;
+            return Err(Refusal::new(503, "not-ready", why));
+        }
         if self.is_overtaken(store, &asked)? {
             store.change(now, |change| {
                 let sql = "UPDATE asked SET state = 'failed' WHERE id = ?1";
@@ -564,7 +553,7 @@ impl Service {
             })?;
             return Ok(json!({"result": "not-confirmed", "detail": OVERTAKEN}));
         }
-        let acts = cuts(store, &asked, now)?;
+        let acts = cuts(store, &asked, &self.settings().rules, now)?;
         let (is_done, _) = store.stop(now, &acts, |change| change.confirm(&asked))?;
         Ok(json!({"result": if is_done { "confirmed" } else { "not-confirmed" }}))
     }
@@ -606,6 +595,54 @@ impl Item {
     }
 }
 
+/// No more messages to this number.
+fn stop_from(store: &mut Store, from: &str, now: u64) -> Outcome {
+    // One that was stopped already needs no second act. It holds for the number, so also
+    // for whoever had it, and gets it again.
+    let sql = "SELECT id, person FROM contact WHERE search = ?1 AND NOT stopped";
+    let mut statement = store.db().prepare(sql)?;
+    let ids = statement.query_map([from], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let ids: Vec<(String, String)> = ids.collect::<Result<_, _>>()?;
+    drop(statement);
+    let mut acts: Vec<_> = ids
+        .into_iter()
+        .map(|(id, person)| Act::ContactStopped { id, person: Some(person) })
+        .collect();
+    acts.extend(from_number(store, from, now, false)?);
+    if !acts.is_empty() {
+        store.stop(now, &acts, |_| Ok(()))?;
+    }
+    // Whoever sent it has to know that it holds for nobody.
+    let is_done = store.closed.is_some() || store.is_stopped(from)?;
+    let other = if acts.is_empty() { "not-on-file" } else { "kept" };
+    Ok(json!({"result": if is_done { "stopped" } else { other }}))
+}
+
+/// Messages to this number again. It is no yes to anything. A server that is closed can lack a later
+/// STOP, so it takes none.
+fn start_from(store: &mut Store, from: &str, now: u64) -> Outcome {
+    store.ready(now).map_err(|why| Refusal::new(503, "not-ready", why))?;
+    let sql = "SELECT id, person FROM contact WHERE search = ?1 AND stopped";
+    let mut statement = store.db().prepare(sql)?;
+    let ids = statement.query_map([from], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let ids: Vec<(String, String)> = ids.collect::<Result<_, _>>()?;
+    drop(statement);
+    let started = ids.into_iter().map(|(id, person)| Act::ContactStarted { id, person });
+    let mut acts: Vec<_> = started.collect();
+    // One that waits for whoever has the number next.
+    let kept = store.numbers_kept()?;
+    let kept = kept.iter().filter(|(_, number, no)| number == from && !no);
+    let blanks: Vec<_> = kept.map(|(number, ..)| *number).collect();
+    if !blanks.is_empty() {
+        acts.push(Act::Aged { blanks });
+    }
+    if acts.is_empty() {
+        return Ok(json!({"result": "not-stopped"}));
+    }
+    store.stop(now, &acts, |_| Ok(()))?;
+    Ok(json!({"result": "started"}))
+}
+
 /// What was asked before a restore can be missing, and nobody knows for which line it was. So a NO
 /// is then one to all that is in the name of these persons, until somebody has looked.
 fn whoever_was_asked(store: &Store, from: &str, since: u64) -> Result<Vec<String>, Refusal> {
@@ -621,10 +658,10 @@ fn whoever_was_asked(store: &Store, from: &str, since: u64) -> Result<Vec<String
 }
 
 /// What somebody said to a closed server, for the contacts that only the stop log has.
-/// The same if a release took somebody off file, and nobody has this number: it can be theirs.
+/// The same if a release took somebody off file: it can be their number too, whoever else has it.
 fn from_number(store: &Store, from: &str, now: u64, no: bool) -> Result<Option<Act>, Refusal> {
     let (search, time) = (from.to_owned(), store.act_time(now));
-    let is_kept = store.closed.is_some() || (!store.has_number(from)? && store.has_waiting()?);
+    let is_kept = store.closed.is_some() || store.has_waiting(None)?;
     Ok(is_kept.then_some(Act::FromNumber { search, time, no }))
 }
 
@@ -654,13 +691,51 @@ fn about_all(
             refused: Vec::new(),
             lines: Vec::new(),
             heard: None,
+            through: None,
         });
     }
     Ok((acts, disputes))
 }
 
+/// The server is closed, and somebody sent the right code for a summary: their yes to all of it is
+/// over, as with an answer in the call.
+fn hear_less(store: &mut Store, asked: &Asked, rules: &RulesFile, now: u64) -> Result<(), Refusal> {
+    let Some(session) = asked.session.as_ref().map(|id| store.session(id)).transpose()? else {
+        return Ok(());
+    };
+    if party(&session, asked.party)?.person.as_ref() != Some(&asked.person) {
+        return Ok(());
+    }
+    // As the yes would have been: what was said since the question stands.
+    let heard = store.hearing(now, Some((asked.time, NO_CALL.to_owned())));
+    let mut acts = Vec::new();
+    for item in &asked.shown.items {
+        let less = RefusedYes {
+            session: &session,
+            line: asked.party,
+            code: NO_CALL,
+            purpose: &item.purpose,
+            made: &rules.made_from(&item.purpose),
+            recipient: item.recipient.as_deref(),
+            detail: item.detail,
+            days: None,
+            all: item.scope == Some(ScopeWord::All),
+            at: Some(asked.time),
+            said_at: asked.time,
+            heard: &heard,
+            prompt: None,
+            answer_id: &asked.id,
+        };
+        acts.append(&mut less.acts(store, now)?.0);
+    }
+    if !acts.is_empty() {
+        store.stop(now, &acts, |_| Ok(()))?;
+    }
+    Ok(())
+}
+
 /// What the yeses of this question take away of earlier ones.
-fn cuts(store: &Store, asked: &Asked, now: u64) -> Result<Vec<Act>, Refusal> {
+fn cuts(store: &Store, asked: &Asked, rules: &RulesFile, now: u64) -> Result<Vec<Act>, Refusal> {
     let Some(session) = asked.session.as_ref().map(|id| store.session(id)).transpose()? else {
         return Ok(Vec::new());
     };
@@ -673,6 +748,7 @@ fn cuts(store: &Store, asked: &Asked, now: u64) -> Result<Vec<Act>, Refusal> {
         let given = Given {
             about: &about,
             purpose: &item.purpose,
+            made: &rules.made_from(&item.purpose),
             recipient: item.recipient.as_deref(),
             detail: item.detail.unwrap_or(DetailWord::Full),
             until: store.act_time(now) + MAX_DAYS * DAY_MS,

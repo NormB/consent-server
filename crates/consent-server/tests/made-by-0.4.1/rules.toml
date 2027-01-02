@@ -1,0 +1,12 @@
+
+version = 1
+operator = 'Example Bank'
+[purpose.record]
+about = 'participant'
+[purpose.share]
+about = 'person'
+text = 'share this recording'
+[purpose.train]
+about = 'person'
+[recipient.acme]
+name = 'Acme Ltd'

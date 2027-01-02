@@ -183,15 +183,26 @@ image() {
   fi
 }
 
-# The steps of https://consent-server.com/docs/service/ with the packages.
+# The last versions whose database has the format before this one, as they were published.
+older=(consent-server:0.4.3 consent-client:0.4.2)
+older_packages() {
+  local one program version
+  for one in "${older[@]}"; do
+    program="${one%:*}" version="${one#*:}"
+    curl --fail --silent --show-error --location --remote-name --output-dir "$tmp" \
+      "https://github.com/NormB/consent-server/releases/download/$program-v$version/${program}_$version-1_$arch.deb"
+  done
+}
+
+# The steps of https://consent-server.com/docs/service/ with the packages of an older
+# version, and then those of https://consent-server.com/docs/update-0-5/ with the new ones.
 debian() {
   local as_consent=(sudo -u consent consent-server) right
-  sudo apt-get install --yes --quiet "$built"/release/consent-{server,client}_*_"$arch.deb"
+  older_packages
+  sudo apt-get install --yes --quiet "$tmp"/consent-{server,client}_*.deb
   if systemctl --quiet is-active consent-server; then fail "the package starts the server by itself"; fi
   sudo stat --format '%U:%G %a %n' /etc/consent-server /var/lib/consent-server | tee "$tmp/made"
   [ "$(grep -c '^consent:consent 700 ' "$tmp/made")" = 2 ] || fail "the directories are wrong"
-  systemd-analyze verify consent-server.service 2>&1 | tee "$tmp/verify"
-  if grep consent-server "$tmp/verify"; then fail "systemd-analyze verify complains about the unit"; fi
 
   # The other disk.
   sudo mkdir -p /srv/consent-stop-log
@@ -213,11 +224,10 @@ debian() {
     fail "the unit does not start"
   fi
   wait_for 20 curl --fail --silent http://127.0.0.1:9095/metrics
-  systemd-analyze security --no-pager --threshold=20 consent-server | tail -n 1
   play consent-client https://localhost:8445
   sudo systemctl reload consent-server
-  # The same package again, as an update: the server that runs is left alone. What was
-  # installed by hand goes before the package, so it is named.
+  # The update: the server that runs is left alone. What was installed by hand goes before
+  # the package, so it is named.
   local before
   sudo touch /usr/local/bin/consent-server /usr/local/bin/consent-client /etc/systemd/system/consent-server.service
   before="$(systemctl show --property MainPID --value consent-server)"
@@ -230,9 +240,25 @@ debian() {
   sudo systemctl daemon-reload
   grep -q 'systemctl restart consent-server' "$tmp/update" || fail "an update does not say that a restart is needed"
   [ "$(systemctl show --property MainPID --value consent-server)" = "$before" ] || fail "an update restarts the server"
-  sudo systemctl restart consent-server
+  sudo systemctl stop consent-server
+  "${as_consent[@]}" verify --data /var/lib/consent-server/data --stop-log /srv/consent-stop-log/log | grep '^ok: '
+  # A name, as the page says it.
+  sudo mkdir -p /etc/systemd/system/consent-server.service.d
+  printf '[Service]\nEnvironment="CONSENT_OPTIONS=--name main"\n' |
+    sudo tee /etc/systemd/system/consent-server.service.d/override.conf >/dev/null
+  sudo systemctl daemon-reload
+  sudo systemctl start consent-server
+  systemd-analyze verify consent-server.service 2>&1 | tee "$tmp/verify"
+  if grep consent-server "$tmp/verify"; then fail "systemd-analyze verify complains about the unit"; fi
   wait_for 20 curl --fail --silent http://127.0.0.1:9095/metrics
+  sudo journalctl -u consent-server --no-pager -o cat | grep 'has the new format now' || fail "the database of ${older[0]} was not taken over"
+  systemd-analyze security --no-pager --threshold=20 consent-server | tail -n 1
   play consent-client https://localhost:8445
+  (umask 077 && "${as_consent[@]}" token create --tokens /etc/consent-server/tokens.toml --name files \
+    --right record --recorder relay-1 > "$tmp/files.token")
+  sudo systemctl reload consent-server
+  wait_for 5 consent-client watch --url https://localhost:8445 --ca "$tmp/ca.pem" --token-file "$tmp/files.token" \
+    --server main --recorder relay-1 --state "$tmp/watch.json" --once -- false
   sudo journalctl -u consent-server --no-pager -o cat | tail -n 30
 
   sudo apt-get purge --yes --quiet consent-server

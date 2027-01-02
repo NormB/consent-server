@@ -403,3 +403,30 @@ fn provider(settings: &Settings) -> CryptoProvider {
     }
     provider
 }
+
+#[cfg(test)]
+mod tests {
+    use rustls::NamedGroup;
+
+    use super::*;
+
+    /// Without classical algorithms it offers no TLS 1.2 and no key exchange that has no ML-KEM.
+    #[test]
+    fn a_client_offers_classical_algorithms_only_if_it_may() {
+        for allow_classical_tls in [false, true] {
+            let provider = provider(&Settings { allow_classical_tls, ..Settings::default() });
+            let has_old = provider.cipher_suites.iter().any(|suite| suite.tls13().is_none());
+            assert_eq!(has_old, allow_classical_tls, "TLS 1.2");
+            let has_ml_kem = |group: NamedGroup| {
+                matches!(
+                    group,
+                    NamedGroup::X25519MLKEM768
+                        | NamedGroup::secp256r1MLKEM768
+                        | NamedGroup::secp384r1MLKEM1024
+                )
+            };
+            let has_others = provider.kx_groups.iter().any(|group| !has_ml_kem(group.name()));
+            assert_eq!(has_others, allow_classical_tls, "key exchange");
+        }
+    }
+}

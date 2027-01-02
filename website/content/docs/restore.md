@@ -1,7 +1,7 @@
 +++
 title = "Backup and restore"
 description = "A disk is broken. What to copy before, what to put back, and which of two words to say: current or restored."
-weight = 25
+weight = 26
 
 [extra]
 group = "run"
@@ -102,6 +102,10 @@ mv backup/store-key store-key.copy
 
 While the server is stopped, no recorder gets a yes. So do it when there are few calls.
 
+**How old may a backup be?** With [`record_days`](@/docs/rules.md#how-long-it-is-kept), not older than these days and a year. The stop log does
+not keep a no for longer, and the server does not notice that it is missing. Every answer is no
+until you [confirm the clock](@/docs/service.md#clock), but that is so after any backup older than a week. Better take the newest backup that is good, and make one each day.
+
 Is the backup readable? This looks at each entry and each signature:
 
 ```sh
@@ -155,7 +159,7 @@ name for the time since the last restore. When it changes, recorders throw away 
 {"allow":false,"reasons":[{"code":"refused","party":0}]}
 ```
 
-**The no is there, and you decided nothing.** Four things are different from before:
+**The no is there, and you decided nothing.** Five things are different from before:
 
 - **Calls and yeses since the backup are lost.** A question about such a call gets `404 unknown-session`, and that is
   no yes.
@@ -163,7 +167,22 @@ name for the time since the last restore. When it changes, recorders throw away 
   more does not count there again. Ask once more.
 - **For one day, a NO that comes from a known contact opens a [dispute](@/docs/disputes.md).** The server cannot tell any more
   which question it belongs to. So look at `./as staff GET /v1/holds`.
+- **A dispute about a call from before the restore stops more here,** whenever it was opened. Until your staff close it, no yes counts in any call
+  that the same person gave before the restore: [why](#dispute-after-restore).
 - **If the machine lost its power,** what came in the last ten minutes before that can be missing.
+
+### If a dispute is open {#dispute-after-restore}
+
+A dispute about one call reaches each yes that was said in it, also one for all calls. If that yes is lost, nobody can see any more what
+the dispute reached. So until your staff [close it](@/docs/disputes.md#close-it), the answer is `disputed` for each yes that the same person gave
+before the restore, in each call.
+
+- **It makes no difference when the dispute was opened,** before the backup or later. Only the call counts: a dispute about a call that began
+  after the restore stops that one alone. A crash after which `server.log` says that acts were done again counts as a restore.
+- **You need to do nothing for that.** `./as staff GET /v1/holds` shows the dispute, and in `session` the call that it is about. That call can
+  be one that is lost.
+- **Asking once more does not help** where such a yes reaches the call, for example one for all calls. Where there is none, a new yes counts.
+- **It keeps no data of the other calls.** They are deleted as always.
 
 ## The stop log is lost {#stop-log-lost}
 
@@ -207,7 +226,7 @@ The server cannot know whether its database is the newest one:
 
 **While the server is closed, send each ["that was not me"](@/docs/disputes.md) as always, and once more with `about` and the same call.** The
 database can have another name on that line than the stop log: then the dispute is open for both after the release. If the line has no name here,
-the second one gets `404 unknown-party`, and the first one is filed.
+the second one gets `503 not-ready`, and the first one is filed.
 
 **A no still counts while the server is closed.** For a name that only the stop log has on that line, it counts from the release. But it is in the database alone, and the answer has `"second_copy":false`. So
 do not wait for days, and do not lose this database now. A no from a line that you named for one of your staff
@@ -215,10 +234,16 @@ counts for them in all calls, also without a login. Everything that could help a
 a hold. Send it again after the release. If you use [logins of staff or signed numbers](@/docs/glossary.md), report these again too: they show nothing
 if they are from before the release.
 
-**A name can put a call in doubt while the server is closed.** The switchboard names somebody whom this database does not know, or another person
-than the line has. The answer is `404 unknown-person` or `409 known`, as always. From then on each answer about this call is no, also after the
-release: the stop log can have a no of theirs. Look for these calls in `GET /v1/holds`, with the reason `two-stories`. No release names them in
-`in_doubt`, and one whose data are gone is on no hold. Begin a new call and ask again. As long as that hold is there, the call keeps its data, and nobody in it can be erased.
+**A name counts while the server is closed, also if this database does not know the person.** The answer is `404 unknown-person` as always.
+After the release the line gets the name if the stop log knows them, otherwise when you put them on file, unless it has another one by then.
+If the line has another name already, the answer is `409 known`, and each answer about this call is no from then on, also after the release.
+It is so too if two names came for one line and the stop log knows the first one. These calls are in `GET /v1/holds`, with the reason
+`two-stories`. Begin a new call and ask again.
+
+**If this database lacks the call, the line or the reference, the server keeps nothing and says so.** It can have begun since the backup.
+The answer to a no, a dispute, an objection, a hold or a report is then `503 not-ready`, and not 404. Write these requests down, and send
+them again after the release: for somebody who joined since the backup they count then. A call that began since the backup stays unknown. If
+somebody took back a yes for all calls in such a call, say it for them on the line of another call with their name.
 
 ### First look for a good copy
 
@@ -348,7 +373,7 @@ What you have to do now:
    nothing.
 4. **Do you keep [call data without a yes](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md#call-data-without-a-yes)?**
    What you keep as `legitimate_interests` has ended for the people and calls that are on file now, because somebody can have objected since the
-   backup. `contract` and `legal_obligation` stay.
+   backup. `contract` and `legal_obligation` stay. For these people `legitimate_interests` stays ended also when they get a new file, and after an erasure.
 
 ## The two words once more
 

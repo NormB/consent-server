@@ -9,10 +9,12 @@ use consent::{
     Answer, AnswerId, Attestation, Channel, Contact, ConversationId, Detail, Evidence, PartyKind,
     PersonId, Prompt, Purpose, Recipient, Record, Scope, Subject, Time,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Error;
 use crate::place::Place;
+use crate::store::FORMAT;
 
 /// Of a time at which something begins: in whole seconds it is never too early.
 pub(crate) const fn secs_up(ms: u64) -> u64 {
@@ -108,6 +110,8 @@ pub(crate) enum HoldWord {
     Billing,
     /// A release found two stories about this call.
     TwoStories,
+    /// The call was deleted, and a release gave up acts: one of them can have been a hold of it.
+    CanBeLost,
 }
 
 /// What a member of staff found about a dispute.
@@ -502,6 +506,37 @@ impl Heard {
         self.first = first.filter(|first| self.unsure || self.apart > Some(*first));
     }
 
+    /// Whether this no holds against each yes against which the other one does, whichever call that is
+    /// said in. A no holds for a shorter time in its own call than in another one.
+    pub(crate) fn holds_all_of(&self, other: &Self) -> bool {
+        // Their own calls, any other one, and a yes without a call.
+        let calls = [self.call(), other.call(), None, Some("")];
+        (self.unsure || !other.unsure)
+            && calls.iter().all(|call| self.holds_until(*call) >= other.holds_until(*call))
+    }
+
+    fn call(&self) -> Option<&str> {
+        self.here.as_ref().map(|(_, call)| call.as_str())
+    }
+
+    /// The last time at which a yes of this call does not end it, if each time is sure. None is any call
+    /// of which it knows nothing.
+    fn holds_until(&self, call: Option<&str>) -> Option<u64> {
+        let here = self.here.as_ref().map(|(no, other)| {
+            no.saturating_add(Self::apart_from(call.is_some_and(|call| call == other), call))
+        });
+        here.max(self.apart.map(|no| no.saturating_add(Self::APART_MS)))
+    }
+
+    /// How much later a yes of this call has to be than what was said in an answer.
+    fn apart_from(is_same: bool, call: Option<&str>) -> u64 {
+        match call {
+            _ if is_same => 0,
+            Some("") => Self::APART_MS,
+            _ => 2 * Self::APART_MS,
+        }
+    }
+
     /// The same, if all of it was said before this time of a clock that was right then.
     fn before(&self, right: u64) -> Self {
         let is_right = |at: u64| !self.unsure && at <= right;
@@ -518,12 +553,7 @@ impl Heard {
         let is_before = |no: u64, apart: u64| !self.unsure && at > no.saturating_add(apart);
         self.apart.is_none_or(|no| is_before(no, Self::APART_MS))
             && self.here.as_ref().is_none_or(|(no, other)| {
-                let apart = match call {
-                    _ if other == call => 0,
-                    "" => Self::APART_MS,
-                    _ => 2 * Self::APART_MS,
-                };
-                is_before(*no, apart)
+                is_before(*no, Self::apart_from(other == call, Some(call)))
             })
     }
 
@@ -633,6 +663,13 @@ impl Hearings {
         self.0.keys().map(String::as_str)
     }
 
+    /// The one clock by which it was said, if the time of that said nothing then. All such noes of one
+    /// clock hold against the same yeses: first against each, and then they get the same time together.
+    pub(crate) fn unsure_clock(&self) -> Option<&str> {
+        let (clock, one) = self.0.first_key_value()?;
+        (self.0.len() == 1 && one.heard.unsure).then_some(clock)
+    }
+
     /// The clocks by which it was said later than `now`, or at a time that says nothing.
     pub(crate) fn wrong(&self, now: u64) -> impl Iterator<Item = &str> {
         let wrong = self.0.iter().filter(move |(_, one)| one.told().is_later_than(now));
@@ -676,9 +713,19 @@ pub(crate) struct TheirNo {
     pub(crate) said: Option<Place>,
 }
 
+/// The lines of a person in one call, as an erasure says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TheirCall {
+    pub(crate) session: String,
+    pub(crate) lines: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recorder: Option<String>,
+}
+
 /// What waits for a person whom a release took off file, or of whom it could not tell what is
 /// theirs. They said no to each of these purposes, and to those of the rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[expect(clippy::struct_excessive_bools, reason = "each of them is a member in the stop log")]
 pub(crate) struct Mark {
     /// There is an open dispute.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -691,6 +738,62 @@ pub(crate) struct Mark {
     pub(crate) stopped: bool,
     #[serde(default)]
     pub(crate) purposes: Vec<String>,
+    /// When they said no to a purpose. One that is not in it was refused at a time that nobody knows.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) heard: BTreeMap<String, Hearings>,
+    /// Each yes for less for all calls that could not be filed, as the act that says so, with the code in
+    /// place of the person. It reaches a line that gets the name later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) less: Vec<Act>,
+    /// The lines that this name was refused for while they were off file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) lines: Vec<(String, usize)>,
+    /// A closed server heard this name for the lines and did not know it. They said no to nothing by
+    /// that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) name_only: bool,
+    /// An objection of theirs can be lost since a backup that was put back (SRV-267).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unsure: bool,
+}
+
+impl Mark {
+    /// Nothing of them waits, and an objection can be lost.
+    pub(crate) fn unsure() -> Self {
+        Self { name_only: true, unsure: true, ..Self::default() }
+    }
+}
+
+/// Why an act ends each yes for more.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum LessWord {
+    /// A yes for less was filed, and a copy can lack it.
+    #[default]
+    Filed,
+    /// Somebody said a yes for less that could not be filed.
+    Refused,
+    /// The line with a yes for less loses its name next.
+    NameGoes,
+}
+
+/// What a recorder says it did with a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum DoneWord {
+    /// The recording is gone, as a deletion asked for.
+    Removed,
+    /// Somebody in it was erased, and the operator did what follows from that.
+    Erased,
+}
+
+/// The number of a format, if this version knows it.
+fn known_format<'de, D: Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(from)?;
+    if version > FORMAT.unsigned_abs() {
+        return Err(D::Error::custom("this file is one of a later version of consent-server"));
+    }
+    Ok(version)
 }
 
 /// An act that ends a yes, or could. It is in the stop log before anybody hears that
@@ -743,6 +846,10 @@ pub(crate) enum Act {
         /// When that was refused. One of 0.3 does not say it: at the time of this act.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         heard: Option<Hearings>,
+        /// The line through which it came, also if it is about all of a person. One of 0.4 does not
+        /// say it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through: Option<(String, usize)>,
     },
     /// A member of staff has looked at a dispute. It is no stop, but without it a restore would
     /// open the dispute again, and that would keep what was deleted since.
@@ -760,6 +867,11 @@ pub(crate) enum Act {
         /// say it, and then they are all.
         #[serde(default)]
         lines: Option<Vec<(String, usize)>>,
+        /// Whose mark says no more that there is an open dispute, as a code like that in `person`. It
+        /// was the last open one about all that somebody said. The act that opened it can be gone with
+        /// an erasure, so a copy that lacks this end could not tell.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends_mark: Option<String>,
     },
     /// Somebody does not want that the operator keeps call data for its own interest: of this
     /// call, or of all calls of a person.
@@ -780,6 +892,17 @@ pub(crate) enum Act {
         /// there are any.
         #[serde(default)]
         gone: bool,
+        /// Who recorded it, if the report named a program. One of 0.4 does not say it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recorder: Option<String>,
+    },
+    /// A recorder has done what the entry of the journal at this place asked for. It is filed only
+    /// while that is the last word on this conversation.
+    RecordingRemoved {
+        session: String,
+        time: u64,
+        what: DoneWord,
+        place: Place,
     },
     /// Nothing about this conversation is removed, for this reason.
     Hold {
@@ -791,6 +914,9 @@ pub(crate) enum Act {
     },
     HoldEnded {
         session: String,
+        /// Only for one that can be lost: another hold can be beside it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<HoldWord>,
     },
     /// These acts are older than any yes that a copy of the database from before them can have,
     /// and are blank now.
@@ -811,9 +937,21 @@ pub(crate) enum Act {
         /// What the person said no to in all calls, or in one of those.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         noes: Vec<TheirNo>,
+        /// The calls that the database of then had, for whoever recorded them. An older copy can lack
+        /// them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        calls: Vec<TheirCall>,
         /// The person objected to that call data is kept.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         objects: bool,
+        /// Each yes for less of theirs, as the act that says so, with the code in place of the person: of
+        /// all calls, or of one that is elsewhere.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        less: Vec<Act>,
+        /// An objection of theirs can be lost since a backup that was put back (SRV-418). An older copy
+        /// can have nothing else that says so.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unsure: bool,
     },
     ContactAdded {
         id: String,
@@ -832,6 +970,11 @@ pub(crate) enum Act {
         /// Whose it is. One from before 0.4 does not say it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
+    },
+    /// Messages to this contact again: START came from its number. Only that ends a STOP.
+    ContactStarted {
+        id: String,
+        person: String,
     },
     /// Nobody can tell who said what in this call, so each answer about it is no for good. If it is
     /// `held` since a time, nothing of it is removed until staff have looked.
@@ -906,10 +1049,25 @@ pub(crate) enum Act {
         detail: DetailWord,
         until: u64,
         since: u64,
+        #[serde(default)]
+        why: LessWord,
+        /// When that yes was said. One of 0.4 does not say it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<Hearings>,
+        /// When the call of a refused one for all calls began, if `since` is later: a line of a call from
+        /// then on that gets the name later is reached too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        began: Option<u64>,
     },
     /// The first act of 0.4. An earlier version cannot read it, so it does not go on with these
     /// files: it would leave out what it does not know.
     Format {
+        version: u32,
+    },
+    /// The same for each later format. 0.4 reads the number in the act above and goes on, so this is
+    /// one that it does not know. From here on a version refuses a number that is not its own.
+    NewFormat {
+        #[serde(deserialize_with = "known_format")]
         version: u32,
     },
     /// The database was a backup, and nobody knows what was taken back after it. So whatever it
@@ -926,6 +1084,20 @@ pub(crate) enum Act {
 }
 
 impl Act {
+    /// Whether staff found with this act that somebody else was on this line than the person with this
+    /// code, or than whoever had the name.
+    pub(crate) fn takes_name_from(&self, code: &str, (session, place): (&str, usize)) -> bool {
+        let Self::DisputeClosed { outcome: Found::OtherPerson, calls, person, lines, .. } = self
+        else {
+            return false;
+        };
+        person.as_deref().is_none_or(|person| person == code)
+            && lines.as_ref().map_or_else(
+                || calls.iter().any(|call| call == session),
+                |lines| lines.iter().any(|(call, line)| call == session && *line == place),
+            )
+    }
+
     /// The person whom it names, if it does.
     pub(crate) fn person(&self) -> Option<&str> {
         match self {
@@ -934,6 +1106,7 @@ impl Act {
             | Self::CutDown { about, .. } => about.person(),
             Self::Dispute { person, .. } | Self::ContactStopped { person, .. } => person.as_deref(),
             Self::ContactAdded { person, .. }
+            | Self::ContactStarted { person, .. }
             | Self::NoStaff { person }
             | Self::TakenFor { person, .. } => Some(person),
             Self::Delete { .. }
@@ -947,10 +1120,12 @@ impl Act {
             | Self::StoriesEnded { .. }
             | Self::Mark { .. }
             | Self::FromNumber { .. }
+            | Self::RecordingRemoved { .. }
             | Self::Joined { .. }
             | Self::Left { .. }
             | Self::Child { .. }
             | Self::Format { .. }
+            | Self::NewFormat { .. }
             | Self::Restored { .. }
             | Self::Settled { .. }
             | Self::Replayed { .. } => None,
@@ -966,9 +1141,10 @@ impl Act {
             Self::Dispute { session, .. } => session.as_deref(),
             Self::Delete { session, .. }
             | Self::Hold { session, .. }
-            | Self::HoldEnded { session }
+            | Self::HoldEnded { session, .. }
             | Self::InDoubt { session, .. }
             | Self::StoriesEnded { session }
+            | Self::RecordingRemoved { session, .. }
             | Self::Joined { session, .. }
             | Self::Left { session, .. }
             | Self::Child { session, .. }
@@ -979,10 +1155,12 @@ impl Act {
             | Self::ContactAdded { .. }
             | Self::ContactEnded { .. }
             | Self::ContactStopped { .. }
+            | Self::ContactStarted { .. }
             | Self::Mark { .. }
             | Self::FromNumber { .. }
             | Self::NoStaff { .. }
             | Self::Format { .. }
+            | Self::NewFormat { .. }
             | Self::Restored { .. }
             | Self::Settled { .. }
             | Self::Replayed { .. } => None,
@@ -1003,14 +1181,16 @@ impl Act {
         }
     }
 
-    /// Whether the deletion of this conversation takes the act out of the stop log. Two kinds stay,
-    /// because a copy of the database can need them: the end of a hold, and a dispute of a person,
-    /// which also reaches what was agreed to for other calls.
+    /// Whether the deletion of this conversation takes the act out of the stop log. Four kinds
+    /// stay, because a copy of the database can need them: a hold that can be lost, the end of a hold,
+    /// what a recorder did, and a dispute of a person, which also reaches what was agreed to for other calls.
     pub(crate) fn goes_with(&self, session: &str) -> bool {
         let stays = matches!(
             self,
             Self::HoldEnded { .. }
+                | Self::Hold { reason: HoldWord::CanBeLost, .. }
                 | Self::StoriesEnded { .. }
+                | Self::RecordingRemoved { .. }
                 | Self::Dispute { person: Some(_), .. }
         );
         !stays && self.session() == Some(session)
@@ -1027,6 +1207,7 @@ impl Act {
             | Self::Joined { time, .. }
             | Self::Left { time, .. }
             | Self::FromNumber { time, .. }
+            | Self::RecordingRemoved { time, .. }
             | Self::Restored { time } => Some(*time),
             _ => None,
         }
@@ -1108,6 +1289,27 @@ pub(crate) fn from_word<T: for<'a> Deserialize<'a>>(text: &str) -> Result<T, Err
 mod tests {
     use super::*;
 
+    /// These lines are in stop logs, and each later version has to read them and write them again.
+    #[test]
+    fn the_acts_of_format_5_keep_their_form() {
+        for line in include_str!("../tests/acts-of-format-5.jsonl").lines() {
+            let act: Act = serde_json::from_str(line).expect(line);
+            let again = serde_json::to_value(&act).expect("an act");
+            assert_eq!(again, serde_json::from_str::<serde_json::Value>(line).expect(line));
+        }
+    }
+
+    /// A no that a sure clock heard too, or a second one, does not get its time with the others.
+    #[test]
+    fn only_a_no_of_one_unsure_clock_has_such_a_clock() {
+        let unsure = Hearings::one("a", Heard { unsure: true, ..Heard::at(1) });
+        assert_eq!(unsure.unsure_clock(), Some("a"));
+        assert_eq!(Hearings::one("a", Heard::at(1)).unsure_clock(), None);
+        let mut both = unsure.clone();
+        both.add(&Hearings::one("b", Heard { unsure: true, ..Heard::at(2) }));
+        assert_eq!(both.unsure_clock(), None);
+    }
+
     /// Somebody says a no again and again, by clocks of which some are ahead or say nothing, and each
     /// of those is confirmed later. Copies are made in between, of which some have the form of the
     /// stop log. In whatever order they are put together, that comes to the times that the server
@@ -1181,6 +1383,37 @@ mod tests {
                     }
                 }
                 assert_eq!(all, live, "{story}: {copies:?}");
+            }
+        }
+    }
+
+    /// One no stands for another one exactly if each yes that is later than it is later than the other one
+    /// too: a yes of the same call, of another one, or by a code, which has no call. Each no can be by a
+    /// code too.
+    #[test]
+    fn a_no_holds_all_of_another_one_if_no_yes_is_later_than_it_alone() {
+        const TIMES: [u64; 5] = [0, 5_000, 10_000, 15_000, 20_000];
+        let here = |call: &'static str| TIMES.map(|at| Some((at, call.to_owned())));
+        let all_here: Vec<_> =
+            [None].into_iter().chain(["", "x", "y"].into_iter().flat_map(here)).collect();
+        let all_apart: Vec<_> = [None].into_iter().chain(TIMES.map(Some)).collect();
+        let noes: Vec<_> = all_here
+            .iter()
+            .flat_map(|here| all_apart.iter().map(move |apart| (here.clone(), *apart)))
+            .filter(|(here, apart)| here.is_some() || apart.is_some())
+            .map(|(here, apart)| Heard { here, apart, ..Heard::default() })
+            .collect();
+        // One moment before and after each time at which one of them can end.
+        let yeses: Vec<_> = (0..=8)
+            .flat_map(|step| [step * 5_000, step * 5_000 + 1])
+            .flat_map(|at| ["", "x", "y", "z"].map(|call| (at, call)))
+            .collect();
+        for one in &noes {
+            for other in &noes {
+                let is_enough = yeses
+                    .iter()
+                    .all(|(at, call)| !one.is_before(*at, call) || other.is_before(*at, call));
+                assert_eq!(one.holds_all_of(other), is_enough, "{one:?} {other:?}");
             }
         }
     }

@@ -55,7 +55,7 @@ FOR_WHOM = {
         "You do not need it to run the server. [How it works](@/docs/how-it-works.md) says the same in short.",
     "CHANGELOG.md": "**Read this before an update.** Look at your version and at all that came after it. `Do` is what you have to do, "
         "`Effect` is what is different, `Was` is how it was before, and `Limit` is what it does not do. "
-        "[Update to 0.4](@/docs/update.md) has the steps.",
+        "[Update to 0.5](@/docs/update-0-5.md) has the steps, and [update to 0.4](@/docs/update.md) those before.",
 }
 
 # The page that is made from data.

@@ -59,7 +59,7 @@ cp -a data old-data
 ```
 
 ```text
-{"second_copy":true}
+{"calls":[{"recorder":null,"session":"ses_<letters>","used_by":[]}],"count":1,"second_copy":true}
 ```
 
 Now the machine breaks. You put the backup back, but the disk with the stop log is not there yet. So the server is closed:
@@ -188,17 +188,17 @@ Here we do it with the customer, although they were erased, to show the answer:
 `"ask_again":true` says that the server still knew a no under this id. It counts again until they agree anew. Do not wait with this step: until
 then, a call in which you name one of these people is no for good too.
 
-Then name again each line whose name got [`ask-again`](@/docs/codes.md#ask-again): the server did not keep that name. Until then a no that is
-said on that line for all calls reaches only that call, and its answer says so.
+Each line whose name got [`ask-again`](@/docs/codes.md#ask-again) gets it with this request, unless you named somebody else for it since. Until
+then a no that is said on that line for all calls reaches only that call, and its answer says so.
 
-The no of before counts from this request. If a call was still going on then, and its line gets the name only afterwards, `/agreed` names the time
-until this request: remove by hand what was recorded after the person said no. If you do not know when that was, remove the recording from its beginning.
+The no of before counts from when it was said, for `/agreed` too. If the server does not know when, as for a no that 0.4 filed, it counts from
+this request: remove by hand what was recorded after the person said no. If you do not know when that was, remove the recording from its beginning.
 
 ### 4. Look at the calls
 
 <!-- docs-test: exit 1 -->
 ```sh
-./as staff GET /v1/holds | jq -c '.holds[] | {kind, reason, session}'
+./as staff GET /v1/holds | jq -c '.holds[] | select(.reason == "two-stories") | {kind, reason, session}'
 ./may-i | jq -c '{allow, held}'
 ```
 
@@ -228,15 +228,25 @@ that. What the end of the hold changes: the data of the call go when they are to
 **Look at the [open disputes](@/docs/disputes.md) too.** If a person went off file, a dispute about them that you closed with `other-person` after the
 backup can be open again. Close it again.
 
+**A dispute can also be left without a name.** If somebody with an open dispute goes off file, the dispute stays, and nobody is named in it. It keeps
+the recordings that it can be about. If it was about all calls, that is each deleted call that this server no longer has. So look at it, and close
+it with `same-person`: `other-person` needs a name. After that, one opens once more when the person is on file again. If you close that one, none of them comes back.
+
 ## What you should know
 
 - **A code stays for each of these people,** also if they asked for their erasure. It is there so that a no is not forgotten when the same id comes
   back. It names nobody: only somebody with the secret key of this server can compare it with an id that they already have. It goes when the database
   and the stop log go.
 - **Never give an id to a second person.** They would begin with the no of the first one.
-- **Whoever sent STOP gets no messages under this id any more.** If they want some again, they need a new id.
-- **Until all are on file again,** the answer to a STOP or a NO from an unknown number can be `kept`. It is done for whoever is put on
-  file with this number next.
+- **Whoever sent STOP gets no messages under this id any more.** If they want some again, they send START from the number.
+- **Until all are on file again,** a STOP or a NO is also kept for whoever is put on file with this number next. From an
+  unknown number the answer is `kept`.
+- **A hold with the reason `can-be-lost` is about a call of which something has to go.** The release gave up a part of the stop log,
+  or opened the server with a backup, and a hold of this call can have been in the lost part. If its recording has to be
+  kept, leave this hold on: a call whose data is gone gets no other one. If not, end it with `"reason": "can-be-lost"`. If `record_days` is set, and no
+  recorder has said that a recording is gone, this can also be a call that was deleted long ago. It can also be a call from which somebody
+  was erased, as long as its recorder has not confirmed that. It keeps the recording only. If the data of the call is still here and has to
+  stay too, put the call on hold with a reason of your own.
 - **A hold with the reason `two-stories` can also come from the clock.** [The clock](@/docs/service.md#clock) says when.
 
 ## Afterwards: a new backup

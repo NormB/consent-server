@@ -1,7 +1,7 @@
 +++
 title = "Certificates and keys"
 description = "A certificate for a private network or from a public authority, how to renew it, and which key is where."
-weight = 22
+weight = 23
 
 [extra]
 group = "run"

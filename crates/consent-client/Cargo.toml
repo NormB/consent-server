@@ -37,6 +37,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-pro
 [dev-dependencies]
 # By path only, so it is left out of what is published.
 consent-server = { path = "../consent-server", features = ["witness"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 time = { version = "0.3.47", default-features = false, features = ["formatting", "std"] }
 tokio = { version = "1.54.2", default-features = false, features = ["sync"] }
 

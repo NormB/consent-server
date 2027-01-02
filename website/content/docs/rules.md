@@ -1,7 +1,7 @@
 +++
 title = "Rules"
 description = "Decide what may be asked, who has to agree, and how long it is kept. One step at a time."
-weight = 24
+weight = 25
 
 [extra]
 group = "run"
@@ -186,8 +186,8 @@ text record-and-transcribe-en, version 1: record, transcribe
 The text has to ask for both. A yes to a text that asks only for the recording is no yes to a transcript. And whoever says no to the
 recording also says no to what is made from it.
 
-**Nobody has to agree to the recording for a transcript,** for example for captions that are not stored. A yes to `transcribe` is enough, also
-if somebody gives it when their yes to the recording is over.
+**A transcript needs a yes to the recording too,** also if you store no sound and only show captions. Without it the answer is no, with the
+reason `source-missing`.
 
 ## Share with another company
 

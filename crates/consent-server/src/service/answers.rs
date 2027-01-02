@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension as _, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::changes::Marks;
 use super::{Outcome, Service, conversation, name, purpose, recipient};
 use crate::Error;
 use crate::basis::{CALL_DATA, covered, with_places};
@@ -14,7 +15,7 @@ use crate::clock::to_text;
 use crate::crypto::random_name;
 use crate::error::Refusal;
 use crate::model::{DetailWord, Unit, word};
-use crate::rules_file::{RECORD, RulesFile};
+use crate::rules_file::{RECORD, RulesFile, TRANSCRIBE};
 use crate::store::{Change, Filed, Session, Store, is_yes};
 
 #[derive(Debug, Deserialize)]
@@ -66,11 +67,16 @@ fn judge<'a>(
     question.detail = about.detail.into();
     // A recording takes what comes. Every other use is one of what is there already.
     question.is_from_now_on = about.purpose == RECORD;
+    question.old_until = session.old_until;
+    // In whole seconds a call that began just before the one of a yes for all calls would begin with it.
+    let since = |one: &Filed| {
+        one.since.map(|since| if since > session.began { since + 1000 } else { since })
+    };
     let records = records
         .map(|one| {
             let (body, number) = (&one.body, one.seq);
             let mut record =
-                body.record(number, &one.about, one.since, one.replaces, one.disputed, unit)?;
+                body.record(number, &one.about, since(one), one.replaces, one.disputed, unit)?;
             (record.line, record.only_limits) = (one.line, one.has_ended);
             record.limits_until = one.limits_until;
             Ok(record)
@@ -79,7 +85,7 @@ fn judge<'a>(
     Ok(may_i(&rules.rules, &question, &records, unit.from(now)))
 }
 
-fn position(store: &Store) -> Value {
+pub(super) fn position(store: &Store) -> Value {
     json!({"epoch": store.head.epoch, "seq": store.head.seq})
 }
 
@@ -113,7 +119,13 @@ fn no(store: &Store, no: &No) -> Value {
     })
 }
 
-fn yes(store: &Store, yes: &Yes, decision: &str, purpose: &str, records: &[Filed]) -> Value {
+fn yes(
+    store: &Store,
+    yes: &Yes,
+    (decision, purpose): (&str, &str),
+    records: &[Filed],
+    is_by_old_rule: bool,
+) -> Value {
     // A no can have the number of a yes.
     let filed = |basis: &Basis| {
         records.iter().find(|one| one.seq == basis.record && is_yes(one.body.answer))
@@ -147,11 +159,35 @@ fn yes(store: &Store, yes: &Yes, decision: &str, purpose: &str, records: &[Filed
         });
         answer["sources"] = sources.collect();
     }
+    if is_by_old_rule {
+        answer["old_rule"] = true.into();
+    }
     if purpose == CALL_DATA {
         let parties: Vec<_> = yes.basis.iter().map(|basis| basis.party).collect();
         covered(&mut answer, &parties);
     }
     answer
+}
+
+/// Whether somebody agreed to a transcript, or to what is made from it, in a call of before the update
+/// to format 5 and not to the recording. In a newer call that is no yes.
+fn is_by_old_rule(
+    store: &Store,
+    rules: &RulesFile,
+    session: &str,
+    purpose: &str,
+    (given, records): (&Yes, &[Filed]),
+) -> Result<bool, Refusal> {
+    if !rules.with_sources(purpose).contains(&TRANSCRIBE) {
+        return Ok(false);
+    }
+    let old_until = store.session(session)?.old_until;
+    let is_sound = |one: &Basis| {
+        records.iter().any(|filed| filed.seq == one.record && filed.body.purpose == RECORD)
+    };
+    let has_source =
+        |basis: &Basis| given.sources.iter().any(|one| one.party == basis.party && is_sound(one));
+    Ok(given.basis.iter().any(|basis| basis.record <= old_until && !has_source(basis)))
 }
 
 /// Says beside an answer that the conversation is on hold, if it is, and nothing else of the hold:
@@ -295,7 +331,8 @@ impl Service {
             change.event("decision", &text)?;
             Ok(())
         })?;
-        let answer = yes(&store, &given, &id, &ask.purpose, &records);
+        let is_old = is_by_old_rule(&store, rules, &ask.session, &ask.purpose, (&given, &records))?;
+        let answer = yes(&store, &given, (&id, &ask.purpose), &records, is_old);
         placed(&store, &ask.session, &ask.purpose, answer)
     }
 
@@ -336,7 +373,8 @@ impl Service {
                         change.event("decision", &json!({"decision": id, "records": records}))
                     })?;
                 }
-                let answer = yes(&store, &given, id, &purpose, &records);
+                let is_old = is_by_old_rule(&store, rules, &session, &purpose, (&given, &records))?;
+                let answer = yes(&store, &given, (id, &purpose), &records, is_old);
                 placed(&store, &session, &purpose, answer)
             }
             Err(no) => {
@@ -375,23 +413,32 @@ impl Service {
         let settings = self.settings();
         let now = self.clock.now();
         let answer = |store: &Store, state: &str, intervals: &[Value]| {
-            json!({
+            let mut answer = json!({
                 "session": id, "purpose": asked.purpose, "now": to_text(now), "state": state,
                 "intervals": intervals, "position": position(store),
-            })
+            });
+            if let Some(name) = &self.name {
+                answer["server"] = name.as_str().into();
+            }
+            answer
         };
         if store.ready(now).is_err() {
             return Ok(answer(&store, "not-ready", &[]));
         }
-        let session = store.current(id, now, settings.rules.keep)?;
+        let mut marks = Marks::read(&store, id)?.unwrap_or_default();
         // A recorder removes what nobody agreed to, but nothing of a conversation on hold.
-        let is_held = store.is_held(id)?;
+        marks.is_held = store.is_held(id)?;
         let answer = |store: &Store, state: &str, intervals: &[Value]| {
             let mut answer = answer(store, state, intervals);
-            if is_held {
-                answer["held"] = true.into();
-            }
+            marks.tell(&mut answer);
             answer
+        };
+        let session = match store.current(id, now, settings.rules.keep) {
+            // All that is left of it is that its recording has to go.
+            Err(error) if error.code == "unknown-session" && marks.is_deleted => {
+                return Ok(answer(&store, "deleted", &[]));
+            }
+            session => session?,
         };
         if session.deleted {
             return Ok(answer(&store, "deleted", &[]));

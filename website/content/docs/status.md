@@ -39,7 +39,7 @@ with 0.3 first.
 
 | Part | What works |
 |---|---|
-| [`consent-server`](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md) | The server: HTTPS with post-quantum key exchange, one SQLite file, records signed with ML-DSA, a code through a known contact, withdrawal, a reference for callers without a name, dispute, the list of who relied on a yes, an end of stored data by age, deletion with a receipt, holds, what is kept of a call without a yes, and a stop log against restored backups |
+| [`consent-server`](https://github.com/NormB/consent-server/blob/main/crates/consent-server/README.md) | The server: HTTPS with post-quantum key exchange, one SQLite file, records signed with ML-DSA, a code through a known contact, withdrawal, a reference for callers without a name, dispute, the list of who relied on a yes, an end of stored data by age, deletion with a receipt, holds, what is kept of a call without a yes, a stop log against restored backups, and [numbers for a monitor](@/docs/monitoring.md#metrics) |
 | [`consent-client`](https://github.com/NormB/consent-server/blob/main/crates/consent-client/README.md) | A command and a library that ask, and that let a yes end in time. A gate that lets the media relay rtpengine record only while there is a yes |
 | [`consent`](https://github.com/NormB/consent-server/blob/main/crates/consent/README.md) | The model and the decision, without network, files or clock |
 
@@ -72,7 +72,6 @@ was not yet tried on a carrier's line.** We do not know which carriers pass the 
 | A gate for other recorders | rtpengine only. For other uses `consent-client run` starts a command after a yes |
 | A second server | If the server is down, each answer is no, and recordings end within their age limit |
 | Encryption of the whole database file | Contacts and Call-IDs are sealed. Ids of people, times and purposes are not |
-| Metrics | There is a page that says whether the server is ready |
 
 ## Next
 

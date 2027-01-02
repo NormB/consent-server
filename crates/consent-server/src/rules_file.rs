@@ -223,7 +223,7 @@ impl RulesFile {
     }
 
     pub(crate) fn gaps_at(&self, now: u64) -> Vec<String> {
-        let mut gaps: Vec<_> = self.missing_sources().collect();
+        let mut gaps: Vec<_> = self.missing_sources().chain(self.half_texts()).collect();
         gaps.extend(self.bases.iter().flat_map(|basis| basis.warnings(now)));
         if self.prompts.is_empty() {
             gaps.push(
@@ -265,6 +265,23 @@ impl RulesFile {
         })
     }
 
+    /// The texts that ask for a transcript and not for the recording: a yes to one of them is not enough.
+    fn half_texts(&self) -> impl Iterator<Item = String> {
+        self.prompts().filter_map(|(id, version, mut named)| {
+            let (mut has_text, mut has_sound) = (false, false);
+            named.by_ref().for_each(|purpose| {
+                has_text |= purpose.as_str() == TRANSCRIBE;
+                has_sound |= purpose.as_str() == RECORD;
+            });
+            (has_text && !has_sound).then(|| {
+                format!(
+                    "prompt {id:?}, version {version}: it names {TRANSCRIBE} and not {RECORD}. Who says \
+                     yes to it needs a yes to {RECORD} too, or there is no transcript"
+                )
+            })
+        })
+    }
+
     /// What may be kept of a call without a yes, one line for each basis.
     pub fn bases(&self) -> impl Iterator<Item = String> {
         self.bases.iter().map(Basis::describe)
@@ -287,12 +304,20 @@ impl RulesFile {
         (event, Some(record))
     }
 
-    /// A purpose, and all that it is made from.
     /// The purposes that the rules name.
     pub(crate) fn purposes(&self) -> Vec<String> {
         self.rules.iter().map(|(purpose, _)| purpose.to_string()).collect()
     }
 
+    /// The purposes that are made from this one, also by way of another.
+    pub(crate) fn made_from(&self, source: &str) -> Vec<String> {
+        let is_made =
+            |purpose: &&Purpose| self.rules.sources(purpose).any(|(one, _)| one.as_str() == source);
+        let all = self.rules.iter().map(|(purpose, _)| purpose);
+        all.filter(is_made).map(ToString::to_string).collect()
+    }
+
+    /// A purpose, and all that it is made from.
     pub(crate) fn with_sources<'a>(&'a self, purpose: &'a str) -> Vec<&'a str> {
         let mut all = vec![purpose];
         if let Ok(purpose) = purpose.parse::<Purpose>() {
@@ -330,7 +355,7 @@ impl RulesFile {
 
 /// What was said is one thing, as sound or as text. So a transcript is always made from the
 /// recording, and its rule cannot be the weaker one.
-const TRANSCRIBE: &str = "transcribe";
+pub(crate) const TRANSCRIBE: &str = "transcribe";
 pub(crate) const RECORD: &str = "record";
 
 impl Entry {
@@ -351,6 +376,7 @@ impl Entry {
         rule.max_age_s = self.max_age_s.unwrap_or(rule.max_age_s);
         rule.refuse_same_number = self.refuse_same_number.unwrap_or(rule.refuse_same_number);
         rule.allow_weak = self.allow_weak.unwrap_or(rule.allow_weak);
+        rule.needs_source = name == TRANSCRIBE;
         let from = match self.from.as_deref() {
             None if name == TRANSCRIBE => Some(RECORD),
             Some(source) if name == TRANSCRIBE && source != RECORD => {
@@ -499,6 +525,21 @@ mod tests {
         }
         let found = gaps(&[("record", ""), ("transcribe", ""), ("analyze", "")]);
         assert!(found.len() == 1 && found[0].contains("from = \"transcribe\""), "{found:?}");
+    }
+
+    #[test]
+    fn a_text_for_a_transcript_alone_is_named_at_each_start() {
+        let gaps = |named: &str| {
+            let text = format!(
+                "version = 1\n[purpose.record]\nabout = 'participant'\n\
+                 [purpose.transcribe]\nabout = 'participant'\n\
+                 [[prompt]]\nid = 'x'\nversion = 2\npurposes = [{named}]"
+            );
+            let gaps = RulesFile::parse(&text).expect("good rules").gaps_at(0);
+            gaps.iter().filter(|gap| gap.starts_with("prompt \"x\", version 2: ")).count()
+        };
+        let found = ["'transcribe'", "'record', 'transcribe'", "'record'"].map(gaps);
+        assert_eq!(found, [1, 0, 0]);
     }
 
     #[test]

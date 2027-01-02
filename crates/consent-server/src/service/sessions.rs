@@ -2,21 +2,24 @@
 // SPDX-FileCopyrightText: The consent-server contributors
 //! What the switchboard reports: calls, who is there, and what they answer.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use consent::About as Whom;
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::keyed::Keyed;
 use super::noes::{NewYes, Said, line_last, person_of, reached, too_early};
+use super::refused::RefusedYes;
 use super::{Outcome, Service, has_left, name, number, party, purpose, recipient};
 use crate::clock::from_text;
 use crate::crypto::{StoreKeys, base64url, random_below, random_name, seal};
 use crate::error::{Error, Refusal};
 use crate::members::{Members, Tree, WRONG_TYPE, read_by_members};
 use crate::model::{
-    About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, MAX_DAYS, PromptWord, Proof, word,
+    About, Act, AnswerWord, Body, DAY_MS, DetailWord, KindWord, LessWord, MAX_DAYS, PromptWord,
+    Proof, word,
 };
 use crate::store::{
     CallIds, Change, Filed, Filing, MAX_PARTIES, OPEN_SESSIONS, Party, Session, Store, call_code,
@@ -40,10 +43,19 @@ const LINE_DAYS: u64 = 90;
 pub(crate) struct NewSession {
     /// The Call-IDs of SIP, for a recorder.
     #[serde(default)]
-    call_ids: Vec<String>,
+    pub(super) call_ids: Vec<String>,
     /// The name of the gate that records this call.
     recorder: Option<String>,
+    /// A random word for this call. The same report with it is the same call.
+    pub(super) key: Option<String>,
     parties: Vec<NewParty>,
+}
+
+impl NewSession {
+    /// All that it says beside the key, as it was read.
+    pub(super) fn text(&self) -> String {
+        format!("{:?}", (&self.call_ids, &self.recorder, &self.parties))
+    }
 }
 
 #[derive(Debug)]
@@ -199,8 +211,9 @@ impl Answers {
             recipient: from.one("recipient"),
             prompt: from.one("prompt"),
             at: from.one("at"),
-            detail: from.one("detail"),
-            days: from.one("days"),
+            // In a way that cannot be read it is a yes for less, and none is filed: see `refused.rs`.
+            detail: from.widest("detail", DetailWord::Summary),
+            days: from.widest("days", 0),
             by: from.one("by"),
             // Said twice or in a way that cannot be read, a no is the wider one.
             scope: from.widest("scope", ScopeWord::All),
@@ -315,7 +328,8 @@ impl Change<'_> {
 
     /// Whether this person has a mark and is not on file.
     fn waits(&self, person: &str) -> Result<bool, Refusal> {
-        let sql = "SELECT EXISTS (SELECT 1 FROM mark WHERE person = ?1)
+        let sql = "SELECT EXISTS (SELECT 1 FROM mark WHERE person = ?1
+                AND words ->> '$.name_only' IS NULL)
             AND NOT EXISTS (SELECT 1 FROM person WHERE id = ?2)";
         let code = person_code(self.keys, person);
         Ok(self.db.query_row(sql, [code.as_str(), person], |row| row.get(0))?)
@@ -411,8 +425,8 @@ fn ask_again() -> Refusal {
 }
 
 impl Service {
-    /// A call begins.
-    pub(crate) fn new_session(&self, new: &NewSession) -> Outcome {
+    /// A call begins. `caller` is the name of the token.
+    pub(crate) fn new_session(&self, caller: &str, new: &NewSession) -> Outcome {
         if new.parties.len() > MAX_PARTIES || new.call_ids.len() > 16 {
             return Err(Refusal::new(400, "too-many", "there are too many parties or Call-IDs"));
         }
@@ -428,12 +442,30 @@ impl Service {
             name("recorder", recorder, 64)?;
         }
         let id = random_name("ses_")?;
-        self.store().change(self.clock.now(), |change| {
+        let (mut store, now) = (self.store(), self.clock.now());
+        store.ready(now).map_err(|why| Refusal::new(503, "not-ready", why))?;
+        let keyed = Keyed::read(&store.keys, caller, new)?;
+        if let Some(keyed) = &keyed
+            && let Some(answer) = keyed.answer(&store, now)?
+        {
+            return Ok(answer);
+        }
+        // Whoever is put on file again gets the lines that they were named for until then.
+        let mut acts = Vec::new();
+        for (place, party) in new.parties.iter().enumerate() {
+            if let Some(person) = &party.taken_for {
+                acts.extend(store.line_that_waits(person, &id, place)?);
+            }
+        }
+        let (answer, _) = store.stop(now, &acts, |change| {
             let calls = json!(new.call_ids).to_string();
             let calls = seal(&change.keys.fields, "calls", calls.as_bytes())?;
             let sql = "INSERT INTO session (id, began, recorder, calls, changed)
                 VALUES (?1, ?2, ?3, ?4, 0)";
             change.db.execute(sql, params![id, change.now, new.recorder, calls])?;
+            if let Some(keyed) = &keyed {
+                keyed.write(change, &id)?;
+            }
             let mut is_in_doubt = false;
             for (place, party) in new.parties.iter().enumerate() {
                 let waits = match &party.taken_for {
@@ -458,7 +490,8 @@ impl Service {
                 answer["ask_again"] = true.into();
             }
             Ok(answer)
-        })
+        })?;
+        Ok(answer)
     }
 
     /// Somebody joins. If everybody has to agree, the answer is no until they have.
@@ -503,9 +536,9 @@ impl Service {
             } else if store.mark_of(&person)?.is_some() {
                 waits = true;
                 acts.push(Act::InDoubt { session, held: Some(store.act_time(now)) });
+                acts.extend(store.line_that_waits(&person, id, place)?);
             } else if store.closed.is_some() {
-                // The stop log can know them, and what they said no to.
-                acts.push(Act::InDoubt { session, held: Some(store.act_time(now)) });
+                acts.push(store.name_that_waits(&person, id, place));
             }
         }
         let done = store.stop(now, &acts, |change| match &new.wrong {
@@ -551,16 +584,15 @@ impl Service {
             if store.knows(&person)? {
                 let again = known.person.is_some();
                 acts.push(Act::TakenFor { session, party: place, person, again });
-            } else {
-                let has_mark = store.mark_of(&person)?.is_some();
-                if has_mark {
-                    not_known = Some(ask_again());
+            } else if store.mark_of(&person)?.is_some() {
+                let held = Some(store.act_time(self.clock.now()));
+                acts.push(Act::InDoubt { session, held });
+                if known.person.is_none() {
+                    acts.extend(store.line_that_waits(&person, id, place)?);
                 }
-                // The stop log can know somebody whom this copy lacks, and what they said no to.
-                if has_mark || store.closed.is_some() {
-                    let held = Some(store.act_time(self.clock.now()));
-                    acts.push(Act::InDoubt { session, held });
-                }
+                not_known = Some(ask_again());
+            } else if store.closed.is_some() {
+                acts.push(store.name_that_waits(&person, id, place));
             }
         }
         // It is refused, and the stop log can have taken off the one that is there.
@@ -712,6 +744,8 @@ impl Service {
         let heard = store.hearing(now, seen.map(|at| (at, code.clone())));
         let (mut acts, mut yeses, mut handles) = (Vec::new(), Vec::new(), Vec::new());
         let mut cuts = Vec::new();
+        // The purposes for which a yes says something, also if it cannot be filed.
+        let mut said_yes = Vec::new();
         // A purpose with a yes that the text did not ask for.
         let mut not_named = None;
         for (word, yes) in &new.answers {
@@ -771,11 +805,15 @@ impl Service {
                     continue;
                 }
                 // Without a text the yes is refused already.
-                let Some(prompt) = rest.prompt else { continue };
+                let Some(prompt) = rest.prompt else {
+                    said_yes.push(word);
+                    continue;
+                };
                 if !settings.rules.is_asked_by(&prompt.id, prompt.version, &purpose) {
                     not_named.get_or_insert((word, prompt));
                     continue;
                 }
+                said_yes.push(word);
                 match store.records(&session_now, Some(&[word.as_str()])) {
                     Ok(earlier) => {
                         let days = rest.days.unwrap_or(match about {
@@ -796,13 +834,15 @@ impl Service {
                         let given = Given {
                             about: &about,
                             purpose: word,
+                            made: &settings.rules.made_from(word),
                             recipient: rest.recipient,
                             detail,
                             until,
                             is_without_name: line.person.is_none()
                                 && (rest.days.is_some() || detail == DetailWord::Summary),
                         };
-                        cuts.extend(given.cut_down(&store, now, session_now.began)?);
+                        let less = given.cut_down(&store, now, session_now.began)?;
+                        cuts.extend(less.into_iter().map(|act| (word, about.clone(), act)));
                         let replaces = earlier.map(|one| one.body.handle.clone());
                         yeses.push((word, about, handle, replaces, (until, detail)));
                     }
@@ -835,6 +875,8 @@ impl Service {
         // The same request again is one answer. What was said before a no does not end it, also if
         // it comes later.
         let (mut is_known, mut damaged) = (false, None);
+        // What was said before something else ends nothing.
+        let mut early = HashSet::new();
         if let Some(error) = unsettled {
             let noes = if new.answers.values().all(|yes| *yes) {
                 ""
@@ -843,6 +885,7 @@ impl Service {
             };
             eprintln!("consent-server: {}{noes}", error.detail);
             refusal = refusal.or((!yeses.is_empty()).then_some(error));
+            said_yes.clear();
         }
         if refusal.is_none() && !yeses.is_empty() {
             // What was said last before a restore can be lost.
@@ -864,21 +907,22 @@ impl Service {
                         && body.by == by
                 };
                 let Some(known) = new.known(&records, &code, says_the_same) else {
-                    is_early |= new.is_too_early(&records, &session_now, &sources, &code);
+                    if new.is_too_early(&records, &session_now, &sources, &code) {
+                        is_early = true;
+                        early.insert(*word);
+                    }
                     return true;
                 };
                 is_known |= about.party().is_some();
                 for one in handles.iter_mut().filter(|one| one["handle"] == handle.as_str()) {
                     one["handle"] = known.body.handle.as_str().into();
                 }
-                cuts.retain(|cut| {
-                    !matches!(cut, Act::CutDown { about: whom, purpose, .. }
-                        if whom == about && purpose == *word)
-                });
+                cuts.retain(|(said, whom, _)| said != word || whom != about);
                 false
             });
-            if let Some(error) = damaged {
+            if let Some(error) = damaged.take() {
                 refusal = Some(error.into());
+                said_yes.clear();
             } else if is_early && !yeses.is_empty() {
                 refusal = Some(too_early());
             }
@@ -893,7 +937,7 @@ impl Service {
                 })
             });
         } else {
-            acts.append(&mut cuts);
+            acts.extend(cuts.into_iter().map(|(.., act)| act));
         }
         // The same no again would change nothing. Beside a yes it does: in one answer the no wins.
         let (mut again, mut repeated) = (Vec::new(), Vec::new());
@@ -919,6 +963,36 @@ impl Service {
             });
         }
         line_last(&mut acts);
+        // Whoever said "only a summary" takes back the rest, also if that yes is not filed.
+        if refusal.is_some() {
+            for word in said_yes.into_iter().filter(|word| !early.contains(word)) {
+                let yes = RefusedYes {
+                    session: &session_now,
+                    line: place,
+                    code: &code,
+                    purpose: word,
+                    made: &settings.rules.made_from(word),
+                    recipient: rest.recipient,
+                    detail: rest.detail,
+                    days: rest.days,
+                    all: all && reached.is_some(),
+                    at: rest.seen,
+                    said_at,
+                    heard: &heard,
+                    prompt: rest.prompt,
+                    answer_id: &answer_id,
+                };
+                match yes.acts(&store, now) {
+                    Ok((mut noes, filed)) => {
+                        acts.append(&mut noes);
+                        let name_of = |handle| json!({"purpose": word, "handle": handle});
+                        handles.extend(filed.into_iter().map(name_of));
+                    }
+                    // What says no to everything needs no other no.
+                    Err(error) => eprintln!("consent-server: {}", error.detail),
+                }
+            }
+        }
         // A login and a signed number say who is on this line, whatever it answers. A
         // confirmation was for one request.
         let of_line = |proof: &&Proof| !matches!(proof, Proof::Confirmation { .. });
@@ -1048,6 +1122,8 @@ pub(super) fn replaced<'a>(
 pub(super) struct Given<'a> {
     pub(super) about: &'a About,
     pub(super) purpose: &'a str,
+    /// What is made from it. A yes for less is one for that too.
+    pub(super) made: &'a [String],
     pub(super) recipient: Option<&'a str>,
     pub(super) detail: DetailWord,
     pub(super) until: u64,
@@ -1056,28 +1132,39 @@ pub(super) struct Given<'a> {
 }
 
 impl Given<'_> {
-    /// The act for a yes that takes away something of another one that it reaches. A database that did
+    /// The acts for a yes that takes away something of another one that it reaches. A database that did
     /// a restore can lack one for more, which another copy has, until each of those has ended. And
-    /// whoever gets the name of a line later can have one.
-    pub(super) fn cut_down(
-        &self,
-        store: &Store,
-        now: u64,
-        began: u64,
-    ) -> Result<Option<Act>, Error> {
+    /// whoever gets the name of a line later can have one. In a copy that has neither this yes nor its
+    /// limit, each purpose that is made from it has an act of its own.
+    pub(super) fn cut_down(&self, store: &Store, now: u64, began: u64) -> Result<Vec<Act>, Error> {
+        let heard = Some(store.hearing(now, None));
         let (now, most) = (store.act_time(now), MAX_DAYS * DAY_MS);
-        let act = Act::CutDown {
+        let act = |purpose: &str| Act::CutDown {
             about: self.about.clone(),
-            purpose: self.purpose.to_owned(),
+            purpose: purpose.to_owned(),
             recipient: self.recipient.map(ToOwned::to_owned),
             detail: self.detail,
             until: self.until,
             since: began,
+            why: LessWord::Filed,
+            heard: heard.clone(),
+            began: None,
         };
         let is_for_less = self.detail == DetailWord::Summary || self.until < now + most;
-        let can_be_for_less = is_for_less
-            && (self.is_without_name || store.was_restored_since(now.saturating_sub(most))?);
-        Ok((can_be_for_less || store.has_yes_for_more(&act)?).then_some(act))
+        // A line that gets the name later can have a yes for more, and a copy only the act.
+        let is_for_later_lines = is_for_less && self.about.session().is_none();
+        let can_lack = is_for_later_lines
+            || is_for_less && store.was_restored_since(now.saturating_sub(most))?;
+        let can_lack_name = is_for_less && self.is_without_name;
+        let mut acts = Vec::new();
+        for purpose in std::iter::once(self.purpose).chain(self.made.iter().map(String::as_str)) {
+            let act = act(purpose);
+            let can_be_for_less = can_lack || (can_lack_name && purpose == self.purpose);
+            if can_be_for_less || store.has_yes_for_more(&act)? {
+                acts.push(act);
+            }
+        }
+        Ok(acts)
     }
 }
 

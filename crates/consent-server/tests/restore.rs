@@ -14,7 +14,7 @@ use std::sync::{Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::{DAY, Files, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, Outcome, Sent, Server};
+use common::{DAY, Files, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, Outcome, Sent, Server, why};
 use serde_json::{Value, json};
 
 const RULES: &str = "
@@ -44,10 +44,26 @@ days = 30
 document = 'assessment 7'
 responsible = 'role:security'
 review = 9999-12-31
+[[prompt]]
+id = 'p'
+version = 1
+purposes = ['record', 'transcribe', 'train', 'call-data']
+[[prompt]]
+id = 'p'
+version = 2
+purposes = ['record', 'train']
+[[prompt]]
+id = 'record-en'
+version = 3
+purposes = ['record', 'transcribe', 'train', 'call-data']
 [keep]
 call_days = 5
 record_days = 10
 ";
+
+/// The same for the witness: what each text asks for.
+const TEXTS: &str = "p 1 record transcribe train call-data; p 2 record train; \
+                     record-en 3 record transcribe train call-data";
 
 /// How many sequences there are, and how many steps one has. `CONSENT_SEQUENCES` is another number
 /// of sequences: after a change of what is kept, run some hundred with a release build. With more
@@ -143,6 +159,8 @@ struct World {
     /// The deleted calls that came back with a lost stop log and could not be deleted again, each with
     /// how many requests there were by then.
     let_go: BTreeMap<String, usize>,
+    /// How far the recorder has read its list.
+    read: std::cell::RefCell<Option<String>>,
 }
 
 impl World {
@@ -359,7 +377,8 @@ impl World {
         // his can count: nothing has to show that this line is his.
         let first = if random.below(2) == 0 { 2 } else { 0 };
         for first in [first, 0, 0] {
-            for place in first..3 {
+            // The second line is a program. If somebody agreed to more, its yes for less is a no.
+            for place in (first..3).filter(|place| *place != 1) {
                 self.say(server, &agreed, place, &json!({"record": true}), "key-press", false);
             }
             if is_allowed(server, &agreed, "record") {
@@ -490,7 +509,12 @@ impl World {
                 server.post("switchboard", &path, &json!({"child": true}))
             }
         };
-        let is_taken = answer.as_ref().map_or_else(|(status, _)| *status < 500, |_| true);
+        // It says so if its copy lacks the line. Nothing is left of one whose data was removed.
+        let is_taken = match &answer {
+            Err((503, code)) => code == "not-ready" && !has_line(server, call),
+            Err((status, _)) => *status < 500,
+            Ok(_) => true,
+        };
         assert!(is_taken, "{what}: {answer:?} {:#?}", self.log);
         if let Some(id) = answer.as_ref().ok().and_then(|answer| answer["dispute"].as_str()) {
             self.disputes.push((id.to_owned(), call.to_owned(), 0));
@@ -527,7 +551,7 @@ impl World {
             parties.push(json!({"kind": "human", "taken_for": name}));
             lines.push(Line { name });
         }
-        let body = json!({"parties": parties});
+        let body = json!({"parties": parties, "recorder": self.recorder()});
         let answer = server.post("switchboard", "/v1/sessions", &body)?;
         let call = answer["session"].as_str().expect("a name").to_owned();
         if [Some(JOHN), Some(JANE)].contains(&name)
@@ -1366,6 +1390,7 @@ impl World {
         for call in &self.calls {
             ask_about(server, call);
         }
+        self.read_list(server);
     }
 
     /// The disputes that no answer named.
@@ -1417,10 +1442,32 @@ fn generic(path: &str) -> String {
     parts.collect::<Vec<_>>().join("/")
 }
 
+/// Puts a copy back. With a good stop log it allows nothing that an open dispute or a deletion stopped
+/// right before, whichever copy it is. What was refused for another reason can be allowed again: this
+/// copy can have the later yes that an older one had lost.
+fn put_back_and_look(server: &mut Server, random: &mut Random, world: &mut World, copy: &Copy) {
+    let stops = |call: &String, purpose: &str| {
+        let body = json!({"purpose": purpose, "session": call, "used_by": "x"});
+        let answer = server.post("recorder", "/v1/decisions", &body).ok();
+        let is_stop = |code: &String| code == "disputed" || code == "deleted";
+        answer.is_some_and(|answer| answer["allow"] == false && why(&answer).iter().any(is_stop))
+    };
+    let stopped = |call: &String| {
+        PURPOSES[..3].iter().copied().filter(|one| stops(call, one)).collect::<BTreeSet<_>>()
+    };
+    let before: Vec<_> = world.calls.iter().map(stopped).collect();
+    let is_good = put_back(server, random, world, copy);
+    let (after, ..) = look(server, &world.calls);
+    for ((call, stopped), after) in world.calls.iter().zip(&before).zip(&after) {
+        let is_kept = !is_good || after.allowed.is_disjoint(stopped);
+        assert!(is_kept, "allowed: {call}\n{stopped:?}\n{after:?}\n{:#?}", world.log);
+    }
+}
+
 /// Puts a copy in the place of the database. Sometimes something of the stop log is lost or damaged
 /// too. Then the server is closed, until somebody has put a good file back, or without it. Nothing
-/// that the files still have is lost.
-fn put_back(server: &mut Server, random: &mut Random, world: &mut World, copy: &Copy) {
+/// that the files still have is lost. It says whether nothing was wrong with the stop log.
+fn put_back(server: &mut Server, random: &mut Random, world: &mut World, copy: &Copy) -> bool {
     let log = server.files.place.join("stop-log");
     let (acts, repeated) = (log.join("stops.log"), log.join("repeated.log"));
     let anew = copy.scene.as_ref().filter(|(scene, _)| *scene == Scene::JohnIsAnew);
@@ -1465,11 +1512,13 @@ fn put_back(server: &mut Server, random: &mut Random, world: &mut World, copy: &
         }
     });
     if how.is_empty() {
-        return open_again(server, random, world, false);
+        open_again(server, random, world, false);
+        return true;
     }
     world.log.push(format!("restore beside: {how}"));
     if what == 6 {
-        return replace_under(server, random, world, &good);
+        replace_under(server, random, world, &good);
+        return false;
     }
     // Nobody knows yet that the end is missing. So the good one is there before anything is said.
     let mut is_back = false;
@@ -1511,6 +1560,7 @@ fn put_back(server: &mut Server, random: &mut Random, world: &mut World, copy: &
         std::fs::write(&acts, good).expect("written");
     }
     open_again(server, random, world, what == 2 || what == 3);
+    false
 }
 
 /// Somebody puts an older stop log in the place of the one that a running server writes. What was
@@ -1571,6 +1621,39 @@ fn acts_of(place: &Path) -> usize {
 /// How many acts have this word when they are opened: those of the database, and those of the stop log.
 fn acts_with(place: &Path, word: &str) -> [usize; 2] {
     opened(place).map(|acts| acts.iter().filter(|act| act.contains(word)).count())
+}
+
+/// A refused report for less takes back what is for more. Its entries say when that was said only if it
+/// was before they were filed. Without it, that is the time of the entry.
+#[test]
+fn a_refused_report_has_a_time_of_its_own_only_if_it_came_later() {
+    // Without what has an end, so that nobody has to confirm the time.
+    let (rules, _) = RULES.split_once("[purpose.call-data]").expect("the purposes come first");
+    for is_late in [false, true] {
+        let server = Server::plain(&format!("refused-time-{is_late}"), rules);
+        server.john_is_known();
+        let call = server.call(Some(JOHN), JOHNS_NUMBER);
+        server.john_confirms(&call, &json!({"party": 0, "link": true}));
+        let path = format!("/v1/sessions/{call}/evidence");
+        let mut report = json!({
+            "party": 0, "answers": {"train": true}, "by": "key-press", "at": server.time(),
+            "prompt": {"id": "record-en", "version": 3, "language": "en"},
+        });
+        server.post("switchboard", &path, &report).expect("filed");
+        server.advance(HOUR);
+        let place = &server.files.place;
+        let count = || [acts_with(place, "refused-yes"), acts_with(place, "\"said\":")];
+        let before = count();
+        assert_eq!(before[0], [0, 0]);
+        report["detail"] = "summary".into();
+        report["at"] =
+            if is_late { common::text(server.now() - 30_000).into() } else { Value::Null };
+        let (_, code) = server.post("switchboard", &path, &report).expect_err("no yes");
+        assert_eq!(code, if is_late { "late" } else { "bad-request" });
+        // One in his name and one for the line, in the database and in the stop log.
+        let with_time = before[1].map(|said| said + if is_late { 2 } else { 0 });
+        assert_eq!(count(), [[2, 2], with_time]);
+    }
 }
 
 /// The acts that must not name this person. If the last that the customer system said of them is their
@@ -1682,6 +1765,14 @@ fn release_shortened(server: &mut Server, random: &mut Random, world: &mut World
     let body = json!({"by": "A. Clerk", "reason": "looked at it"});
     let answer = server.post("staff", "/v1/release", &body);
     assert_eq!(answer, Err((409, "which-database".to_owned())), "{:#?}", world.log);
+}
+
+/// Whether the database of this server has the first line of the call.
+fn has_line(server: &Server, call: &str) -> bool {
+    let path = server.files.place.join("data").join("consent.sqlite");
+    let database = rusqlite::Connection::open(path).expect("the database");
+    let sql = "SELECT EXISTS (SELECT 1 FROM party WHERE session = ?1 AND place = 0)";
+    database.query_row(sql, [call], |row| row.get(0)).expect("an answer")
 }
 
 /// The number in the mark of the stop log, if this database does not have that place.
@@ -2086,8 +2177,7 @@ fn restore_more(
         }
         let copy = random.one_of(copies).cloned().expect("a copy");
         world.log.push("restored again".to_owned());
-        put_back(server, random, world, &copy);
-        look(server, &world.calls);
+        put_back_and_look(server, random, world, &copy);
         if let Some((scene, call)) = &copy.scene {
             world.after_restore(server, *scene, call);
         }
@@ -2098,7 +2188,9 @@ fn restore_more(
 /// It begins at an hour of its own: an answer has the day, and some days end in the middle of it.
 fn new_server(seed: u64, rules: &str) -> Server {
     let hour = i64::try_from(seed % 24).expect("an hour");
-    Server::plain_at(Files::new("random", rules), 1_798_502_400_000 + hour * HOUR)
+    let files = Files::new("random", rules);
+    extended::name_server(&files);
+    Server::plain_at(files, 1_798_502_400_000 + hour * HOUR)
 }
 
 /// One sequence, from the first call to the last restore.
@@ -2108,12 +2200,16 @@ fn run(seed: u64, steps: u64, counts: &mut Counts) {
     // In each second one it is enough that one of them agrees.
     let one = RULES.replace("\nabout = ", "\nparties = 'one'\nabout = ");
     let rules = if seed % 2 == 1 { &one } else { RULES };
+    // In some of them more is made from the recording than its text.
+    let from = rules.replace("[purpose.train]", "[purpose.train]\nfrom = 'record'");
+    let rules = if extended::is_new() && seed % 3 == 1 { &from } else { rules };
     // Some begin with what 0.3.3 wrote.
     let is_old = extended::is_new() && seed % 10 == 4;
     let mut server = if is_old { extended::server_of_0_3_3() } else { new_server(seed, rules) };
     server.files.tell_witness(&json!({"sequence": seed}));
     server.files.tell_witness(&json!({"all": "since the first request"}));
     if !is_old {
+        server.files.tell_witness(&json!({"texts": TEXTS}));
         server.john_is_known();
         server.confirm_time();
     }
@@ -2124,6 +2220,11 @@ fn run(seed: u64, steps: u64, counts: &mut Counts) {
     world.on_file.extend([JOHN, CLERK]);
     if is_old {
         world.goes_on(&server);
+    }
+    // At the beginning nothing that was said since keeps the sweep from it.
+    if extended::is_new() && (seed % 5 == 2 || seed % 20 == 14) {
+        let done = world.deleted_beside_an_old_no(&mut server, &mut random);
+        assert!(!matches!(&done, Err((500.., code)) if code != "not-ready"), "{done:?}");
     }
     let mut copies_at = vec![random.below(steps), random.below(steps)];
     if steps > STEPS {
@@ -2200,8 +2301,7 @@ fn run(seed: u64, steps: u64, counts: &mut Counts) {
         world.ask_all(&server);
     }
     let second = &copies[1];
-    put_back(&mut server, &mut random, &mut world, second);
-    look(&mut server, &world.calls);
+    put_back_and_look(&mut server, &mut random, &mut world, second);
     if let Some((scene, call)) = &second.scene {
         world.after_restore(&server, *scene, call);
     }

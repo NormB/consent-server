@@ -4,10 +4,11 @@
 
 use rusqlite::{OptionalExtension as _, params};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::confirm::{messages_left, search};
 use super::objections::open_objection;
+use super::stops::MAX_ENTRIES;
 use super::{Outcome, Service, add_unread, name, number};
 use crate::clock::from_text;
 use crate::crypto::{random, random_name, seal, unseal};
@@ -59,6 +60,13 @@ fn person_id(id: &str) -> Result<(), Refusal> {
     Err(Refusal::new(400, "bad-person", text))
 }
 
+/// Whether a dispute about everything that is in their name is open.
+fn has_dispute_about_all(store: &Store, person: &str) -> Result<bool, Refusal> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM dispute WHERE person = ?1 AND session IS NULL
+        AND closed IS NULL)";
+    Ok(store.db().query_row(sql, [person], |row| row.get(0))?)
+}
+
 /// Somebody said NO from a number that nobody had then.
 fn dispute_about_all(person: &str, time: u64) -> Result<Act, Refusal> {
     Ok(Act::Dispute {
@@ -70,6 +78,7 @@ fn dispute_about_all(person: &str, time: u64) -> Result<Act, Refusal> {
         refused: Vec::new(),
         lines: Vec::new(),
         heard: None,
+        through: None,
     })
 }
 
@@ -105,8 +114,8 @@ impl Service {
             wanted.push((contact.kind, value, search, confirmed));
         }
         store.can_remove()?;
-        let is_known = store.knows(id)?;
-        let mark = store.mark_of(id)?;
+        let mark = store.any_mark_of(id)?;
+        let unsure = mark.as_ref().is_some_and(|mark| mark.unsure);
         let sql = "SELECT staff FROM person WHERE id = ?1";
         let known_person: Option<bool> =
             store.db().query_row(sql, [id], |row| row.get(0)).optional()?;
@@ -144,6 +153,7 @@ impl Service {
         }
         let mut fresh = Vec::new();
         let kept_numbers = store.numbers_kept()?;
+        let waits = !kept_numbers.is_empty() && store.has_waiting(Some(id))?;
         let mut says_no = false;
         let mut done = Vec::new();
         for (kind, value, search, confirmed) in &wanted {
@@ -156,11 +166,14 @@ impl Service {
             let mut has_stopped = false;
             for (number, _, no) in kept_numbers.iter().filter(|(_, from, _)| from == search) {
                 (says_no, has_stopped) = (says_no || *no, has_stopped || !no);
-                done.push(*number);
+                // It can be the number of somebody else who waits.
+                if !waits {
+                    done.push(*number);
+                }
             }
             let stopped = has_stopped
-                || mark.as_ref().is_some_and(|mark| mark.stopped)
-                || ended.iter().any(|one| one.stopped && one.search == *search);
+                || store.is_stopped(search)?
+                || mark.as_ref().is_some_and(|mark| mark.stopped);
             fresh.push((contact.clone(), Some(value), *confirmed, stopped));
             let person = Some(id.to_owned());
             let stop = stopped.then(|| Act::ContactStopped { id: contact.clone(), person });
@@ -173,23 +186,29 @@ impl Service {
             });
             acts.extend(stop);
         }
-        if !done.is_empty() {
-            acts.push(Act::Aged { blanks: done });
-        }
         if says_no {
             acts.push(dispute_about_all(id, time)?);
         }
-        // What a release could not do for them.
-        if let Some(mark) = mark.filter(|_| !is_known) {
+        // After what they say, so that it is said again if only the first of these acts are written.
+        if !done.is_empty() {
+            acts.push(Act::Aged { blanks: done });
+        }
+        // What a release could not do for them. The stop log can have a part of it from a request that was
+        // cut off, and no file.
+        let is_new = known_person.is_none();
+        if let Some(mark) = mark.filter(|_| is_new) {
             acts.extend(store.acts_of_mark(id, &mark, &self.settings().rules.purposes(), now)?);
         }
+        if has_dispute_about_all(&store, id)? {
+            acts.retain(|act| !matches!(act, Act::Dispute { .. }));
+        }
 
-        let asked_again = !is_known && store.mark_of(id)?.is_some();
+        let asked_again = is_new && store.mark_of(id)?.is_some();
         let (notices, copied) = store.stop(now, &acts, |change| {
             if known_person.is_none() {
                 let key = seal(&change.keys.fields, "person", &random::<32>()?)?;
-                let sql = "INSERT INTO person (id, staff, key) VALUES (?1, ?2, ?3)";
-                change.db.execute(sql, params![id, new.staff, key])?;
+                let sql = "INSERT INTO person (id, staff, key, unsure) VALUES (?1, ?2, ?3, ?4)";
+                change.db.execute(sql, params![id, new.staff, key, unsure])?;
             }
             change
                 .db
@@ -232,9 +251,19 @@ impl Service {
             }
             Ok(notices)
         })?;
+        // Staff have to know why no message goes there.
+        let mut stopped = Vec::new();
+        for (place, (_, _, search, _)) in wanted.iter().enumerate() {
+            if store.is_stopped(search)? {
+                stopped.push(place);
+            }
+        }
         drop(store);
         self.notify(notices);
         let mut answer = json!({"second_copy": copied});
+        if !stopped.is_empty() {
+            answer["stopped"] = stopped.into();
+        }
         if asked_again {
             answer["ask_again"] = true.into();
         }
@@ -262,26 +291,44 @@ impl Service {
         let mut store = self.store();
         store.can_remove()?;
         // A newer copy can have somebody whom a release took off file.
-        if !store.knows(id)? && store.mark_of(id)?.is_none() {
+        if !store.knows(id)? && store.any_mark_of(id)?.is_none() {
             return Err(Refusal::new(404, "unknown-person", "there is no such person"));
         }
         Self::held_for(&store, id)?;
         // What a person took back also stopped the lines that were taken for them, whatever those
         // had agreed to. The records about the person go now, so each line gets a no of its own.
         // Otherwise "stop, and then delete me" would end in a yes.
-        let mut acts = Vec::new();
+        let (mut acts, now) = (Vec::new(), self.clock.now());
         let lines = lines_of(store.db(), id)?;
         for (call, place) in &lines_to_keep(store.db(), id)? {
-            acts.extend(noes_of_line(&store.view(), &store.session(call)?, *place, id, None)?);
+            let call = store.session(call)?;
+            acts.extend(noes_of_line(&store.view(), &call, *place, id, None, now)?);
         }
-        acts.extend(objections_of_lines(&store, id, lines, self.clock.now())?);
+        acts.extend(objections_of_lines(&store, id, lines, now)?);
+        let calls = calls_left(&store, id)?;
         acts.push(store.erasure(id, person_code(&store.keys, id), keep)?);
         let ((), copied) = store.stop(self.clock.now(), &acts, |_| Ok(()))?;
         let copied = store.clear()? && copied;
         let mut answer = json!({"second_copy": copied});
+        answer["count"] = calls.len().into();
+        answer["calls"] = calls.into_iter().take(MAX_ENTRIES).collect();
         add_unread(&store, &mut answer);
         Ok(answer)
     }
+}
+
+/// The calls of a person, for whoever has to look for files elsewhere: who records each one by its
+/// report, and who was told yes. After the erasure nothing here can say which they were.
+fn calls_left(store: &Store, person: &str) -> Result<Vec<Value>, Refusal> {
+    let sql = "SELECT DISTINCT used_by FROM decision WHERE session = ?1 ORDER BY used_by";
+    let mut statement = store.db().prepare_cached(sql)?;
+    let mut calls = Vec::new();
+    for call in store.calls_of(person)? {
+        let used_by = statement.query_map([&call.session], |row| row.get::<_, String>(0))?;
+        let used_by = used_by.collect::<Result<Vec<_>, _>>()?;
+        calls.push(json!({"session": call.session, "recorder": call.recorder, "used_by": used_by}));
+    }
+    Ok(calls)
 }
 
 /// An open objection for all calls of a person goes with them. Each line that was taken for them
@@ -354,7 +401,7 @@ mod tests {
             [purpose.record]\nabout = 'participant'\n[purpose.transcribe]\nabout = 'participant'\n\
             [purpose.train]\nabout = 'person'\nlevel = 0\nallow_weak = true\n";
         std::fs::write(&places.rules, rules).expect("the rules");
-        crate::tokens::create_token(&places.tokens, "x", &[crate::tokens::Right::Ask], false)
+        crate::tokens::create_token(&places.tokens, "x", &[crate::tokens::Right::Ask], false, None)
             .expect("a token");
         let service = open(&place);
         (place, service)
@@ -365,7 +412,7 @@ mod tests {
     fn a_repeated_no_says_that_its_second_copy_is_missing() {
         let (place, service) = service("no-copy");
         service.put_person("per_john", &read(json!({"contacts": []}))).expect("known");
-        let new = service.new_session(&read(json!({"parties": [{"kind": "human"}]})));
+        let new = service.new_session("x", &read(json!({"parties": [{"kind": "human"}]})));
         let new = new.expect("a call");
         let call = new["session"].as_str().expect("a name");
         let no = || {
@@ -393,7 +440,7 @@ mod tests {
         }
         let line = |person: &str, number: &str| json!({"kind": "human", "taken_for": person, "number": number});
         let lines = [line("per_john", "+15550100"), line("per_jane", "+15550111")];
-        let new = service.new_session(&read(json!({"parties": lines}))).expect("a call");
+        let new = service.new_session("x", &read(json!({"parties": lines}))).expect("a call");
         let call = new["session"].as_str().expect("a name").to_owned();
         drop(service);
         let copy = |from: &str, to: &str| {
@@ -465,7 +512,7 @@ mod tests {
         service.put_person("per_john", &read(json!({"contacts": []}))).expect("known");
         let new = || {
             let john = json!({"kind": "human", "taken_for": "per_john"});
-            let new = service.new_session(&read(json!({"parties": [john]}))).expect("a call");
+            let new = service.new_session("x", &read(json!({"parties": [john]}))).expect("a call");
             new["session"].as_str().expect("a name").to_owned()
         };
         let (call, erased) = (new(), new());
@@ -503,7 +550,7 @@ mod tests {
         stop("rec_old");
         assert_eq!(why(&call, "transcribe"), "source-withdrawn", "the yes is older");
         press(&call, json!({"record": true, "transcribe": true}));
-        press(&erased, json!({"transcribe": true}));
+        press(&erased, json!({"record": true, "transcribe": true}));
         for (call, purpose) in [(&call, "record"), (&call, "transcribe"), (&erased, "transcribe")] {
             assert_eq!(why(call, purpose), Value::Null, "{purpose}");
         }
@@ -512,7 +559,7 @@ mod tests {
         let third = new();
         press(&third, json!({"transcribe": true}));
         stop("rec_old_2");
-        press(&erased, json!({"transcribe": true}));
+        press(&erased, json!({"record": true, "transcribe": true}));
         service.erase("per_john", false).expect("erased");
         assert_eq!(why(&third, "transcribe"), "source-withdrawn");
         assert_eq!(why(&erased, "transcribe"), Value::Null, "the yes is of a later answer");

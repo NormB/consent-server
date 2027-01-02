@@ -81,7 +81,8 @@ purpose for captions, summaries and notes, may not be weaker than that for `reco
 **What is made from a recording ends with it.** A purpose can name its source with `from`. A no to the
 source is a no to it, until a yes to it in a later answer. Each record has a random word for the
 answer in which it was given, because an order in time alone would let one answer say no to
-the sound and yes to its text. In doubt the no wins.
+the sound and yes to its text. In doubt the no wins. A transcript needs a yes to the recording that holds,
+beside its own: whoever keeps what was said, as sound or as text, has asked for both.
 
 **The last word says for how much.** A yes counts narrowly: for its line, its recipient and its
 calls. What it is less for counts widely, as a no does, because whoever says "a summary only" does not

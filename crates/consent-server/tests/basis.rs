@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{DAY, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, Server, text, why};
+use common::{DAY, HOUR, JANES_NUMBER, JOHN, JOHNS_NUMBER, MINUTE, Server, text, why};
 use consent_client::{Client, Error, Field, MayKeep, Settings, boot_time};
 use consent_server::verify;
 use serde_json::{Value, json};
@@ -88,11 +88,64 @@ fn a_no_to_the_recording_ends_its_transcript_and_what_is_made_from_that() {
     let agreed = server.post("recorder", &agreed, &json!({"purpose": "transcribe"}));
     let agreed = &agreed.expect("an answer")["intervals"];
     assert!(agreed[0]["until"].is_string() && agreed[1].is_null(), "{agreed}");
-    // In a later answer the text alone can be chosen, and no summary comes with it.
+    // A yes to the recording alone brings no transcript back.
+    server.press(&call, 0, &json!({"record": true})).expect("filed");
+    assert_eq!(server.why(&call, "transcribe"), ["source-withdrawn"]);
+    // With both the transcript is there again, and no summary comes with it.
     server.press(&call, 0, &json!({"transcribe": true})).expect("filed");
     assert!(server.is_yes(&call, "transcribe"));
-    assert_eq!(server.why(&call, "record"), ["withdrawn"]);
     assert_eq!(server.why(&call, "analyze"), ["source-withdrawn"]);
+}
+
+/// What was said is one thing: who did not agree to the recording did not agree to its text.
+#[test]
+fn a_transcript_needs_a_yes_to_the_recording_that_holds() {
+    let server = start("needs-source");
+    let call = server.call(None, JANES_NUMBER);
+    server.press(&call, 0, &json!({"transcribe": true, "analyze": true})).expect("filed");
+    for purpose in ["transcribe", "analyze"] {
+        assert_eq!(server.why(&call, purpose), ["source-missing"], "{purpose}");
+    }
+    server.advance(MINUTE);
+    let from = server.time();
+    server.press(&call, 0, &json!({"record": true})).expect("filed");
+    let answer = server.ask(&call, "transcribe");
+    assert_eq!((&answer["allow"], &answer["old_rule"]), (&json!(true), &Value::Null), "{answer}");
+    assert!(server.is_yes(&call, "analyze"));
+    // Only from then on.
+    let agreed = format!("/v1/sessions/{call}/agreed");
+    let agreed = server.post("recorder", &agreed, &json!({"purpose": "transcribe"}));
+    let agreed = agreed.expect("told");
+    let begins = common::ms(&agreed["intervals"][0]["from"]);
+    assert!(begins >= common::ms(&json!(from)), "{agreed}");
+    assert_eq!(agreed["intervals"][1], Value::Null, "{agreed}");
+}
+
+/// Nothing that is there vanishes by the update: a yes from before it in a call from before it means what
+/// it meant. A later one, and one in a later call, needs the one to the recording.
+#[test]
+fn a_call_of_before_the_update_keeps_the_rule_of_then() {
+    let server = start("old-rule");
+    let (call, later) = (server.call(None, JANES_NUMBER), server.call(None, JANES_NUMBER));
+    server.press(&call, 0, &json!({"transcribe": true, "analyze": true})).expect("filed");
+    let path = server.files.place.join("data").join("consent.sqlite");
+    let database = rusqlite::Connection::open(path).expect("the database");
+    let sql = "UPDATE session SET old = 1; UPDATE head SET old_until = seq;";
+    database.execute_batch(sql).expect("written");
+    for purpose in ["transcribe", "analyze"] {
+        let answer = server.ask(&call, purpose);
+        assert_eq!((&answer["allow"], &answer["old_rule"]), (&json!(true), &json!(true)));
+    }
+    let new = server.call(None, JANES_NUMBER);
+    for call in [&later, &new] {
+        server.press(call, 0, &json!({"transcribe": true})).expect("filed");
+        assert_eq!(server.why(call, "transcribe"), ["source-missing"]);
+    }
+    // A no to the recording stops it as before, and with a yes to both it has no old rule.
+    withdraw(&server, &call, "record");
+    assert_eq!(server.why(&call, "transcribe"), ["source-withdrawn"]);
+    server.press(&call, 0, &json!({"record": true, "transcribe": true})).expect("filed");
+    assert_eq!(server.ask(&call, "transcribe")["old_rule"], Value::Null);
 }
 
 #[test]
@@ -100,6 +153,8 @@ fn in_one_answer_the_no_to_the_recording_wins() {
     let server = start("one-answer");
     let call = server.call(None, JANES_NUMBER);
     server.press(&call, 0, &json!({"record": false, "transcribe": true})).expect("filed");
+    assert_eq!(server.why(&call, "transcribe"), ["source-refused"]);
+    server.press(&call, 0, &json!({"record": true})).expect("filed");
     assert_eq!(server.why(&call, "transcribe"), ["source-refused"]);
     server.press(&call, 0, &json!({"transcribe": true})).expect("filed");
     assert!(server.is_yes(&call, "transcribe"), "this is another answer");

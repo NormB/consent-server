@@ -14,7 +14,7 @@ use crate::clock::{day, day_from_text, to_text};
 use crate::crypto::{base64url, random_name};
 use crate::error::Refusal;
 use crate::members::{Members, read_by_members};
-use crate::model::{About, Act, AnswerWord, Found};
+use crate::model::{About, Act, AnswerWord, Found, HoldWord, word as word_of};
 use crate::store::{
     Change, DatabaseWord, HOLDS, LOST_CALL, LOST_SINCE, Order, Party, Session, Store, Stories,
     Taken, handles_of, noes_of_line, person_code,
@@ -29,9 +29,9 @@ const WRONG_PER_CALLER: u32 = 30;
 /// rules do not name, the next one is one of everything. Each later question reads all of them.
 const MAX_NARROW: usize = 64;
 /// The most entries of the journal in one answer, and the most holds.
-const MAX_ENTRIES: u64 = 1000;
+pub(super) const MAX_ENTRIES: usize = 1000;
 /// What a deletion says to somebody who agreed for all calls.
-const FOR_ALL_CALLS: &str = "a yes for all calls still counts. A withdrawal by session and party in \
+pub(super) const FOR_ALL_CALLS: &str = "a yes for all calls still counts. A withdrawal by session and party in \
                              another call of this person ends it";
 
 #[derive(Debug)]
@@ -383,8 +383,9 @@ impl Service {
         }
         line_last(&mut acts);
         if delete && (store.closed.is_some() || !session.deleted) {
+            let recorder = store.recorder_of(&session.id)?;
             let session = session.id.clone();
-            acts.push(Act::Delete { session, blanks: Vec::new(), gone: false });
+            acts.push(Act::Delete { session, blanks: Vec::new(), gone: false, recorder });
         }
         let copied = if acts.is_empty() && known.is_empty() {
             store.copy_stops()
@@ -487,6 +488,7 @@ impl Service {
         let mut store = self.store();
         let session = store.session(session)?;
         let person = reached(&store, &session, party)?.map(ToOwned::to_owned);
+        let through = Some((session.id.clone(), party));
         // Without a person whom it reaches, it is about this line in this call.
         let (session, place) = match &new.about {
             Some(about) => {
@@ -520,6 +522,7 @@ impl Service {
             refused: Vec::new(),
             lines: Vec::new(),
             heard: None,
+            through,
         };
         let ((), copied) = store.stop(now, &[act], |_| Ok(()))?;
         done(json!({"dispute": id, "second_copy": copied}))
@@ -531,14 +534,22 @@ impl Service {
         let store = self.store();
         let sql = format!("SELECT *, count(*) OVER () FROM {HOLDS} ORDER BY since, name LIMIT ?1");
         let mut statement = store.db().prepare_cached(&sql)?;
-        let mut rows = statement.query([MAX_ENTRIES])?;
-        let (mut found, mut count) = (Vec::new(), 0_u64);
+        let mut rows = statement.query([MAX_ENTRIES as u64])?;
+        let (mut found, mut count, mut lost) = (Vec::new(), 0_u64, None);
         while let Some(row) = rows.next()? {
             count = row.get(4)?;
             let is_dispute = row.get(0)?;
             let name = if is_dispute { "dispute" } else { "reason" };
-            let (word, since): (String, u64) = (row.get(1)?, row.get(2)?);
+            let (mut word, mut since): (String, u64) = (row.get(1)?, row.get(2)?);
             let session: Option<String> = row.get(3)?;
+            if let Some(session) = session.as_ref().filter(|_| word.is_empty()) {
+                if lost.is_none() {
+                    lost = Some(store.why_held()?);
+                }
+                let why = lost.as_ref().and_then(|lost| lost.get(session));
+                let (reason, at) = why.copied().unwrap_or((HoldWord::LegalHold, None));
+                (word, since) = (word_of(&reason), at.unwrap_or(since));
+            }
             let mut one = json!({
                 "kind": if is_dispute { "dispute" } else { "hold" },
                 name: word,
@@ -551,7 +562,7 @@ impl Service {
             }
             found.push(one);
         }
-        Ok(json!({"count": count, "holds": found}))
+        Ok(json!({"count": count, "holds": found, "unconfirmed": Self::unconfirmed(&store)?}))
     }
 
     /// How many disputes are open, how many conversations are on hold, and since when the oldest
@@ -656,6 +667,7 @@ impl Service {
         // name only. What this person said in other calls does not concern the line any more.
         let mut acts = Vec::new();
         let (mut taken, mut less) = (None, Vec::new());
+        let about = whom.clone();
         if let Some(whom) = whom.as_deref().filter(|_| is_other) {
             let there = calls.iter().map(|call| store.session(call));
             let there = there.collect::<Result<Vec<_>, _>>()?;
@@ -665,12 +677,23 @@ impl Service {
             let found = Taken::read(&store.view(), &there, whom, lines)?;
             for call in &there {
                 for (_, place) in found.lines.iter().filter(|(one, _)| *one == call.id) {
-                    acts.extend(noes_of_line(&store.view(), call, *place, whom, Some(&found))?);
+                    acts.extend(noes_of_line(
+                        &store.view(),
+                        call,
+                        *place,
+                        whom,
+                        Some(&found),
+                        now,
+                    )?);
                     less.extend(store.less_of_line(call, *place, whom)?);
                 }
             }
             taken = Some(found.lines);
         }
+        // Before the close, so that it is said again if only the first of these acts are written.
+        acts.append(&mut less);
+        let of_all = person.as_deref().filter(|_| session.is_none());
+        let ends_mark = of_all.map_or(Ok(None), |person| store.mark_without_dispute(person, id))?;
         acts.push(Act::DisputeClosed {
             id: id.to_owned(),
             time: store.act_time(now),
@@ -678,12 +701,11 @@ impl Service {
             calls,
             person: whom.filter(|_| is_other).map(|whom| person_code(&store.keys, &whom)),
             lines: taken,
+            ends_mark,
         });
-        // Then the line has no name, so whoever gets it has said this too.
-        acts.append(&mut less);
         let ((), copied) = store.stop(now, &acts, |change| {
             let act = json!({"by": close.by, "reason": close.reason});
-            change.staff_act(&act, session.as_deref(), person.as_deref())
+            change.staff_act(&act, session.as_deref(), about.as_deref())
         })?;
         Ok(json!({"second_copy": copied}))
     }
@@ -697,6 +719,10 @@ impl Service {
         if store.ready(now).is_ok() {
             return Err(Refusal::new(409, "not-closed", "the server is not closed"));
         }
+        let settings = self.settings();
+        let purposes = settings.rules.purposes();
+        let made: Vec<_> =
+            purposes.iter().map(|one| (one.clone(), settings.rules.made_from(one))).collect();
         let done = store.release(
             now,
             &Order {
@@ -705,7 +731,8 @@ impl Service {
                 give_up: &release.give_up,
                 database: release.database,
                 two_stories: release.two_stories.as_ref(),
-                rules: &self.settings().rules.purposes(),
+                rules: &purposes,
+                made: &made,
             },
         )?;
         // What waited for that.
@@ -738,7 +765,7 @@ impl Service {
         let sql = "SELECT seq, salt, body, signed, code, chain FROM event WHERE seq >= ?1
             ORDER BY seq LIMIT ?2";
         let mut statement = store.db().prepare_cached(sql)?;
-        let mut rows = statement.query([from, MAX_ENTRIES])?;
+        let mut rows = statement.query([from, MAX_ENTRIES as u64])?;
         let mut entries = Vec::new();
         while let Some(row) = rows.next()? {
             let bytes = |column| row.get::<_, Option<Vec<u8>>>(column);

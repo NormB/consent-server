@@ -123,15 +123,15 @@ Each file has to end with `Verification succeeded!`. For the client, put `consen
 
 ## Update
 
-**Make a [backup](@/docs/restore.md#make-a-backup) first,** and read the [changelog](@/docs/changelog.md). Then install the new
-package or program in the same way, and restart the server:
+**From 0.4 to 0.5 take [its own page](@/docs/update-0-5.md),** because the database changes. For every other step read the [changelog](@/docs/changelog.md), stop
+the server, and copy the database and the stop log together, with `/etc/consent-server`. Then install the new package or program in the same way, and restart the server:
 
 <!-- docs-test: skip it changes the machine -->
 ```sh
 sudo systemctl restart consent-server
 ```
 
-The package does not restart it, because a new version can change the database, and the backup is the only way back. Then see
+The package does not restart it, because a new version can change the database, and the copies are the only way back. Then see
 which version runs. `/ready` and the log do not say it, but the [numbers](@/docs/monitoring.md#metrics) do:
 
 <!-- docs-test: skip there is no such server -->

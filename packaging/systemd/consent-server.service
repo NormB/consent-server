@@ -13,6 +13,8 @@ StartLimitBurst=5
 [Service]
 User=consent
 Group=consent
+# More options, such as --name, without a copy of the whole command: see the page.
+Environment=CONSENT_OPTIONS=
 ExecStart=/usr/local/bin/consent-server serve \
   --data /var/lib/consent-server/data \
   --stop-log /srv/consent-stop-log/log \
@@ -20,7 +22,7 @@ ExecStart=/usr/local/bin/consent-server serve \
   --tokens /etc/consent-server/tokens.toml \
   --tls-cert /etc/consent-server/tls/cert.pem \
   --tls-key /etc/consent-server/tls/key.pem \
-  --listen 127.0.0.1:8445 --metrics 127.0.0.1:9095
+  --listen 127.0.0.1:8445 --metrics 127.0.0.1:9095 $CONSENT_OPTIONS
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
